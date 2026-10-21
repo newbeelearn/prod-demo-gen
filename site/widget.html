@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Widget</title>
+</head>
+<body>
+  <h2>Widget</h2>
+  <button id="add" type="button">Add item</button>
+  <ul id="items"></ul>
+  <script>
+    document.getElementById('add').addEventListener('click', function () {
+      var li = document.createElement('li');
+      li.textContent = 'Item';
+      document.getElementById('items').appendChild(li);
+    });
+  </script>
+</body>
+</html>

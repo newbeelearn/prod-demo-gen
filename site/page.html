@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sample Page</title>
+</head>
+<body>
+  <h1>Sample Page</h1>
+  <p id="count">Count: 0</p>
+  <button id="inc" type="button">Increment</button>
+  <iframe title="Sample Widget" src="widget.html" width="600" height="240"></iframe>
+  <script>
+    var n = 0;
+    document.getElementById('inc').addEventListener('click', function () {
+      n += 1;
+      document.getElementById('count').textContent = 'Count: ' + n;
+    });
+  </script>
+</body>
+</html>
