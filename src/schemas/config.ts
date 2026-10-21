@@ -1,0 +1,56 @@
+import { z } from 'zod';
+
+const TtsSchema = z.object({
+  baseURL: z.string().min(1).default('http://localhost:8880/v1'),
+  model: z.string().min(1).default('kokoro'),
+  voice: z.string().min(1).default('af_heart'),
+  format: z.literal('wav').default('wav'),
+  speed: z.number().positive().default(1),
+  extra: z.record(z.string(), z.unknown()).default({}),
+  apiKey: z.string().optional(),
+});
+
+const VideoSchema = z.object({
+  width: z.number().int().positive().default(1280),
+  height: z.number().int().positive().default(800),
+  fps: z.number().int().positive().default(30),
+});
+
+const CaptionsSchema = z.object({
+  fontName: z.string().default('Arial'),
+  fontSize: z.number().int().positive().default(24),
+  primaryColour: z.string().default('&H00FFFFFF'),
+  outlineColour: z.string().default('&H00000000'),
+  borderStyle: z.number().int().default(1),
+  marginV: z.number().int().min(0).default(40),
+  maxCharsPerLine: z.number().int().positive().default(42),
+  maxLines: z.number().int().positive().default(2),
+  minCueMs: z.number().int().positive().default(800),
+});
+
+const AudioSchema = z.object({
+  loudnessLUFS: z.number().default(-16),
+  trimSilence: z.boolean().default(true),
+});
+
+export const ConfigSchema = z.object({
+  tts: TtsSchema.prefault({}),
+  padMs: z.number().int().min(0).default(400),
+  slowMo: z.number().int().min(0).default(1000),
+  video: VideoSchema.prefault({}),
+  syncOffsetMs: z.number().int().default(0),
+  captions: CaptionsSchema.prefault({}),
+  audio: AudioSchema.prefault({}),
+  pronunciations: z.record(z.string(), z.string()).default({}),
+});
+
+export type Config = z.output<typeof ConfigSchema>;
+export type ConfigInput = z.input<typeof ConfigSchema>;
+
+export function defineConfig(config: ConfigInput): ConfigInput {
+  return config;
+}
+
+export function resolveConfig(raw: unknown = {}): Config {
+  return ConfigSchema.parse(raw);
+}

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "demo": "gsc-insight",
+  "scenes": [
+    {
+      "id": "load-data",
+      "order": 0,
+      "narration": "First, we load the four Search Console exports.",
+      "caption": null,
+      "tts": null,
+      "padMs": null,
+      "offsetMs": 0
+    },
+    {
+      "id": "date-range",
+      "order": 1,
+      "narration": "Next, we choose a date range and compare it with the previous period.",
+      "caption": "Choose a date range and compare it with the previous period.",
+      "tts": null,
+      "padMs": 600,
+      "offsetMs": 0
+    },
+    {
+      "id": "page-filters",
+      "order": 2,
+      "narration": "Page filters let us focus on a group of pages, for example URLs containing \"tool\".",
+      "caption": null,
+      "tts": "Page filters let us focus on a group of pages, for example U R Ls containing tool.",
+      "padMs": null,
+      "offsetMs": 250
+    },
+    {
+      "id": "outro",
+      "order": 3,
+      "narration": null,
+      "caption": null,
+      "tts": null,
+      "padMs": null,
+      "offsetMs": 0
+    }
+  ]
+}

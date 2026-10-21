@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "demo": "gsc-insight",
+  "video": "video.webm",
+  "size": { "width": 1280, "height": 800 },
+  "preRollMs": 1200,
+  "scenes": [
+    {
+      "id": "load-data",
+      "startMs": 1200,
+      "narrationStartMs": 1200,
+      "audioMs": 2840,
+      "endMs": 4440,
+      "caption": "First, we load the four Search Console exports.",
+      "text": "First, we load the four Search Console exports."
+    },
+    {
+      "id": "date-range",
+      "startMs": 4440,
+      "narrationStartMs": 4440,
+      "audioMs": 4100,
+      "endMs": 9140,
+      "caption": "Choose a date range and compare it with the previous period.",
+      "text": "Next, we choose a date range and compare it with the previous period."
+    },
+    {
+      "id": "page-filters",
+      "startMs": 9140,
+      "narrationStartMs": 9390,
+      "audioMs": 5200,
+      "endMs": 15190,
+      "caption": "Page filters let us focus on a group of pages, for example URLs containing \"tool\".",
+      "text": "Page filters let us focus on a group of pages, for example U R Ls containing tool."
+    },
+    {
+      "id": "outro",
+      "startMs": 15190,
+      "narrationStartMs": null,
+      "audioMs": 0,
+      "endMs": 17190,
+      "caption": null,
+      "text": null
+    }
+  ]
+}
