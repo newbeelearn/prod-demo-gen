@@ -4,8 +4,9 @@ import { createDemo } from './runtime/demo';
 import type { DemoHandle } from './runtime/types';
 
 export const test = base.extend<{ demo: DemoHandle }>({
-  demo: async ({}, use, testInfo) => {
-    const demo = createDemo(loadRun());
+  demo: async ({ page }, use, testInfo) => {
+    const demo = createDemo(loadRun(), page);
+    await demo.start();
     await use(demo);
     await demo.finish(testInfo.status === 'passed');
   },

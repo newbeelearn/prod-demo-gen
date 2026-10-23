@@ -19,6 +19,6 @@ export default defineConfig({
       ? { width: run.config.video.width, height: run.config.video.height }
       : { width: 1280, height: 800 },
     launchOptions: { slowMo: recording && run ? run.config.slowMo : 0 },
-    trace: recording ? 'on' : 'off',
+    trace: recording && run !== null && run.config.trace ? 'on' : 'off',
   },
 });

@@ -4,8 +4,7 @@ import { buildDir, readJson, writeJson } from '../io';
 import { loadConfig } from '../config-loader';
 import { probeDurationMs } from '../audio/ffprobe';
 import { processClip } from '../audio/process';
-import { cacheKey } from '../tts/cache';
-import { normalizeSpeech } from '../tts/normalize';
+import { sceneHash, speechText } from '../tts/scene-hash';
 import { OpenAiCompatibleProvider } from '../tts/openai-provider';
 import type { TtsProvider } from '../tts/provider';
 import {
@@ -58,16 +57,8 @@ export async function synthesizeStage(demo: string, opts: SynthesizeOptions = {}
   const rows: SynthRow[] = [];
 
   for (const scene of narrated) {
-    const text = normalizeSpeech(scene.tts ?? (scene.narration as string), config.pronunciations);
-    const hash = `sha256:${cacheKey({
-      text,
-      model: config.tts.model,
-      voice: config.tts.voice,
-      speed: config.tts.speed,
-      format: config.tts.format,
-      extra: config.tts.extra,
-      processing,
-    })}`;
+    const text = speechText(scene.tts ?? (scene.narration as string), config);
+    const hash = sceneHash(text, config);
     const relFile = `audio/${scene.id}.wav`;
     const absFile = path.join(dir, relFile);
     const old = previous?.scenes[scene.id];

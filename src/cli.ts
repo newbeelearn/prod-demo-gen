@@ -4,6 +4,8 @@ import { resolveConfig } from './schemas/index';
 import { collectStage, formatCollectSummary } from './stages/collect';
 import { synthesizeStage, formatSynthesizeTable } from './stages/synthesize';
 import { MockProvider } from './tts/mock-provider';
+import { recordStage, formatRecordSummary, findOverruns } from './stages/record';
+import { calibrateStage, formatCalibration } from './stages/calibrate';
 
 const program = new Command();
 program
@@ -11,7 +13,7 @@ program
   .description('Narrated demo videos from Playwright tests')
   .version('0.1.0');
 
-const STAGES = ['record', 'captions', 'audio', 'render'] as const;
+const STAGES = ['captions', 'audio', 'render'] as const;
 
 for (const stage of STAGES) {
   program
@@ -43,6 +45,26 @@ program
       provider: options.mock ? new MockProvider() : undefined,
     });
     console.log(formatSynthesizeTable(rows));
+  });
+
+program
+  .command('record <demo>')
+  .description('record video.webm and timeline.json (needs collected narration and synthesized audio)')
+  .option('--headed', 'show the browser window')
+  .action((demo: string, options: { headed?: boolean }) => {
+    const timeline = recordStage(demo, { headed: options.headed });
+    console.log(formatRecordSummary(timeline));
+    for (const warning of findOverruns(timeline)) console.warn(`warning: ${warning}`);
+  });
+
+program
+  .command('calibrate')
+  .description('measure the video/timeline sync offset and suggest syncOffsetMs')
+  .option('--runs <n>', 'number of recordings', '3')
+  .action((options: { runs: string }) => {
+    const runs = Number.parseInt(options.runs, 10);
+    if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
+    console.log(formatCalibration(calibrateStage(runs)));
   });
 
 program

@@ -59,7 +59,7 @@ describe('createDemo', () => {
     await expect(demo.scene('Bad_Id', 'x')).rejects.toThrow(/invalid id/);
   });
 
-  it('record mode is not implemented yet', () => {
-    expect(() => createDemo(makeRun('record'))).toThrow(/not implemented/);
+  it('record mode needs a page', () => {
+    expect(() => createDemo(makeRun('record'))).toThrow(/needs a page/);
   });
 });

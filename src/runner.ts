@@ -16,8 +16,13 @@ export function writeRunFile(
   return file;
 }
 
-export function runPlaywright(specRelPath: string, runFile: string, root: string = process.cwd()): number {
-  const result = spawnSync('npx', ['playwright', 'test', specRelPath], {
+export function runPlaywright(
+  specRelPath: string,
+  runFile: string,
+  root: string = process.cwd(),
+  extraArgs: string[] = [],
+): number {
+  const result = spawnSync('npx', ['playwright', 'test', specRelPath, ...extraArgs], {
     cwd: root,
     stdio: 'inherit',
     env: { ...process.env, [RUN_ENV]: runFile },

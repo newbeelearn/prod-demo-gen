@@ -1,903 +1,335 @@
-# prd-demo-gen — E2 Implementation Plan (TTS & synthesize)
+# prd-demo-gen — E3 Implementation Plan (Record & timeline)
 
-**Scope:** TTS provider interface, OpenAI-compatible provider (Kokoro-FastAPI), offline mock provider, speech-text normalisation + pronunciations, cache key, ffprobe duration, per-clip silence trim + loudness normalisation, the `synthesize` stage and the real `pdg synthesize <demo>` command, Kokoro server setup doc.
-**Exit criteria:** every narrated scene gets a playable `audio/<id>.wav` and an entry in `durations.json`; changing one narration line re-synthesises only that scene.
+**Scope:** record mode of the `demo` fixture (screencast owned by the fixture, `t0`, scene holds driven by the audio durations, stale-audio guard), `timeline.json` writer, `pdg record <demo>`, and `pdg calibrate` (measures the video/timeline sync offset).
+**Exit criteria:** `pdg record sample-site` produces `video.webm` and a valid `timeline.json` in which every audio clip ends before its scene ends; `pdg calibrate` prints a stable suggested `syncOffsetMs`.
+
+## Measured facts this plan is built on (from the probes on the target machine)
+
+- `onFrame` timestamps are epoch milliseconds. The first frame arrives about 20 ms after `screencast.start()` resolves. The video file is constant frame rate (`fps` option: 25 default, 30 when set).
+- `t0` = `Date.now()` right after `screencast.start()` resolves. Content appears in the video about +60 to +76 ms later than the timeline says while the page animates (about -47 ms on a static page). `syncOffsetMs` (video position = timeline time + `syncOffsetMs`) absorbs this; it is measured by `pdg calibrate` and used in E5.
+- The video file continues about 0.9 s after `screencast.stop()` (frozen tail). The render stage (E5) trims at the last scene end, so nothing here depends on the file length.
 
 ## Rules for the implementing model (read before every prompt)
 
 1. Do exactly what the prompt says. Create or edit only the Target File.
 2. Copy code exactly. Do not rename, reformat, "improve" or add imports/comments that are not shown.
-3. Do not change any version number or any file from E0/E1 unless a prompt says so.
+3. Do not change any version number or any file from E0 to E2 unless a prompt says so.
 4. Run the Verify commands. If the output differs from "Expected", STOP and paste the full output. Do not fix it by editing other files.
-5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, ffmpeg/ffprobe installed.
+5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, Playwright 1.64.1.
+6. IMPORTANT: Prompts 3 to 12 change shared types step by step. `npx tsc --noEmit` is NOT expected to be green until Prompt 13 is done. Only run the commands a prompt lists.
 
-Prompts must be run in order. A human can start the Kokoro server (Prompt 1) in parallel; it is only needed for the final real run in the review gate. All tests use the mock provider or a local fake HTTP server, never the real Kokoro.
+Prompts must be run in order.
 
 ---
 
-## Prompt 1: docs/kokoro-setup.md
+## Prompt 1: src/schemas/config.ts
 
-**Context:** Documentation only. It records how to run the TTS server and how to smoke-test it. The Docker image name, port and endpoints below come from memory of the Kokoro-FastAPI project and have NOT been verified: if something differs, only `baseURL`, `model` and `voice` in `pdg.config.ts` change.
-**Target File:** `docs/kokoro-setup.md` (new)
+**Context:** Add a `trace` option (default `true`). Playwright's trace in record mode might conflict with the screencast; this option is the escape hatch (set `trace: false` in `pdg.config.ts`).
+**Target File:** `src/schemas/config.ts` (edit)
+
+**Change 1:**
+Identifier: inside `ConfigSchema`, the line `  slowMo: z.number().int().min(0).default(1000),`
+Instruction: add this new line directly after it.
+```ts
+  trace: z.boolean().default(true),
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 2: playwright.config.ts
+
+**Context:** Use the new `trace` option: the trace is on only in record mode and only if `config.trace` is true.
+**Target File:** `playwright.config.ts` (edit)
+
+**Change 1:**
+Identifier: the line `    trace: recording ? 'on' : 'off',`
+Instruction: replace that line with:
+```ts
+    trace: recording && run !== null && run.config.trace ? 'on' : 'off',
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 3: src/runtime/types.ts
+
+**Context:** Extend the helper types. `DemoHandle` gets `start()` (called by the fixture before the test body; starts the screencast in record mode) and `Demo` gets `elapsedMs()` (milliseconds since `t0` in record mode, `0` otherwise).
+**Target File:** `src/runtime/types.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+export interface SceneOptions {
+  caption?: string;
+  tts?: string;
+  padMs?: number;
+  offsetMs?: number;
+}
+
+export interface Demo {
+  scene(id: string, narration?: string | null, opts?: SceneOptions): Promise<void>;
+  wait(ms: number): Promise<void>;
+  end(): Promise<void>;
+  elapsedMs(): number;
+}
+
+export interface DemoHandle extends Demo {
+  start(): Promise<void>;
+  finish(passed: boolean): Promise<void>;
+}
+```
+
+**Verify:** none (type-check is not green until Prompt 13).
+
+---
+
+## Prompt 4: src/runtime/clock.ts
+
+**Context:** An injectable clock so the record logic can be unit-tested with fake time.
+**Target File:** `src/runtime/clock.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
-````markdown
-# Kokoro TTS server (CPU, Docker)
-
-The pipeline talks to any OpenAI-compatible `POST {baseURL}/audio/speech` server.
-Default config: `baseURL = http://localhost:8880/v1`, `model = kokoro`, `voice = af_heart`.
-
-## Start
-
-```
-docker run -d --name kokoro -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
-docker logs -f kokoro      # wait until the server reports it is ready (first start downloads the model)
-```
-
-Stop / start later: `docker stop kokoro` / `docker start kokoro`.
-(The `-cpu` image is the right one for a machine without an NVIDIA GPU.)
-
-## Smoke test
-
-```
-curl -s http://localhost:8880/v1/audio/speech \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"kokoro","input":"Hello from the demo pipeline.","voice":"af_heart","response_format":"wav"}' \
-  -o /tmp/kokoro-test.wav
-ffprobe -v error -show_entries stream=codec_name,sample_rate,channels -of default=nw=1 /tmp/kokoro-test.wav
-ffprobe -v error -show_entries format=duration -of csv=p=0 /tmp/kokoro-test.wav
-```
-
-Expected: a WAV file (`pcm_s16le`, usually 24000 Hz, 1 channel) with a duration of about 2 to 3 seconds. Play it once to hear the voice.
-
-## Changing voice, speed or pronunciations
-
-Edit `pdg.config.ts`:
-
 ```ts
-import { defineConfig } from './src/schemas/index';
+export interface Clock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
 
-export default defineConfig({
-  tts: { voice: 'af_heart', speed: 1 },
-  pronunciations: { GSC: 'G S C' },
-});
+export const realClock: Clock = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+};
 ```
-
-Changing any of these (or the audio settings) automatically re-synthesises the affected scenes.
-
-## Use
-
-```
-node bin/pdg.js collect <demo>
-node bin/pdg.js synthesize <demo>              # real TTS server
-node bin/pdg.js synthesize <demo> --mock       # offline test tones, no server
-node bin/pdg.js synthesize <demo> --only <id>  # re-synthesise one scene
-node bin/pdg.js synthesize <demo> --force      # re-synthesise everything
-```
-
-Output: `.build/<demo>/audio/<id>.wav` and `.build/<demo>/durations.json`.
-````
 
 **Verify:** none.
 
 ---
 
-## Prompt 2: src/tts/provider.ts
+## Prompt 5: src/runtime/pacing.ts
 
-**Context:** The TTS provider interface. Any TTS backend implements `synthesize` and returns the bytes of a WAV file.
-**Target File:** `src/tts/provider.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file (and folder) with exactly this content.
-```ts
-export interface TtsRequest {
-  text: string;
-  voice: string;
-  model: string;
-  format: 'wav';
-  speed: number;
-  extra: Record<string, unknown>;
-}
-
-export interface TtsProvider {
-  synthesize(req: TtsRequest): Promise<Buffer>;
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 3: src/tts/wav.ts
-
-**Context:** Builds a valid mono 16-bit PCM WAV file containing a sine tone. Used by the mock provider and tests. Default sample rate 24000 Hz (Kokoro's rate).
-**Target File:** `src/tts/wav.ts` (new)
+**Context:** The hold rule: at the end of a narrated scene, wait `max(0, offsetMs + audioMs + padMs - elapsedMs)`. If the actions took longer than the audio, there is no hold.
+**Target File:** `src/runtime/pacing.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
-export function makeToneWav(durationMs: number, freq: number = 440, sampleRate: number = 24000): Buffer {
-  const samples = Math.round((durationMs / 1000) * sampleRate);
-  const dataSize = samples * 2;
-  const buf = Buffer.alloc(44 + dataSize);
-  buf.write('RIFF', 0, 'ascii');
-  buf.writeUInt32LE(36 + dataSize, 4);
-  buf.write('WAVE', 8, 'ascii');
-  buf.write('fmt ', 12, 'ascii');
-  buf.writeUInt32LE(16, 16);
-  buf.writeUInt16LE(1, 20);
-  buf.writeUInt16LE(1, 22);
-  buf.writeUInt32LE(sampleRate, 24);
-  buf.writeUInt32LE(sampleRate * 2, 28);
-  buf.writeUInt16LE(2, 32);
-  buf.writeUInt16LE(16, 34);
-  buf.write('data', 36, 'ascii');
-  buf.writeUInt32LE(dataSize, 40);
-  for (let i = 0; i < samples; i++) {
-    const value = Math.round(Math.sin((2 * Math.PI * freq * i) / sampleRate) * 12000);
-    buf.writeInt16LE(value, 44 + i * 2);
-  }
-  return buf;
+export interface HoldInput {
+  offsetMs: number;
+  audioMs: number;
+  padMs: number;
+  elapsedMs: number;
+}
+
+export function computeHoldMs(input: HoldInput): number {
+  return Math.max(0, input.offsetMs + input.audioMs + input.padMs - input.elapsedMs);
 }
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
+**Verify:** none.
 
 ---
 
-## Prompt 4: src/tts/mock-provider.ts
+## Prompt 6: src/runtime/timeline-builder.ts
 
-**Context:** Offline provider for tests and for `pdg synthesize --mock`. Returns a tone whose length is proportional to the text: 60 ms per character, minimum 500 ms.
-**Target File:** `src/tts/mock-provider.ts` (new)
+**Context:** Collects finished scenes into the `timeline.json` structure. One scene is open at a time. A scene that is still open when the file is built (test failed) is not included.
+**Target File:** `src/runtime/timeline-builder.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
-import type { TtsProvider, TtsRequest } from './provider';
-import { makeToneWav } from './wav';
+import type { TimelineFile, TimelineScene } from '../schemas/index';
 
-export function mockDurationMs(text: string): number {
-  return Math.max(500, text.length * 60);
-}
+export type OpenScene = Omit<TimelineScene, 'endMs'>;
 
-export class MockProvider implements TtsProvider {
-  async synthesize(req: TtsRequest): Promise<Buffer> {
-    return makeToneWav(mockDurationMs(req.text));
+export class TimelineBuilder {
+  private readonly scenes: TimelineScene[] = [];
+  private current: OpenScene | null = null;
+
+  open(scene: OpenScene): void {
+    if (this.current !== null) throw new Error('internal: a scene is already open');
+    this.current = scene;
+  }
+
+  close(endMs: number): void {
+    if (this.current === null) return;
+    this.scenes.push({ ...this.current, endMs: Math.max(endMs, this.current.startMs) });
+    this.current = null;
+  }
+
+  toFile(demo: string, video: string, size: { width: number; height: number }): TimelineFile {
+    return {
+      version: 1,
+      demo,
+      video,
+      size,
+      preRollMs: this.scenes.length > 0 ? this.scenes[0].startMs : 0,
+      scenes: this.scenes.map((s) => ({ ...s })),
+    };
   }
 }
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
+**Verify:** none.
 
 ---
 
-## Prompt 5: tests/tts-mock.test.ts
+## Prompt 7: tests/pacing-timeline.test.ts
 
-**Context:** Tests for the WAV builder and the mock provider.
-**Target File:** `tests/tts-mock.test.ts` (new)
+**Context:** Tests for `computeHoldMs` and `TimelineBuilder`.
+**Target File:** `tests/pacing-timeline.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
 import { describe, it, expect } from 'vitest';
-import { makeToneWav } from '../src/tts/wav';
-import { MockProvider, mockDurationMs } from '../src/tts/mock-provider';
+import { computeHoldMs } from '../src/runtime/pacing';
+import { TimelineBuilder } from '../src/runtime/timeline-builder';
+import { TimelineFileSchema } from '../src/schemas/index';
 
-describe('makeToneWav', () => {
-  it('writes a valid 24 kHz mono 16-bit PCM header and the right size', () => {
-    const wav = makeToneWav(1000);
-    expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
-    expect(wav.toString('ascii', 8, 12)).toBe('WAVE');
-    expect(wav.readUInt16LE(22)).toBe(1);
-    expect(wav.readUInt32LE(24)).toBe(24000);
-    expect(wav.readUInt16LE(34)).toBe(16);
-    expect(wav.readUInt32LE(40)).toBe(48000);
-    expect(wav.length).toBe(44 + 48000);
+describe('computeHoldMs', () => {
+  it('holds for the remaining audio time plus padding', () => {
+    expect(computeHoldMs({ offsetMs: 0, audioMs: 2000, padMs: 400, elapsedMs: 500 })).toBe(1900);
+  });
+
+  it('does not hold when the actions outlast the audio', () => {
+    expect(computeHoldMs({ offsetMs: 0, audioMs: 2000, padMs: 400, elapsedMs: 5000 })).toBe(0);
+  });
+
+  it('counts the narration offset', () => {
+    expect(computeHoldMs({ offsetMs: 250, audioMs: 1000, padMs: 100, elapsedMs: 0 })).toBe(1350);
   });
 });
 
-describe('mock provider', () => {
-  it('duration is 60 ms per character with a 500 ms floor', () => {
-    expect(mockDurationMs('')).toBe(500);
-    expect(mockDurationMs('a'.repeat(10))).toBe(600);
-    expect(mockDurationMs('a'.repeat(100))).toBe(6000);
+describe('TimelineBuilder', () => {
+  const scene = (id: string, startMs: number) => ({
+    id,
+    startMs,
+    narrationStartMs: null,
+    audioMs: 0,
+    caption: null,
+    text: null,
   });
 
-  it('returns a wav of the matching size', async () => {
-    const wav = await new MockProvider().synthesize({
-      text: 'a'.repeat(20),
-      voice: 'v',
-      model: 'm',
-      format: 'wav',
-      speed: 1,
-      extra: {},
-    });
-    expect(wav.length).toBe(44 + 2 * 24 * 1200);
+  it('builds a valid timeline with preRollMs from the first scene', () => {
+    const b = new TimelineBuilder();
+    b.open(scene('one', 300));
+    b.close(900);
+    b.open(scene('two', 900));
+    b.close(1500);
+    const file = b.toFile('demo-a', 'video.webm', { width: 1280, height: 800 });
+    expect(file.preRollMs).toBe(300);
+    expect(file.scenes.map((s) => s.endMs)).toEqual([900, 1500]);
+    expect(TimelineFileSchema.safeParse(file).success).toBe(true);
+  });
+
+  it('leaves out a scene that was never closed', () => {
+    const b = new TimelineBuilder();
+    b.open(scene('one', 0));
+    b.close(100);
+    b.open(scene('two', 100));
+    expect(b.toFile('d', 'video.webm', { width: 1, height: 1 }).scenes).toHaveLength(1);
+  });
+
+  it('rejects opening a second scene before closing the first', () => {
+    const b = new TimelineBuilder();
+    b.open(scene('one', 0));
+    expect(() => b.open(scene('two', 1))).toThrow(/already open/);
+  });
+
+  it('never produces endMs before startMs', () => {
+    const b = new TimelineBuilder();
+    b.open(scene('one', 500));
+    b.close(100);
+    expect(b.toFile('d', 'video.webm', { width: 1, height: 1 }).scenes[0].endMs).toBe(500);
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/tts-mock.test.ts` → `3 passed`; `npx tsc --noEmit` → no output.
+**Verify:** `npx vitest run tests/pacing-timeline.test.ts` → `7 passed`.
 
 ---
 
-## Prompt 6: src/tts/openai-provider.ts
+## Prompt 8: src/tts/scene-hash.ts
 
-**Context:** Provider for any OpenAI-compatible server: `POST {baseURL}/audio/speech` with JSON `{ model, input, voice, response_format, speed, ...extra }`. Retries (with exponential backoff) on network errors and HTTP 5xx; does not retry HTTP 4xx. Has a per-request timeout. Errors are clear. `baseURL` trailing slashes are removed. Defaults: timeout 60 s, 2 retries, 500 ms base backoff.
-**Target File:** `src/tts/openai-provider.ts` (new)
+**Context:** One shared definition of "the speech text of a scene" and "its audio hash", used by both `synthesize` (to store the hash) and `record` (to detect stale audio). Same inputs as the E2 cache key: normalised speech text, model, voice, speed, format, extra, audio processing settings.
+**Target File:** `src/tts/scene-hash.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
-import type { TtsProvider, TtsRequest } from './provider';
+import type { Config } from '../schemas/index';
+import { cacheKey } from './cache';
+import { normalizeSpeech } from './normalize';
 
-export interface OpenAiOptions {
-  baseURL: string;
-  apiKey?: string;
-  timeoutMs?: number;
-  retries?: number;
-  backoffMs?: number;
+export function speechText(source: string, config: Config): string {
+  return normalizeSpeech(source, config.pronunciations);
 }
 
-export class OpenAiCompatibleProvider implements TtsProvider {
-  private readonly baseURL: string;
-  private readonly apiKey: string | undefined;
-  private readonly timeoutMs: number;
-  private readonly retries: number;
-  private readonly backoffMs: number;
-
-  constructor(options: OpenAiOptions) {
-    this.baseURL = options.baseURL.replace(/\/+$/, '');
-    this.apiKey = options.apiKey;
-    this.timeoutMs = options.timeoutMs ?? 60_000;
-    this.retries = options.retries ?? 2;
-    this.backoffMs = options.backoffMs ?? 500;
-  }
-
-  async synthesize(req: TtsRequest): Promise<Buffer> {
-    const url = `${this.baseURL}/audio/speech`;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (this.apiKey) headers['Authorization'] = `Bearer ${this.apiKey}`;
-    const body = JSON.stringify({
-      model: req.model,
-      input: req.text,
-      voice: req.voice,
-      response_format: req.format,
-      speed: req.speed,
-      ...req.extra,
-    });
-
-    let lastError: Error = new Error('TTS request failed');
-    for (let attempt = 0; attempt <= this.retries; attempt++) {
-      if (attempt > 0) {
-        await new Promise((resolve) => setTimeout(resolve, this.backoffMs * 2 ** (attempt - 1)));
-      }
-      let retryable = true;
-      try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers,
-          body,
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        if (res.ok) return Buffer.from(await res.arrayBuffer());
-        const detail = (await res.text()).slice(0, 200);
-        lastError = new Error(`TTS request to ${url} failed: HTTP ${res.status} ${detail}`);
-        retryable = res.status >= 500;
-      } catch (e) {
-        lastError = new Error(`TTS request to ${url} failed: ${(e as Error).message}`);
-      }
-      if (!retryable) break;
-    }
-    throw lastError;
-  }
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 7: tests/tts-openai.test.ts
-
-**Context:** Tests the OpenAI-compatible provider against a real local fake HTTP server (no mocking of `fetch`).
-**Target File:** `tests/tts-openai.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect, afterEach } from 'vitest';
-import * as http from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { OpenAiCompatibleProvider } from '../src/tts/openai-provider';
-import { makeToneWav } from '../src/tts/wav';
-
-interface Seen {
-  url: string;
-  headers: http.IncomingHttpHeaders;
-  body: any;
-}
-type Handler = (count: number, res: http.ServerResponse) => void;
-
-const servers: http.Server[] = [];
-afterEach(() => {
-  for (const s of servers.splice(0)) s.close();
-});
-
-async function startServer(handler: Handler): Promise<{ baseURL: string; seen: Seen[] }> {
-  const seen: Seen[] = [];
-  const server = http.createServer((req, res) => {
-    let raw = '';
-    req.on('data', (chunk) => (raw += chunk));
-    req.on('end', () => {
-      seen.push({ url: req.url ?? '', headers: req.headers, body: raw ? JSON.parse(raw) : null });
-      handler(seen.length, res);
-    });
-  });
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = (server.address() as AddressInfo).port;
-  return { baseURL: `http://127.0.0.1:${port}/v1`, seen };
-}
-
-function ok(res: http.ServerResponse): void {
-  res.writeHead(200, { 'Content-Type': 'audio/wav' });
-  res.end(makeToneWav(200));
-}
-
-function fail(res: http.ServerResponse, status: number): void {
-  res.writeHead(status);
-  res.end('boom');
-}
-
-const request = {
-  text: 'Hello',
-  voice: 'af_heart',
-  model: 'kokoro',
-  format: 'wav' as const,
-  speed: 1.1,
-  extra: { lang: 'en' },
-};
-
-describe('OpenAiCompatibleProvider', () => {
-  it('posts the expected JSON and returns the audio bytes', async () => {
-    const { baseURL, seen } = await startServer((_n, res) => ok(res));
-    const provider = new OpenAiCompatibleProvider({ baseURL: baseURL + '/', apiKey: 'k' });
-    const audio = await provider.synthesize(request);
-    expect(audio.length).toBe(makeToneWav(200).length);
-    expect(seen[0].url).toBe('/v1/audio/speech');
-    expect(seen[0].headers.authorization).toBe('Bearer k');
-    expect(seen[0].body).toEqual({
-      model: 'kokoro',
-      input: 'Hello',
-      voice: 'af_heart',
-      response_format: 'wav',
-      speed: 1.1,
-      lang: 'en',
-    });
-  });
-
-  it('retries a 5xx response and then succeeds', async () => {
-    const { baseURL, seen } = await startServer((n, res) => (n === 1 ? fail(res, 500) : ok(res)));
-    const provider = new OpenAiCompatibleProvider({ baseURL, retries: 2, backoffMs: 1 });
-    await provider.synthesize(request);
-    expect(seen).toHaveLength(2);
-  });
-
-  it('does not retry a 4xx response', async () => {
-    const { baseURL, seen } = await startServer((_n, res) => fail(res, 400));
-    const provider = new OpenAiCompatibleProvider({ baseURL, retries: 2, backoffMs: 1 });
-    await expect(provider.synthesize(request)).rejects.toThrow(/HTTP 400/);
-    expect(seen).toHaveLength(1);
-  });
-
-  it('gives up after the configured retries', async () => {
-    const { baseURL, seen } = await startServer((_n, res) => fail(res, 500));
-    const provider = new OpenAiCompatibleProvider({ baseURL, retries: 1, backoffMs: 1 });
-    await expect(provider.synthesize(request)).rejects.toThrow(/HTTP 500/);
-    expect(seen).toHaveLength(2);
-  });
-
-  it('reports an unreachable server clearly', async () => {
-    const provider = new OpenAiCompatibleProvider({ baseURL: 'http://127.0.0.1:1/v1', retries: 0 });
-    await expect(provider.synthesize(request)).rejects.toThrow(/failed/);
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/tts-openai.test.ts` → `5 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 8: src/tts/normalize.ts
-
-**Context:** Prepares the text that is sent to the TTS server. Order: (1) apply the pronunciation dictionary (whole words only, case-sensitive, longest key wins, single pass so replacements are never re-replaced, `$` in replacements is literal), (2) light normalisation: smart quotes and dashes become ASCII, ellipsis becomes `...`, non-breaking spaces become spaces, whitespace is collapsed and trimmed.
-**Target File:** `src/tts/normalize.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-export function applyPronunciations(text: string, dict: Record<string, string>): string {
-  const keys = Object.keys(dict)
-    .filter((k) => k.length > 0)
-    .sort((a, b) => b.length - a.length);
-  if (keys.length === 0) return text;
-  const pattern = new RegExp(`(?<![A-Za-z0-9])(?:${keys.map(escapeRegExp).join('|')})(?![A-Za-z0-9])`, 'g');
-  return text.replace(pattern, (match) => dict[match]);
-}
-
-export function normalizeSpeech(text: string, dict: Record<string, string> = {}): string {
-  return applyPronunciations(text, dict)
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2013\u2014]/g, '-')
-    .replace(/\u2026/g, '...')
-    .replace(/\u00A0/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 9: tests/tts-normalize.test.ts
-
-**Context:** Tests for `normalizeSpeech` and `applyPronunciations`.
-**Target File:** `tests/tts-normalize.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import { applyPronunciations, normalizeSpeech } from '../src/tts/normalize';
-
-describe('applyPronunciations', () => {
-  it('replaces whole words only', () => {
-    const dict = { GSC: 'G S C' };
-    expect(applyPronunciations('Open GSC now. GSCx stays.', dict)).toBe('Open G S C now. GSCx stays.');
-  });
-
-  it('prefers the longest key', () => {
-    const dict = { GSC: 'G S C', 'GSC Insight': 'G S C Insight' };
-    expect(applyPronunciations('GSC Insight rocks', dict)).toBe('G S C Insight rocks');
-  });
-
-  it('treats $ in replacements literally', () => {
-    expect(applyPronunciations('A b', { A: '$& x' })).toBe('$& x b');
-  });
-
-  it('leaves the text alone for an empty dictionary', () => {
-    expect(applyPronunciations('Hello', {})).toBe('Hello');
-  });
-});
-
-describe('normalizeSpeech', () => {
-  it('converts smart quotes, dashes and ellipsis to ASCII', () => {
-    expect(normalizeSpeech('\u201CHi\u201D \u2013 it\u2019s \u2014 ok\u2026')).toBe('"Hi" - it\'s - ok...');
-  });
-
-  it('collapses whitespace, trims, and applies pronunciations first', () => {
-    expect(normalizeSpeech('  Open   GSC\u00A0now \n', { GSC: 'G S C' })).toBe('Open G S C now');
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/tts-normalize.test.ts` → `6 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 10: src/tts/cache.ts
-
-**Context:** The cache key decides whether a scene's audio must be re-synthesised. It is the sha256 of: speech text, model, voice, speed, format, `extra` (key order does not matter) and the audio processing settings (a deliberate addition to the original spec: changing trim/loudness settings must also refresh the clips).
-**Target File:** `src/tts/cache.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { createHash } from 'node:crypto';
-
-export interface CacheInput {
-  text: string;
-  model: string;
-  voice: string;
-  speed: number;
-  format: string;
-  extra: Record<string, unknown>;
-  processing?: { trimSilence: boolean; loudnessLUFS: number };
-}
-
-export function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const obj = value as Record<string, unknown>;
-  const body = Object.keys(obj)
-    .sort()
-    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
-    .join(',');
-  return `{${body}}`;
-}
-
-export function cacheKey(input: CacheInput): string {
-  const payload = stableStringify([
-    input.text,
-    input.model,
-    input.voice,
-    input.speed,
-    input.format,
-    input.extra,
-    input.processing ?? null,
-  ]);
-  return createHash('sha256').update(payload).digest('hex');
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 11: tests/tts-cache.test.ts
-
-**Context:** Tests for the cache key.
-**Target File:** `tests/tts-cache.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import { cacheKey, stableStringify, type CacheInput } from '../src/tts/cache';
-
-const base: CacheInput = {
-  text: 'Hello.',
-  model: 'kokoro',
-  voice: 'af_heart',
-  speed: 1,
-  format: 'wav',
-  extra: { a: 1, b: 2 },
-  processing: { trimSilence: true, loudnessLUFS: -16 },
-};
-
-describe('cacheKey', () => {
-  it('is a stable 64-char hex digest', () => {
-    expect(cacheKey(base)).toMatch(/^[0-9a-f]{64}$/);
-    expect(cacheKey(base)).toBe(cacheKey({ ...base }));
-  });
-
-  it('changes when text, model, voice, speed, format or extra change', () => {
-    const k = cacheKey(base);
-    expect(cacheKey({ ...base, text: 'Hello!' })).not.toBe(k);
-    expect(cacheKey({ ...base, model: 'other' })).not.toBe(k);
-    expect(cacheKey({ ...base, voice: 'bf_emma' })).not.toBe(k);
-    expect(cacheKey({ ...base, speed: 1.2 })).not.toBe(k);
-    expect(cacheKey({ ...base, format: 'mp3' })).not.toBe(k);
-    expect(cacheKey({ ...base, extra: { a: 1, b: 3 } })).not.toBe(k);
-  });
-
-  it('ignores the key order of extra', () => {
-    expect(cacheKey({ ...base, extra: { b: 2, a: 1 } })).toBe(cacheKey(base));
-  });
-
-  it('includes the audio processing settings', () => {
-    expect(cacheKey({ ...base, processing: { trimSilence: false, loudnessLUFS: -16 } })).not.toBe(cacheKey(base));
-    expect(cacheKey({ ...base, processing: { trimSilence: true, loudnessLUFS: -14 } })).not.toBe(cacheKey(base));
-  });
-});
-
-describe('stableStringify', () => {
-  it('sorts keys at every level', () => {
-    expect(stableStringify({ b: { d: 1, c: [2, { z: 1, y: 2 }] }, a: null })).toBe(
-      '{"a":null,"b":{"c":[2,{"y":2,"z":1}],"d":1}}',
-    );
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/tts-cache.test.ts` → `5 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 12: src/audio/ffprobe.ts
-
-**Context:** Reads the duration of an audio/video file with `ffprobe`, as integer milliseconds.
-**Target File:** `src/audio/ffprobe.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file (and folder) with exactly this content.
-```ts
-import { execFileSync } from 'node:child_process';
-
-export function probeDurationMs(file: string): number {
-  const out = execFileSync(
-    'ffprobe',
-    ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file],
-    { encoding: 'utf8' },
-  ).trim();
-  const seconds = Number.parseFloat(out);
-  if (!Number.isFinite(seconds)) {
-    throw new Error(`ffprobe could not read the duration of ${file}`);
-  }
-  return Math.round(seconds * 1000);
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 13: src/audio/process.ts
-
-**Context:** Post-processes each synthesized clip: optional trim of leading and trailing silence (the standard `silenceremove` + `areverse` idiom), loudness normalisation with `loudnorm` (single pass), resample back to 24 kHz (loudnorm upsamples), mono 16-bit PCM WAV output.
-**Target File:** `src/audio/process.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { execFileSync } from 'node:child_process';
-
-export interface ClipProcessing {
-  trimSilence: boolean;
-  loudnessLUFS: number;
-}
-
-export function buildClipFilter(p: ClipProcessing): string {
-  const parts: string[] = [];
-  if (p.trimSilence) {
-    const trim = 'silenceremove=start_periods=1:start_duration=0:start_threshold=-50dB';
-    parts.push(trim, 'areverse', trim, 'areverse');
-  }
-  parts.push(`loudnorm=I=${p.loudnessLUFS}:TP=-1.5:LRA=11`, 'aresample=24000');
-  return parts.join(',');
-}
-
-export function processClip(input: string, output: string, p: ClipProcessing): void {
-  try {
-    execFileSync(
-      'ffmpeg',
-      ['-y', '-loglevel', 'error', '-i', input, '-af', buildClipFilter(p), '-ac', '1', '-c:a', 'pcm_s16le', output],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-  } catch (e) {
-    const stderr = String((e as { stderr?: Buffer }).stderr ?? '').trim();
-    throw new Error(`ffmpeg failed processing ${input}: ${stderr || (e as Error).message}`);
-  }
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 14: tests/audio.test.ts
-
-**Context:** Tests for `buildClipFilter`, `probeDurationMs`, `processClip`. They use the media fixtures from E0 (`fixtures/media/tone-1s.wav`, `tone-2s.wav`) and real ffmpeg.
-**Target File:** `tests/audio.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { probeDurationMs } from '../src/audio/ffprobe';
-import { buildClipFilter, processClip } from '../src/audio/process';
-
-const media = (name: string): string => path.join(process.cwd(), 'fixtures', 'media', name);
-const tmp = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-audio-'));
-
-describe('buildClipFilter', () => {
-  it('trims silence at both ends, then normalises loudness and resamples', () => {
-    const f = buildClipFilter({ trimSilence: true, loudnessLUFS: -16 });
-    expect(f.split('silenceremove').length - 1).toBe(2);
-    expect(f).toContain('loudnorm=I=-16');
-    expect(f.endsWith('aresample=24000')).toBe(true);
-  });
-
-  it('skips trimming when disabled', () => {
-    const f = buildClipFilter({ trimSilence: false, loudnessLUFS: -14 });
-    expect(f).not.toContain('silenceremove');
-    expect(f).toContain('loudnorm=I=-14');
-  });
-});
-
-describe('ffprobe and processClip', () => {
-  it('reads a duration in milliseconds', () => {
-    const ms = probeDurationMs(media('tone-2s.wav'));
-    expect(ms).toBeGreaterThan(1990);
-    expect(ms).toBeLessThan(2010);
-  });
-
-  it('processes a clip and keeps roughly the same length', () => {
-    const out = path.join(tmp(), 'out.wav');
-    processClip(media('tone-1s.wav'), out, { trimSilence: true, loudnessLUFS: -16 });
-    const ms = probeDurationMs(out);
-    expect(ms).toBeGreaterThan(940);
-    expect(ms).toBeLessThan(1060);
-  });
-
-  it('throws for a file that is not audio', () => {
-    const bad = path.join(tmp(), 'bad.txt');
-    fs.writeFileSync(bad, 'not audio');
-    expect(() => probeDurationMs(bad)).toThrow();
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/audio.test.ts` → `5 passed`; `npx tsc --noEmit` → no output. If the process test fails on length, STOP and paste the output.
-
----
-
-## Prompt 15: src/stages/synthesize.ts
-
-**Context:** The `synthesize` stage. For each narrated scene of `.build/<demo>/narration.json`: speech text = `tts ?? narration`, normalised with the pronunciations; cache hash = `sha256:` + cacheKey. A scene is cached (skipped) when `durations.json` already has an entry with the same hash and the wav file exists, unless `force`. New clips are written to `audio/<id>.raw.wav`, post-processed to `audio/<id>.wav`, the raw file is deleted, and the duration is measured with ffprobe. `only`: re-synthesise just that scene; other scenes keep their existing entries unchanged. Silent scenes get no entry. Output: `durations.json`.
-**Target File:** `src/stages/synthesize.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { buildDir, readJson, writeJson } from '../io';
-import { loadConfig } from '../config-loader';
-import { probeDurationMs } from '../audio/ffprobe';
-import { processClip } from '../audio/process';
-import { cacheKey } from '../tts/cache';
-import { normalizeSpeech } from '../tts/normalize';
-import { OpenAiCompatibleProvider } from '../tts/openai-provider';
-import type { TtsProvider } from '../tts/provider';
-import {
-  DurationsFileSchema,
-  NarrationFileSchema,
-  type Config,
-  type DurationEntry,
-  type DurationsFile,
-} from '../schemas/index';
-
-export interface SynthesizeOptions {
-  root?: string;
-  config?: Config;
-  provider?: TtsProvider;
-  force?: boolean;
-  only?: string;
-}
-
-export interface SynthRow {
-  id: string;
-  chars: number;
-  durationMs: number;
-  status: 'new' | 'cached';
-}
-
-export async function synthesizeStage(demo: string, opts: SynthesizeOptions = {}): Promise<SynthRow[]> {
-  const root = opts.root ?? process.cwd();
-  const dir = buildDir(demo, root);
-  const narrationFile = path.join(dir, 'narration.json');
-  if (!fs.existsSync(narrationFile)) {
-    throw new Error(`${narrationFile} not found; run "pdg collect ${demo}" first`);
-  }
-  const narration = readJson(narrationFile, NarrationFileSchema);
-  const config = opts.config ?? loadConfig(root);
-  const provider =
-    opts.provider ?? new OpenAiCompatibleProvider({ baseURL: config.tts.baseURL, apiKey: config.tts.apiKey });
-
-  const narrated = narration.scenes.filter((s) => s.narration !== null);
-  if (opts.only !== undefined && !narrated.some((s) => s.id === opts.only)) {
-    throw new Error(`--only: "${opts.only}" is not a narrated scene`);
-  }
-
-  const durationsFile = path.join(dir, 'durations.json');
-  const previous = fs.existsSync(durationsFile) ? readJson(durationsFile, DurationsFileSchema) : null;
-  const audioDir = path.join(dir, 'audio');
-  fs.mkdirSync(audioDir, { recursive: true });
-  const processing = { trimSilence: config.audio.trimSilence, loudnessLUFS: config.audio.loudnessLUFS };
-
-  const scenes: Record<string, DurationEntry> = {};
-  const rows: SynthRow[] = [];
-
-  for (const scene of narrated) {
-    const text = normalizeSpeech(scene.tts ?? (scene.narration as string), config.pronunciations);
-    const hash = `sha256:${cacheKey({
-      text,
-      model: config.tts.model,
-      voice: config.tts.voice,
-      speed: config.tts.speed,
-      format: config.tts.format,
-      extra: config.tts.extra,
-      processing,
-    })}`;
-    const relFile = `audio/${scene.id}.wav`;
-    const absFile = path.join(dir, relFile);
-    const old = previous?.scenes[scene.id];
-    const haveOld = old !== undefined && fs.existsSync(absFile);
-
-    if (opts.only !== undefined && opts.only !== scene.id) {
-      if (old !== undefined && haveOld) {
-        scenes[scene.id] = old;
-        rows.push({ id: scene.id, chars: text.length, durationMs: old.durationMs, status: 'cached' });
-      }
-      continue;
-    }
-
-    if (old !== undefined && haveOld && !opts.force && old.hash === hash) {
-      scenes[scene.id] = old;
-      rows.push({ id: scene.id, chars: text.length, durationMs: old.durationMs, status: 'cached' });
-      continue;
-    }
-
-    const audio = await provider.synthesize({
-      text,
-      voice: config.tts.voice,
-      model: config.tts.model,
-      format: config.tts.format,
-      speed: config.tts.speed,
-      extra: config.tts.extra,
-    });
-    const rawFile = path.join(audioDir, `${scene.id}.raw.wav`);
-    fs.writeFileSync(rawFile, audio);
-    try {
-      processClip(rawFile, absFile, processing);
-    } finally {
-      fs.rmSync(rawFile, { force: true });
-    }
-    const durationMs = probeDurationMs(absFile);
-    scenes[scene.id] = { file: relFile, durationMs, hash };
-    rows.push({ id: scene.id, chars: text.length, durationMs, status: 'new' });
-  }
-
-  const out: DurationsFile = {
-    version: 1,
-    tts: {
-      baseURL: config.tts.baseURL,
-      model: config.tts.model,
-      voice: config.tts.voice,
-      speed: config.tts.speed,
+export function sceneHash(text: string, config: Config): string {
+  return `sha256:${cacheKey({
+    text,
+    model: config.tts.model,
+    voice: config.tts.voice,
+    speed: config.tts.speed,
+    format: config.tts.format,
+    extra: config.tts.extra,
+    processing: {
+      trimSilence: config.audio.trimSilence,
+      loudnessLUFS: config.audio.loudnessLUFS,
     },
-    scenes,
-  };
-  writeJson(durationsFile, DurationsFileSchema, out);
-  return rows;
-}
-
-export function formatSynthesizeTable(rows: SynthRow[]): string {
-  const width = Math.max(5, ...rows.map((r) => r.id.length));
-  const line = (a: string, b: string, c: string, d: string): string =>
-    `${a.padEnd(width)}  ${b.padStart(5)}  ${c.padStart(7)}  ${d}`;
-  return [
-    line('scene', 'chars', 'ms', 'status'),
-    ...rows.map((r) => line(r.id, String(r.chars), String(r.durationMs), r.status)),
-  ].join('\n');
+  })}`;
 }
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
+**Verify:** none.
 
 ---
 
-## Prompt 16: tests/synthesize.test.ts
+## Prompt 9: src/stages/synthesize.ts
 
-**Context:** Tests for the synthesize stage with the mock provider (wrapped in a call counter), real ffmpeg/ffprobe, and a temporary project root. `loadConfig` is bypassed by passing `config`.
-**Target File:** `tests/synthesize.test.ts` (new)
+**Context:** Make the synthesize stage use the shared helpers (no behaviour change). Three edits.
+**Target File:** `src/stages/synthesize.ts` (edit)
+
+**Change 1:**
+Identifier: the two import lines `import { cacheKey } from '../tts/cache';` and `import { normalizeSpeech } from '../tts/normalize';`
+Instruction: replace both lines with this single line.
+```ts
+import { sceneHash, speechText } from '../tts/scene-hash';
+```
+
+**Change 2:**
+Identifier: inside the `for (const scene of narrated)` loop, the statement beginning `const text = normalizeSpeech(` (one line)
+Instruction: replace that line with:
+```ts
+    const text = speechText(scene.tts ?? (scene.narration as string), config);
+```
+
+**Change 3:**
+Identifier: the statement beginning `const hash = \`sha256:${cacheKey({` and ending with the line `    })}\`;` (it spans 9 lines: from `const hash` down to and including `processing,` and `})}\`;`)
+Instruction: replace the whole multi-line statement with:
+```ts
+    const hash = sceneHash(text, config);
+```
+(Keep the earlier `const processing = { ... };` line near the top of the function: it is still used by `processClip`.)
+
+**Verify:** `npx vitest run tests/synthesize.test.ts` → `9 passed`.
+
+---
+
+## Prompt 10: tests/scene-hash.test.ts
+
+**Context:** Tests for the shared helpers, including a consistency check against what `synthesize` actually stores.
+**Target File:** `tests/scene-hash.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
@@ -908,169 +340,898 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { buildDir, readJson, writeJson } from '../src/io';
-import { MockProvider, mockDurationMs } from '../src/tts/mock-provider';
-import type { TtsProvider, TtsRequest } from '../src/tts/provider';
-import { formatSynthesizeTable, synthesizeStage } from '../src/stages/synthesize';
-import {
-  DurationsFileSchema,
-  NarrationFileSchema,
-  resolveConfig,
-  type NarrationScene,
-} from '../src/schemas/index';
+import { sceneHash, speechText } from '../src/tts/scene-hash';
+import { MockProvider } from '../src/tts/mock-provider';
+import { synthesizeStage } from '../src/stages/synthesize';
+import { DurationsFileSchema, NarrationFileSchema, resolveConfig } from '../src/schemas/index';
 
-class CountingProvider implements TtsProvider {
-  calls: string[] = [];
-  private inner = new MockProvider();
-  async synthesize(req: TtsRequest): Promise<Buffer> {
-    this.calls.push(req.text);
-    return this.inner.synthesize(req);
-  }
+describe('scene-hash helpers', () => {
+  it('speechText applies pronunciations and normalisation', () => {
+    const c = resolveConfig({ pronunciations: { GSC: 'G S C' } });
+    expect(speechText('Open  GSC\u2019s page', c)).toBe("Open G S C's page");
+  });
+
+  it('sceneHash has the sha256 format', () => {
+    expect(sceneHash('Hello.', resolveConfig({}))).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+
+  it('sceneHash changes with the voice and with the text', () => {
+    const a = resolveConfig({});
+    const b = resolveConfig({ tts: { voice: 'bf_emma' } });
+    expect(sceneHash('Hello.', a)).not.toBe(sceneHash('Hello.', b));
+    expect(sceneHash('Hello.', a)).not.toBe(sceneHash('Hello!', a));
+  });
+
+  it('matches the hash that synthesize stores', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-hash-'));
+    const config = resolveConfig({ pronunciations: { GSC: 'G S C' } });
+    writeJson(path.join(buildDir('demo-a', root), 'narration.json'), NarrationFileSchema, {
+      version: 1,
+      demo: 'demo-a',
+      scenes: [
+        { id: 'one', order: 0, narration: 'Open GSC.', caption: null, tts: null, padMs: null, offsetMs: 0 },
+      ],
+    });
+    await synthesizeStage('demo-a', { root, config, provider: new MockProvider() });
+    const d = readJson(path.join(buildDir('demo-a', root), 'durations.json'), DurationsFileSchema);
+    expect(d.scenes.one.hash).toBe(sceneHash(speechText('Open GSC.', config), config));
+  });
+});
+```
+
+**Verify:** `npx vitest run tests/scene-hash.test.ts tests/synthesize.test.ts` → `13 passed`.
+
+---
+
+## Prompt 11: src/runtime/record-demo.ts
+
+**Context:** The record-mode `demo`. Behaviour:
+- `start()`: read `durations.json` from `run.outDir` if present, delete a stale `video.webm`, start the screencast (`path`, `size` and `fps` from the config), set `t0 = now` right after `start` resolves, then enable `showActions` with the cursor and the action title hidden.
+- `scene(id, narration, opts)`: validate (same rules as collect), for narrated scenes require a `durations.json` entry whose hash equals the current scene hash (else fail with a message telling the user to run `pdg synthesize`), close the previous scene (holding if needed), then open the new one. Times are measured from `t0` after the previous hold.
+- A scene's hold happens only for narrated scenes: `computeHoldMs(offsetMs, audioMs, padMs, elapsed)`. `padMs` defaults to the config `padMs`.
+- `caption` in the timeline = `opts.caption ?? narration`; `text` = the speech text; silent scenes get `null` for both.
+- `wait(ms)` sleeps. `end()` closes the last scene (with hold) and forbids further scenes. `elapsedMs()` is `now - t0`.
+- `finish(passed)`: if passed, close the last scene (with hold); always stop the screencast; only if passed write `timeline.json`.
+**Target File:** `src/runtime/record-demo.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Page } from '@playwright/test';
+import { readJson, writeJson } from '../io';
+import { DurationsFileSchema, TimelineFileSchema, type DurationsFile, type Run } from '../schemas/index';
+import { sceneHash, speechText } from '../tts/scene-hash';
+import { SceneCollector } from './collector';
+import { realClock, type Clock } from './clock';
+import { computeHoldMs } from './pacing';
+import { TimelineBuilder } from './timeline-builder';
+import type { DemoHandle } from './types';
+
+interface CurrentScene {
+  startAbs: number;
+  offsetMs: number;
+  audioMs: number;
+  padMs: number;
+  narrated: boolean;
 }
+
+export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock): DemoHandle {
+  const collector = new SceneCollector(run.demo);
+  const builder = new TimelineBuilder();
+  const videoFile = path.join(run.outDir, 'video.webm');
+  const size = { width: run.config.video.width, height: run.config.video.height };
+  let durations: DurationsFile | null = null;
+  let t0 = 0;
+  let current: CurrentScene | null = null;
+  let ended = false;
+
+  async function closeScene(): Promise<void> {
+    if (current === null) return;
+    const c = current;
+    current = null;
+    if (c.narrated) {
+      const holdMs = computeHoldMs({
+        offsetMs: c.offsetMs,
+        audioMs: c.audioMs,
+        padMs: c.padMs,
+        elapsedMs: clock.now() - c.startAbs,
+      });
+      if (holdMs > 0) await clock.sleep(holdMs);
+    }
+    builder.close(clock.now() - t0);
+  }
+
+  return {
+    async start() {
+      fs.mkdirSync(run.outDir, { recursive: true });
+      const durationsPath = path.join(run.outDir, 'durations.json');
+      durations = fs.existsSync(durationsPath) ? readJson(durationsPath, DurationsFileSchema) : null;
+      fs.rmSync(videoFile, { force: true });
+      await page.screencast.start({ path: videoFile, size, fps: run.config.video.fps });
+      t0 = clock.now();
+      await page.screencast.showActions({ cursor: 'pointer', style: { title: 'display: none' } });
+    },
+
+    async scene(id, narration, opts) {
+      if (ended) throw new Error('demo.scene: called after demo.end()');
+      collector.add(id, narration, opts);
+
+      let audioMs = 0;
+      let text: string | null = null;
+      let caption: string | null = null;
+      if (narration !== undefined && narration !== null) {
+        text = speechText(opts?.tts ?? narration, run.config);
+        const entry = durations?.scenes[id];
+        if (entry === undefined) {
+          throw new Error(`record: no audio for scene "${id}"; run "pdg synthesize ${run.demo}" first`);
+        }
+        if (entry.hash !== sceneHash(text, run.config)) {
+          throw new Error(
+            `record: audio for scene "${id}" is out of date (text or settings changed); run "pdg synthesize ${run.demo}"`,
+          );
+        }
+        audioMs = entry.durationMs;
+        caption = opts?.caption ?? narration;
+      }
+
+      await closeScene();
+      const startAbs = clock.now();
+      const startMs = startAbs - t0;
+      const offsetMs = opts?.offsetMs ?? 0;
+      builder.open({
+        id,
+        startMs,
+        narrationStartMs: text === null ? null : startMs + offsetMs,
+        audioMs,
+        caption,
+        text,
+      });
+      current = {
+        startAbs,
+        offsetMs,
+        audioMs,
+        padMs: opts?.padMs ?? run.config.padMs,
+        narrated: text !== null,
+      };
+    },
+
+    async wait(ms) {
+      await clock.sleep(ms);
+    },
+
+    async end() {
+      await closeScene();
+      ended = true;
+    },
+
+    elapsedMs() {
+      return clock.now() - t0;
+    },
+
+    async finish(passed) {
+      if (passed) await closeScene();
+      await page.screencast.stop();
+      if (!passed) return;
+      writeJson(path.join(run.outDir, 'timeline.json'), TimelineFileSchema, builder.toFile(run.demo, 'video.webm', size));
+    },
+  };
+}
+```
+
+**Verify:** none (type-check is not green until Prompt 13).
+
+---
+
+## Prompt 12: tests/record-demo.test.ts
+
+**Context:** Unit tests for the record logic using a fake `page` (screencast stubs) and a fake clock that only moves when the test or `sleep` advances it, so every number is exact.
+**Target File:** `tests/record-demo.test.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { Page } from '@playwright/test';
+import { readJson, writeJson } from '../src/io';
+import { createRecordDemo } from '../src/runtime/record-demo';
+import { sceneHash, speechText } from '../src/tts/scene-hash';
+import { DurationsFileSchema, TimelineFileSchema, resolveConfig, type Run } from '../src/schemas/index';
 
 const config = resolveConfig({});
 
-function scene(id: string, order: number, narration: string | null, tts: string | null = null): NarrationScene {
-  return { id, order, narration, caption: null, tts, padMs: null, offsetMs: 0 };
+function makeRun(): Run {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-rec-'));
+  return { version: 1, mode: 'record', demo: 'demo-a', outDir, config };
 }
 
-function writeNarration(root: string, scenes: NarrationScene[]): void {
-  writeJson(path.join(buildDir('demo-a', root), 'narration.json'), NarrationFileSchema, {
+function writeDurations(run: Run, entries: Record<string, { text: string; ms: number }>): void {
+  const scenes: Record<string, { file: string; durationMs: number; hash: string }> = {};
+  for (const [id, e] of Object.entries(entries)) {
+    scenes[id] = {
+      file: `audio/${id}.wav`,
+      durationMs: e.ms,
+      hash: sceneHash(speechText(e.text, run.config), run.config),
+    };
+  }
+  writeJson(path.join(run.outDir, 'durations.json'), DurationsFileSchema, {
     version: 1,
-    demo: 'demo-a',
+    tts: { baseURL: 'http://x/v1', model: 'kokoro', voice: 'af_heart', speed: 1 },
     scenes,
   });
 }
 
-function makeRoot(scenes: NarrationScene[]): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-synth-'));
-  writeNarration(root, scenes);
-  return root;
+function fakePage() {
+  const calls = { start: undefined as any, stopped: 0, actions: 0 };
+  const page = {
+    screencast: {
+      start: async (options: unknown) => {
+        calls.start = options;
+        return {};
+      },
+      showActions: async () => {
+        calls.actions += 1;
+        return {};
+      },
+      stop: async () => {
+        calls.stopped += 1;
+      },
+    },
+  } as unknown as Page;
+  return { page, calls };
 }
 
-const standard = (): NarrationScene[] => [
-  scene('one', 0, 'Hello there.'),
-  scene('two', 1, 'Original text.', 'Spoken text.'),
-  scene('three', 2, null),
-];
+function fakeClock(start = 1000) {
+  const clock = {
+    t: start,
+    now: () => clock.t,
+    sleep: async (ms: number) => {
+      clock.t += ms;
+    },
+  };
+  return clock;
+}
 
-describe('synthesizeStage', () => {
-  it('synthesizes narrated scenes, skips silent ones, writes durations.json', async () => {
-    const root = makeRoot(standard());
-    const provider = new CountingProvider();
-    const rows = await synthesizeStage('demo-a', { root, config, provider });
-    expect(rows.map((r) => [r.id, r.status])).toEqual([['one', 'new'], ['two', 'new']]);
-    expect(provider.calls).toEqual(['Hello there.', 'Spoken text.']);
-    const dir = buildDir('demo-a', root);
-    expect(fs.existsSync(path.join(dir, 'audio', 'one.wav'))).toBe(true);
-    expect(fs.existsSync(path.join(dir, 'audio', 'one.raw.wav'))).toBe(false);
-    const d = readJson(path.join(dir, 'durations.json'), DurationsFileSchema);
-    expect(Object.keys(d.scenes)).toEqual(['one', 'two']);
-    expect(Math.abs(d.scenes.one.durationMs - mockDurationMs('Hello there.'))).toBeLessThan(100);
+const timelineOf = (run: Run) => readJson(path.join(run.outDir, 'timeline.json'), TimelineFileSchema);
+
+describe('record demo', () => {
+  it('starts the screencast with the configured path, size and fps', async () => {
+    const run = makeRun();
+    const { page, calls } = fakePage();
+    await createRecordDemo(run, page, fakeClock()).start();
+    expect(calls.start).toEqual({
+      path: path.join(run.outDir, 'video.webm'),
+      size: { width: 1280, height: 800 },
+      fps: 30,
+    });
+    expect(calls.actions).toBe(1);
   });
 
-  it('uses the cache on a second run', async () => {
-    const root = makeRoot(standard());
-    const provider = new CountingProvider();
-    await synthesizeStage('demo-a', { root, config, provider });
-    const rows = await synthesizeStage('demo-a', { root, config, provider });
-    expect(rows.map((r) => r.status)).toEqual(['cached', 'cached']);
-    expect(provider.calls).toHaveLength(2);
+  it('holds a narrated scene until audio and padding are done and writes the timeline', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Hello there.', ms: 2000 } });
+    const { page, calls } = fakePage();
+    const clock = fakeClock(1000);
+    const demo = createRecordDemo(run, page, clock);
+    await demo.start();
+    clock.t += 300;
+    await demo.scene('one', 'Hello there.');
+    clock.t += 500;
+    await demo.scene('two');
+    clock.t += 700;
+    await demo.end();
+    await demo.finish(true);
+    const tl = timelineOf(run);
+    expect(tl.preRollMs).toBe(300);
+    expect(tl.scenes).toEqual([
+      { id: 'one', startMs: 300, narrationStartMs: 300, audioMs: 2000, endMs: 2700, caption: 'Hello there.', text: 'Hello there.' },
+      { id: 'two', startMs: 2700, narrationStartMs: null, audioMs: 0, endMs: 3400, caption: null, text: null },
+    ]);
+    expect(calls.stopped).toBe(1);
   });
 
-  it('re-synthesizes only the scene whose text changed', async () => {
-    const root = makeRoot(standard());
-    const provider = new CountingProvider();
-    await synthesizeStage('demo-a', { root, config, provider });
-    const changed = standard();
-    changed[0] = scene('one', 0, 'Hello again.');
-    writeNarration(root, changed);
-    const rows = await synthesizeStage('demo-a', { root, config, provider });
-    expect(rows.map((r) => [r.id, r.status])).toEqual([['one', 'new'], ['two', 'cached']]);
-    expect(provider.calls).toHaveLength(3);
+  it('does not hold when the actions outlast the audio', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Hello there.', ms: 1000 } });
+    const clock = fakeClock(1000);
+    const demo = createRecordDemo(run, fakePage().page, clock);
+    await demo.start();
+    await demo.scene('one', 'Hello there.');
+    clock.t += 2500;
+    await demo.end();
+    await demo.finish(true);
+    expect(timelineOf(run).scenes[0].endMs).toBe(2500);
   });
 
-  it('force re-synthesizes everything', async () => {
-    const root = makeRoot(standard());
-    const provider = new CountingProvider();
-    await synthesizeStage('demo-a', { root, config, provider });
-    const rows = await synthesizeStage('demo-a', { root, config, provider, force: true });
-    expect(rows.map((r) => r.status)).toEqual(['new', 'new']);
-    expect(provider.calls).toHaveLength(4);
+  it('counts offsetMs and a padMs override in the hold', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Hello there.', ms: 1000 } });
+    const demo = createRecordDemo(run, fakePage().page, fakeClock(1000));
+    await demo.start();
+    await demo.scene('one', 'Hello there.', { offsetMs: 250, padMs: 100 });
+    await demo.end();
+    await demo.finish(true);
+    const s = timelineOf(run).scenes[0];
+    expect(s.narrationStartMs).toBe(250);
+    expect(s.endMs).toBe(1350);
   });
 
-  it('only re-synthesizes the requested scene and keeps the others untouched', async () => {
-    const root = makeRoot(standard());
-    const provider = new CountingProvider();
-    await synthesizeStage('demo-a', { root, config, provider });
-    const changed = [scene('one', 0, 'Changed one.'), scene('two', 1, 'Changed two.'), scene('three', 2, null)];
-    writeNarration(root, changed);
-    const rows = await synthesizeStage('demo-a', { root, config, provider, only: 'one' });
-    expect(rows.map((r) => [r.id, r.status])).toEqual([['one', 'new'], ['two', 'cached']]);
-    expect(provider.calls).toHaveLength(3);
+  it('uses the caption override and the tts text', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Spoken.', ms: 1000 } });
+    const demo = createRecordDemo(run, fakePage().page, fakeClock());
+    await demo.start();
+    await demo.scene('one', 'Original.', { caption: 'Cap', tts: 'Spoken.' });
+    await demo.end();
+    await demo.finish(true);
+    expect(timelineOf(run).scenes[0]).toMatchObject({ caption: 'Cap', text: 'Spoken.' });
   });
 
-  it('applies pronunciations before synthesis', async () => {
-    const root = makeRoot([scene('one', 0, 'Open GSC.')]);
-    const provider = new CountingProvider();
-    const cfg = resolveConfig({ pronunciations: { GSC: 'G S C' } });
-    await synthesizeStage('demo-a', { root, config: cfg, provider });
-    expect(provider.calls).toEqual(['Open G S C.']);
+  it('fails when a narrated scene has no audio entry', async () => {
+    const run = makeRun();
+    writeDurations(run, {});
+    const demo = createRecordDemo(run, fakePage().page, fakeClock());
+    await demo.start();
+    await expect(demo.scene('one', 'Hello there.')).rejects.toThrow(/pdg synthesize/);
   });
 
-  it('re-synthesizes when the audio processing settings change', async () => {
-    const root = makeRoot(standard());
-    const provider = new CountingProvider();
-    await synthesizeStage('demo-a', { root, config, provider });
-    const cfg = resolveConfig({ audio: { trimSilence: false } });
-    const rows = await synthesizeStage('demo-a', { root, config: cfg, provider });
-    expect(rows.map((r) => r.status)).toEqual(['new', 'new']);
+  it('fails when the audio is out of date', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Old text.', ms: 1000 } });
+    const demo = createRecordDemo(run, fakePage().page, fakeClock());
+    await demo.start();
+    await expect(demo.scene('one', 'New text.')).rejects.toThrow(/out of date/);
   });
 
-  it('fails clearly when narration.json is missing or --only is unknown', async () => {
-    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-synth-'));
-    await expect(synthesizeStage('demo-a', { root: empty, config })).rejects.toThrow(/pdg collect/);
-    const root = makeRoot(standard());
-    await expect(
-      synthesizeStage('demo-a', { root, config, provider: new MockProvider(), only: 'three' }),
-    ).rejects.toThrow(/not a narrated scene/);
+  it('rejects a scene after demo.end()', async () => {
+    const run = makeRun();
+    const demo = createRecordDemo(run, fakePage().page, fakeClock());
+    await demo.start();
+    await demo.scene('one');
+    await demo.end();
+    await expect(demo.scene('two')).rejects.toThrow(/after demo\.end/);
   });
-});
 
-describe('formatSynthesizeTable', () => {
-  it('prints a header and one aligned row per scene', () => {
-    const table = formatSynthesizeTable([
-      { id: 'load-data', chars: 47, durationMs: 2840, status: 'new' },
-      { id: 'x', chars: 5, durationMs: 500, status: 'cached' },
-    ]).split('\n');
-    expect(table[0].split(/\s+/)).toEqual(['scene', 'chars', 'ms', 'status']);
-    expect(table[1].split(/\s+/)).toEqual(['load-data', '47', '2840', 'new']);
-    expect(table[2].split(/\s+/)).toEqual(['x', '5', '500', 'cached']);
+  it('stops the screencast but writes no timeline when the test failed', async () => {
+    const run = makeRun();
+    const { page, calls } = fakePage();
+    const demo = createRecordDemo(run, page, fakeClock());
+    await demo.start();
+    await demo.scene('one');
+    await demo.finish(false);
+    expect(calls.stopped).toBe(1);
+    expect(fs.existsSync(path.join(run.outDir, 'timeline.json'))).toBe(false);
+  });
+
+  it('wait() advances time and elapsedMs() is relative to t0', async () => {
+    const run = makeRun();
+    const demo = createRecordDemo(run, fakePage().page, fakeClock(5000));
+    await demo.start();
+    await demo.wait(250);
+    expect(demo.elapsedMs()).toBe(250);
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/synthesize.test.ts` → `9 passed`; `npx tsc --noEmit` → no output.
+**Verify:** `npx vitest run tests/record-demo.test.ts` → `10 passed`.
 
 ---
 
-## Prompt 17: src/cli.ts
+## Prompt 13: src/runtime/demo.ts
 
-**Context:** Replace the `synthesize` placeholder with the real command. Three edits in the same file. After this, `STAGES` holds only the stages that are still placeholders.
+**Context:** `createDemo` now takes an optional `page` and returns the real record demo for record mode (a page is required there). Off and collect demos get the new members `start` and `elapsedMs`.
+**Target File:** `src/runtime/demo.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import * as path from 'node:path';
+import type { Page } from '@playwright/test';
+import { writeJson } from '../io';
+import { NarrationFileSchema, type Run } from '../schemas/index';
+import { SceneCollector } from './collector';
+import { createRecordDemo } from './record-demo';
+import type { DemoHandle } from './types';
+
+function offDemo(): DemoHandle {
+  return {
+    start: async () => {},
+    scene: async () => {},
+    wait: async () => {},
+    end: async () => {},
+    elapsedMs: () => 0,
+    finish: async () => {},
+  };
+}
+
+function collectDemo(run: Run): DemoHandle {
+  const collector = new SceneCollector(run.demo);
+  return {
+    start: async () => {},
+    scene: async (id, narration, opts) => {
+      collector.add(id, narration, opts);
+    },
+    wait: async () => {},
+    end: async () => {},
+    elapsedMs: () => 0,
+    finish: async (passed) => {
+      if (!passed) return;
+      writeJson(path.join(run.outDir, 'narration.json'), NarrationFileSchema, collector.toFile());
+    },
+  };
+}
+
+export function createDemo(run: Run | null, page?: Page): DemoHandle {
+  if (run === null) return offDemo();
+  if (run.mode === 'record') {
+    if (page === undefined) throw new Error('pdg: record mode needs a page');
+    return createRecordDemo(run, page);
+  }
+  return collectDemo(run);
+}
+```
+
+**Verify:** `npx tsc --noEmit` → may still report errors in `tests/demo-runtime.test.ts` and `src/demo-fixture.ts` (fixed in Prompts 14 and 15). Errors in other files are not expected.
+
+---
+
+## Prompt 14: tests/demo-runtime.test.ts
+
+**Context:** The old test asserted that record mode throws "not implemented". Replace it.
+**Target File:** `tests/demo-runtime.test.ts` (edit)
+
+**Change 1:**
+Identifier: the whole test block that starts with `it('record mode is not implemented yet', () => {` and ends with its closing `});` (3 lines)
+Instruction: replace that block with:
+```ts
+  it('record mode needs a page', () => {
+    expect(() => createDemo(makeRun('record'))).toThrow(/needs a page/);
+  });
+```
+
+**Verify:** `npx vitest run tests/demo-runtime.test.ts` → `7 passed`.
+
+---
+
+## Prompt 15: src/demo-fixture.ts
+
+**Context:** The fixture now passes the `page` to `createDemo` and calls `start()` before the test body (this is where the screencast starts in record mode).
+**Target File:** `src/demo-fixture.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import { test as base, expect } from '@playwright/test';
+import { loadRun } from './runtime/run-file';
+import { createDemo } from './runtime/demo';
+import type { DemoHandle } from './runtime/types';
+
+export const test = base.extend<{ demo: DemoHandle }>({
+  demo: async ({ page }, use, testInfo) => {
+    const demo = createDemo(loadRun(), page);
+    await demo.start();
+    await use(demo);
+    await demo.finish(testInfo.status === 'passed');
+  },
+});
+
+export { expect };
+export type { Demo, SceneOptions } from './runtime/types';
+```
+
+**Verify:**
+```
+npx tsc --noEmit
+npx vitest run
+npx playwright test demos/sample-site/sample-site.spec.ts
+```
+Expected: `tsc` no output; vitest all passed (about 18 test files so far, nothing failing); the plain Playwright run prints `1 passed` (off mode still works).
+
+---
+
+## Prompt 16: src/runner.ts
+
+**Context:** `runPlaywright` must accept extra CLI arguments (needed for `--headed`).
+**Target File:** `src/runner.ts` (edit)
+
+**Change 1:**
+Identifier: the whole function `export function runPlaywright(...) { ... }` (from its `export function` line to its closing `}`)
+Instruction: replace the whole function with:
+```ts
+export function runPlaywright(
+  specRelPath: string,
+  runFile: string,
+  root: string = process.cwd(),
+  extraArgs: string[] = [],
+): number {
+  const result = spawnSync('npx', ['playwright', 'test', specRelPath, ...extraArgs], {
+    cwd: root,
+    stdio: 'inherit',
+    env: { ...process.env, [RUN_ENV]: runFile },
+  });
+  return result.status ?? 1;
+}
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 17: src/stages/record.ts
+
+**Context:** The record stage. `runRecording` does the work (also used by calibrate): checks the spec (and optionally `durations.json`), writes `run.json` in record mode, deletes stale `video.webm`/`timeline.json`, runs Playwright (optionally headed), then verifies both artifacts and validates the timeline. `findOverruns` reports scenes whose audio ends after the scene ends. `formatRecordSummary` prints the result.
+**Target File:** `src/stages/record.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { buildDir, readJson } from '../io';
+import { loadConfig } from '../config-loader';
+import { specFile } from '../project';
+import { runPlaywright, writeRunFile } from '../runner';
+import { TimelineFileSchema, type Config, type TimelineFile } from '../schemas/index';
+
+export interface RecordOptions {
+  root?: string;
+  headed?: boolean;
+  config?: Config;
+}
+
+export function runRecording(
+  demo: string,
+  config: Config,
+  root: string,
+  headed: boolean,
+  requireDurations: boolean,
+): TimelineFile {
+  const spec = specFile(demo, root);
+  if (!fs.existsSync(spec)) throw new Error(`spec not found: ${spec}`);
+  const dir = buildDir(demo, root);
+  const durationsPath = path.join(dir, 'durations.json');
+  if (requireDurations && !fs.existsSync(durationsPath)) {
+    throw new Error(`${durationsPath} not found; run "pdg collect ${demo}" and "pdg synthesize ${demo}" first`);
+  }
+
+  const runFile = writeRunFile('record', demo, config, root);
+  const video = path.join(dir, 'video.webm');
+  const timeline = path.join(dir, 'timeline.json');
+  fs.rmSync(video, { force: true });
+  fs.rmSync(timeline, { force: true });
+
+  const status = runPlaywright(path.relative(root, spec), runFile, root, headed ? ['--headed'] : []);
+  if (status !== 0) throw new Error(`playwright exited with status ${status}; no timeline written`);
+  if (!fs.existsSync(video)) throw new Error('the test passed but video.webm was not written');
+  if (!fs.existsSync(timeline)) {
+    throw new Error('the test passed but timeline.json was not written (does the test use the "demo" fixture?)');
+  }
+  const file = readJson(timeline, TimelineFileSchema);
+  if (file.scenes.length === 0) throw new Error('no demo.scene() calls found in the test');
+  return file;
+}
+
+export function recordStage(demo: string, opts: RecordOptions = {}): TimelineFile {
+  const root = opts.root ?? process.cwd();
+  const config = opts.config ?? loadConfig(root);
+  return runRecording(demo, config, root, opts.headed ?? false, true);
+}
+
+export function findOverruns(timeline: TimelineFile): string[] {
+  const problems: string[] = [];
+  for (const s of timeline.scenes) {
+    if (s.narrationStartMs === null) continue;
+    const over = s.narrationStartMs + s.audioMs - s.endMs;
+    if (over > 0) problems.push(`${s.id}: audio ends ${over} ms after the scene ends`);
+  }
+  return problems;
+}
+
+export function formatRecordSummary(timeline: TimelineFile): string {
+  const last = timeline.scenes[timeline.scenes.length - 1];
+  const lines = timeline.scenes.map(
+    (s, i) => `  ${i + 1}. ${s.id}  ${s.startMs}-${s.endMs} ms (audio ${s.audioMs} ms)`,
+  );
+  return [
+    `${timeline.demo}: ${timeline.scenes.length} scenes, preroll ${timeline.preRollMs} ms, ends at ${last.endMs} ms`,
+    ...lines,
+  ].join('\n');
+}
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 18: tests/record-stage.test.ts
+
+**Context:** Tests for the pure helpers `findOverruns` and `formatRecordSummary`, using the committed timeline fixture.
+**Target File:** `tests/record-stage.test.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import * as path from 'node:path';
+import { readJson } from '../src/io';
+import { findOverruns, formatRecordSummary } from '../src/stages/record';
+import { TimelineFileSchema } from '../src/schemas/index';
+
+const timeline = () => readJson(path.join(process.cwd(), 'fixtures', 'gsc', 'timeline.json'), TimelineFileSchema);
+
+describe('findOverruns', () => {
+  it('reports nothing for the fixture timeline', () => {
+    expect(findOverruns(timeline())).toEqual([]);
+  });
+
+  it('reports a scene whose audio ends after the scene ends', () => {
+    const t = timeline();
+    t.scenes[0].audioMs = 5000;
+    expect(findOverruns(t)).toEqual(['load-data: audio ends 1760 ms after the scene ends']);
+  });
+});
+
+describe('formatRecordSummary', () => {
+  it('prints a header with scene count, preroll and the end time', () => {
+    const lines = formatRecordSummary(timeline()).split('\n');
+    expect(lines[0]).toBe('gsc-insight: 4 scenes, preroll 1200 ms, ends at 17190 ms');
+    expect(lines).toHaveLength(5);
+  });
+
+  it('prints one line per scene with times and audio length', () => {
+    const lines = formatRecordSummary(timeline()).split('\n');
+    expect(lines[1]).toBe('  1. load-data  1200-4440 ms (audio 2840 ms)');
+    expect(lines[4]).toBe('  4. outro  15190-17190 ms (audio 0 ms)');
+  });
+});
+```
+(The first scene of the fixture has `narrationStartMs` 1200 and `endMs` 4440; with `audioMs` 5000 the overrun is 1200 + 5000 - 4440 = 1760 ms.)
+
+**Verify:** `npx vitest run tests/record-stage.test.ts` → `4 passed`.
+
+---
+
+## Prompt 19: src/calibration-detect.ts
+
+**Context:** Helpers for calibration: find scene changes (the red flash on/off) in a video with ffmpeg (`select='gt(scene,0.3)',showinfo`), parse the `pts_time` values into milliseconds, and a median helper.
+**Target File:** `src/calibration-detect.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { spawnSync } from 'node:child_process';
+
+export function parseScenePts(stderr: string): number[] {
+  return [...stderr.matchAll(/pts_time:([0-9.]+)/g)].map((m) => Math.round(Number(m[1]) * 1000));
+}
+
+export function detectFlashesMs(video: string): number[] {
+  const result = spawnSync(
+    'ffmpeg',
+    ['-hide_banner', '-i', video, '-vf', "select='gt(scene,0.3)',showinfo", '-f', 'null', '-'],
+    { encoding: 'utf8' },
+  );
+  return parseScenePts(result.stderr ?? '');
+}
+
+export function median(values: number[]): number {
+  if (values.length === 0) throw new Error('median of an empty list');
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 20: demos/calibration/calibration.spec.ts
+
+**Context:** The built-in calibration demo. An animated bar keeps the page "busy" (frames stream, like a real demo). After a silent settle scene, the page flashes red once. The spec stores the flash moment on the timeline clock (`demo.elapsedMs()` taken just before triggering the flash) in `.build/calibration/flash.json`. `pdg calibrate` compares it with where the flash appears in the video. In off mode it just passes.
+**Target File:** `demos/calibration/calibration.spec.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file (and folder) with exactly this content.
+```ts
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { test } from '../../src/demo-fixture';
+
+const html =
+  '<body style="margin:0;background:#fff"><style>@keyframes m{from{left:0}to{left:1100px}}' +
+  '#b{position:absolute;top:300px;width:100px;height:40px;background:#06c;animation:m 2s linear infinite alternate}</style>' +
+  '<div id="b"></div></body>';
+
+test('calibration', async ({ page, demo }) => {
+  await page.setContent(html);
+  await demo.scene('settle');
+  await demo.wait(1500);
+  await demo.scene('flash');
+  const flashMs = demo.elapsedMs();
+  await page.evaluate(() => {
+    document.body.style.background = '#f00';
+  });
+  await demo.wait(1000);
+  await page.evaluate(() => {
+    document.body.style.background = '#fff';
+  });
+  await demo.wait(500);
+  await demo.scene('done');
+  await demo.end();
+
+  const dir = path.join(process.cwd(), '.build', 'calibration');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'flash.json'), JSON.stringify({ flashMs }));
+});
+```
+
+**Verify:**
+```
+npx tsc --noEmit
+npx playwright test demos/calibration/calibration.spec.ts
+```
+Expected: `tsc` no output; Playwright `1 passed` (off mode).
+
+---
+
+## Prompt 21: src/stages/calibrate.ts
+
+**Context:** `calibrateOnce` records the calibration demo (with `slowMo` forced to 0 and `syncOffsetMs` 0), reads the flash time from `flash.json`, detects the first flash in the video, and returns `offset = videoFlashMs - timelineFlashMs` (positive means the video lags the timeline). `calibrateStage` repeats this and suggests the median.
+**Target File:** `src/stages/calibrate.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { buildDir } from '../io';
+import { loadConfig } from '../config-loader';
+import { detectFlashesMs, median } from '../calibration-detect';
+import { runRecording } from './record';
+import type { Config } from '../schemas/index';
+
+export interface CalibrationRun {
+  flashTimelineMs: number;
+  flashVideoMs: number;
+  offsetMs: number;
+}
+
+export interface CalibrationResult {
+  runs: CalibrationRun[];
+  suggestedMs: number;
+}
+
+export function calibrateOnce(root: string, config: Config): CalibrationRun {
+  const dir = buildDir('calibration', root);
+  const flashFile = path.join(dir, 'flash.json');
+  fs.rmSync(flashFile, { force: true });
+
+  runRecording('calibration', { ...config, slowMo: 0, syncOffsetMs: 0 }, root, false, false);
+
+  if (!fs.existsSync(flashFile)) throw new Error('calibration: flash.json was not written');
+  const flash = JSON.parse(fs.readFileSync(flashFile, 'utf8')) as { flashMs?: unknown };
+  if (typeof flash.flashMs !== 'number') throw new Error('calibration: flash.json has no flashMs number');
+
+  const flashes = detectFlashesMs(path.join(dir, 'video.webm'));
+  if (flashes.length === 0) throw new Error('calibration: no flash was detected in the video');
+  return { flashTimelineMs: flash.flashMs, flashVideoMs: flashes[0], offsetMs: flashes[0] - flash.flashMs };
+}
+
+export function calibrateStage(
+  runs: number,
+  root: string = process.cwd(),
+  config: Config = loadConfig(root),
+): CalibrationResult {
+  const results: CalibrationRun[] = [];
+  for (let i = 0; i < runs; i++) results.push(calibrateOnce(root, config));
+  return { runs: results, suggestedMs: median(results.map((r) => r.offsetMs)) };
+}
+
+export function formatCalibration(result: CalibrationResult): string {
+  const lines = result.runs.map(
+    (r, i) =>
+      `  run ${i + 1}: flash at ${r.flashTimelineMs} ms (timeline), ${r.flashVideoMs} ms (video) -> offset ${r.offsetMs} ms`,
+  );
+  return [
+    'calibration results:',
+    ...lines,
+    `suggested syncOffsetMs: ${result.suggestedMs}`,
+    'set it in pdg.config.ts as: syncOffsetMs: <value>',
+  ].join('\n');
+}
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 22: tests/calibrate.test.ts
+
+**Context:** Tests for the pure calibration helpers.
+**Target File:** `tests/calibrate.test.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import { median, parseScenePts } from '../src/calibration-detect';
+import { formatCalibration } from '../src/stages/calibrate';
+
+describe('parseScenePts', () => {
+  it('extracts pts_time values as milliseconds', () => {
+    const stderr = [
+      '[Parsed_showinfo_1 @ 0x1] n:   0 pts:  49 pts_time:1.96 duration: 1',
+      'something else',
+      '[Parsed_showinfo_1 @ 0x1] n:   1 pts:  74 pts_time:2.96 duration: 1',
+    ].join('\n');
+    expect(parseScenePts(stderr)).toEqual([1960, 2960]);
+  });
+});
+
+describe('median', () => {
+  it('handles odd and even lists', () => {
+    expect(median([3, 1, 2])).toBe(2);
+    expect(median([1, 2, 3, 4])).toBe(3);
+  });
+
+  it('rejects an empty list', () => {
+    expect(() => median([])).toThrow(/empty/);
+  });
+});
+
+describe('formatCalibration', () => {
+  it('lists every run and the suggested value', () => {
+    const text = formatCalibration({
+      runs: [
+        { flashTimelineMs: 1500, flashVideoMs: 1573, offsetMs: 73 },
+        { flashTimelineMs: 1502, flashVideoMs: 1567, offsetMs: 65 },
+      ],
+      suggestedMs: 69,
+    });
+    expect(text).toContain('run 1: flash at 1500 ms (timeline), 1573 ms (video) -> offset 73 ms');
+    expect(text).toContain('run 2:');
+    expect(text).toContain('suggested syncOffsetMs: 69');
+  });
+});
+```
+
+**Verify:** `npx vitest run tests/calibrate.test.ts` → `4 passed`.
+
+---
+
+## Prompt 23: src/cli.ts
+
+**Context:** Replace the `record` placeholder with the real command and add `calibrate`. Three edits in the same file.
 **Target File:** `src/cli.ts` (edit)
 
 **Change 1:**
-Identifier: the line `import { collectStage, formatCollectSummary } from './stages/collect';`
+Identifier: the line `import { MockProvider } from './tts/mock-provider';`
 Instruction: add these two lines directly after it.
 ```ts
-import { synthesizeStage, formatSynthesizeTable } from './stages/synthesize';
-import { MockProvider } from './tts/mock-provider';
+import { recordStage, formatRecordSummary, findOverruns } from './stages/record';
+import { calibrateStage, formatCalibration } from './stages/calibrate';
 ```
 
 **Change 2:**
 Identifier: the line starting `const STAGES = [`
-Instruction: replace that whole line with the following (`'synthesize'` is removed).
+Instruction: replace that whole line with the following (`'record'` is removed).
 ```ts
-const STAGES = ['record', 'captions', 'audio', 'render'] as const;
+const STAGES = ['captions', 'audio', 'render'] as const;
 ```
 
 **Change 3:**
@@ -1078,52 +1239,99 @@ Identifier: the line `program` that directly precedes `.command('doctor')` (the 
 Instruction: insert this block immediately BEFORE that `program` line (leave a blank line between the blocks).
 ```ts
 program
-  .command('synthesize <demo>')
-  .description('turn narration.json into audio clips and durations.json (cached)')
-  .option('--force', 're-synthesize every scene')
-  .option('--only <id>', 're-synthesize one scene')
-  .option('--mock', 'use the offline mock TTS (test tones, no server)')
-  .action(async (demo: string, options: { force?: boolean; only?: string; mock?: boolean }) => {
-    const rows = await synthesizeStage(demo, {
-      force: options.force,
-      only: options.only,
-      provider: options.mock ? new MockProvider() : undefined,
-    });
-    console.log(formatSynthesizeTable(rows));
+  .command('record <demo>')
+  .description('record video.webm and timeline.json (needs collected narration and synthesized audio)')
+  .option('--headed', 'show the browser window')
+  .action((demo: string, options: { headed?: boolean }) => {
+    const timeline = recordStage(demo, { headed: options.headed });
+    console.log(formatRecordSummary(timeline));
+    for (const warning of findOverruns(timeline)) console.warn(`warning: ${warning}`);
+  });
+
+program
+  .command('calibrate')
+  .description('measure the video/timeline sync offset and suggest syncOffsetMs')
+  .option('--runs <n>', 'number of recordings', '3')
+  .action((options: { runs: string }) => {
+    const runs = Number.parseInt(options.runs, 10);
+    if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
+    console.log(formatCalibration(calibrateStage(runs)));
   });
 ```
 
 **Verify:**
 ```
 npx tsc --noEmit
-node bin/pdg.js collect sample-site
-node bin/pdg.js synthesize sample-site --mock
-node bin/pdg.js synthesize sample-site --mock
-node bin/pdg.js synthesize sample-site --mock --only open-page
-ls .build/sample-site/audio
+node bin/pdg.js --help
 ```
-Expected: `tsc` no output. The first synthesize prints a table with `open-page` and `framed-widget`, both `new`. The second prints both `cached`. The third (`--only open-page`) prints `open-page` as `new` and `framed-widget` as `cached`. `ls` shows `framed-widget.wav` and `open-page.wav` (and no `.raw.wav` files).
+Expected: `tsc` no output; help lists `record` and `calibrate`.
 
 ---
 
-## Review gate E2 (human)
+## Prompt 24: docs/sync.md
 
-1. Start the Kokoro server and run the smoke test from `docs/kokoro-setup.md`. Tell me if the image name, port or endpoint differs from the doc.
-2. Run:
+**Context:** Documentation only: how timing works and how to calibrate.
+**Target File:** `docs/sync.md` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```markdown
+# Timing and sync
+
+- `t0` is `Date.now()` right after the fixture's `screencast.start()` resolves. Every time in `timeline.json` is milliseconds since `t0`.
+- Audio drives pacing: a narrated scene is held until `offsetMs + audio length + padMs` has passed since the scene started. If the actions take longer than the audio, there is no hold.
+- The video is a constant frame rate file (`video.fps`, default 30). What you see in the video is slightly later than the timeline says while the page is animating (about +60 to +75 ms on the reference machine). `syncOffsetMs` is that difference: video position = timeline time + `syncOffsetMs`. The audio stage places each clip at `startMs + offsetMs + syncOffsetMs`.
+- The video file keeps about 0.9 s of frozen frames after the recording stops. The render stage cuts the video at the end of the last scene, so this does not matter.
+
+## Calibrating
+
+```
+node bin/pdg.js calibrate --runs 5
+```
+
+It records a built-in animated page with one red flash, finds the flash in the video and prints the offset for each run plus a suggested median. Put the median into `pdg.config.ts`:
+
+```ts
+export default defineConfig({ syncOffsetMs: 70 });
+```
+
+Re-run calibration after changing the machine, the Playwright version, `video.fps` or the browser. Runs should agree within about one frame (33 ms at 30 fps).
+
+## Common record errors
+
+- `no audio for scene ... run "pdg synthesize"`: collect and synthesize first.
+- `audio for scene ... is out of date`: the narration text, voice, pronunciations or audio settings changed after the last synthesize; run `pdg synthesize <demo>` again.
+- If recording fails with a trace or screencast conflict, set `trace: false` in `pdg.config.ts`.
+```
+
+**Verify:** none.
+
+---
+
+## Review gate E3 (human)
+
+Run:
 ```
 npm test
 npm run typecheck
 node bin/pdg.js collect sample-site
-node bin/pdg.js synthesize sample-site --force
-cat .build/sample-site/durations.json
+node bin/pdg.js synthesize sample-site
+node bin/pdg.js record sample-site
+cat .build/sample-site/timeline.json
+ffprobe -v error -show_entries format=duration -of csv=p=0 .build/sample-site/video.webm
+node bin/pdg.js calibrate --runs 5
 ```
-3. Check:
-   - `npm test`: 15 test files, 87 tests, all passed (54 from E0+E1, plus 3 + 5 + 6 + 5 + 5 + 9).
-   - `typecheck` is silent.
-   - Listen to `.build/sample-site/audio/open-page.wav` and `framed-widget.wav` (any audio player, e.g. `ffplay -autoexit <file>` if installed). Judge: the voice is clear, no clipped start or end, volume similar in both clips.
-   - `durations.json` has 2 entries with plausible durations (about 3 to 5 seconds each) and `sha256:` hashes.
-4. Cache check: run `synthesize sample-site` again. Both scenes must be `cached`. Then edit ONE narration string in `demos/sample-site/sample-site.spec.ts`, run `collect` then `synthesize`: only that scene may be `new`. Revert the edit.
-5. Pronunciation check (optional): add `pronunciations: { Increment: 'In crement' }` to `pdg.config.ts`, run `synthesize` (the scene containing "Increment" would re-synthesise; the sample narration does not contain that word, so add it temporarily to a narration string to hear the effect). Revert afterwards.
-6. Tell me the real measured numbers from the synthesize table (chars and ms per scene). I will use them to set the narration-length lint threshold in E6.
+Check:
+1. `npm test`: 20 test files, 116 tests, all passed (87 from E0 to E2, plus 7 pacing-timeline + 4 scene-hash + 10 record-demo + 4 record-stage + 4 calibrate = 29; the test edited in Prompt 14 keeps its count). If your total differs, send me the per-file summary instead of guessing.
+2. `typecheck` is silent.
+3. `record sample-site`: Playwright prints `1 passed`; the summary lists 3 scenes; no `warning:` lines. In `timeline.json`: each narrated scene satisfies `endMs - startMs >= audioMs + padMs` unless the actions were slower than the audio (then no hold).
+4. The video duration is about the last `endMs` plus roughly 0.9 s.
+5. Watch `.build/sample-site/video.webm`: the cursor is visible and moves, no action-title box, the page is 1280x800, nothing is cut off at the start.
+6. `calibrate`: paste the full output. The five offsets should agree within about 35 ms of each other, around +60 to +80 ms. Then set the median in `pdg.config.ts` (`syncOffsetMs`).
+7. Stale-audio check: change one narration string in `demos/sample-site/sample-site.spec.ts` without running `synthesize`, then run `node bin/pdg.js record sample-site`. It must fail with `out of date`. Revert the edit.
+8. Failure handling: break a locator in the sample spec, run `record`; it must fail, and no new `timeline.json` is left behind. Revert.
 
-If anything fails, send me the failing prompt number and the full output. Do not continue to E3 until E2 is green. E3 (record mode, holds and sync calibration) is the riskiest epic; I will look at the real `screencast` behaviour before writing it, so expect questions about your machine's recording results.
+If recording fails with a trace or screencast conflict, add `trace: false` to `defineConfig({...})` in `pdg.config.ts`, and tell me, because I want to know whether the spec's "keep the trace" idea needs adjusting.
+
+If anything fails, send me the failing prompt number and the full output. Do not continue to E4 until E3 is green. Next is E4 (captions: chunking and SRT with golden tests), which is pure logic and fast.

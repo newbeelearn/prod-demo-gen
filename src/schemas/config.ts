@@ -36,6 +36,7 @@ const AudioSchema = z.object({
 export const ConfigSchema = z.object({
   tts: TtsSchema.prefault({}),
   padMs: z.number().int().min(0).default(400),
+  trace: z.boolean().default(true),
   slowMo: z.number().int().min(0).default(1000),
   video: VideoSchema.prefault({}),
   syncOffsetMs: z.number().int().default(0),
