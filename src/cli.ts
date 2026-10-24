@@ -6,6 +6,7 @@ import { synthesizeStage, formatSynthesizeTable } from './stages/synthesize';
 import { MockProvider } from './tts/mock-provider';
 import { recordStage, formatRecordSummary, findOverruns } from './stages/record';
 import { calibrateStage, formatCalibration } from './stages/calibrate';
+import { captionsStage } from './stages/captions';
 
 const program = new Command();
 program
@@ -13,7 +14,7 @@ program
   .description('Narrated demo videos from Playwright tests')
   .version('0.1.0');
 
-const STAGES = ['captions', 'audio', 'render'] as const;
+const STAGES = ['audio', 'render'] as const;
 
 for (const stage of STAGES) {
   program
@@ -65,6 +66,15 @@ program
     const runs = Number.parseInt(options.runs, 10);
     if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
     console.log(formatCalibration(calibrateStage(runs)));
+  });
+
+program
+  .command('captions <demo>')
+  .description('build captions.srt from timeline.json')
+  .action((demo: string) => {
+    const result = captionsStage(demo);
+    console.log(`${demo}: ${result.cues.length} cues -> ${result.file}`);
+    if (result.cues.length === 0) console.warn('warning: no narrated scenes, captions.srt is empty');
   });
 
 program
