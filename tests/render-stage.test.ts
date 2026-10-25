@@ -1,0 +1,75 @@
+import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { buildDir, writeJson } from '../src/io';
+import { probeDurationMs } from '../src/audio/ffprobe';
+import { renderStage } from '../src/stages/render';
+import { makeToneWav } from '../src/tts/wav';
+import { TimelineFileSchema, resolveConfig } from '../src/schemas/index';
+
+const config = resolveConfig({});
+const SRT = '1\n00:00:00,500 --> 00:00:02,500\nHello there.\n';
+
+function makeRoot(narrationMs: number, srt: string): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-render-'));
+  const dir = buildDir('demo-a', root);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.copyFileSync(path.join(process.cwd(), 'fixtures', 'media', 'sample-20s.webm'), path.join(dir, 'video.webm'));
+  fs.writeFileSync(path.join(dir, 'narration.wav'), makeToneWav(narrationMs));
+  fs.writeFileSync(path.join(dir, 'captions.srt'), srt);
+  writeJson(path.join(dir, 'timeline.json'), TimelineFileSchema, {
+    version: 1,
+    demo: 'demo-a',
+    video: 'video.webm',
+    size: { width: 1280, height: 800 },
+    preRollMs: 0,
+    scenes: [
+      { id: 'one', startMs: 0, narrationStartMs: null, audioMs: 0, endMs: 1000, caption: null, text: null },
+    ],
+  });
+  return root;
+}
+
+describe('renderStage', () => {
+  it('dry run returns the command and writes nothing', () => {
+    const result = renderStage('demo-a', { root: makeRoot(6000, SRT), config, dryRun: true });
+    expect(result.ran).toBe(false);
+    expect(result.command).toContain('ffmpeg');
+    expect(result.command).toContain('subtitles=captions.srt');
+    expect(result.command).toContain('-t 6.000');
+    expect(fs.existsSync(result.file)).toBe(false);
+  });
+
+  it('renders a draft mp4 cut at the narration length', () => {
+    const result = renderStage('demo-a', { root: makeRoot(6000, SRT), config, draft: true });
+    expect(result.ran).toBe(true);
+    expect(path.basename(result.file)).toBe('demo.draft.mp4');
+    const ms = probeDurationMs(result.file);
+    expect(ms).toBeGreaterThan(5750);
+    expect(ms).toBeLessThan(6300);
+  });
+
+  it('never cuts later than the end of the video and warns', () => {
+    const result = renderStage('demo-a', { root: makeRoot(25000, SRT), config, dryRun: true });
+    expect(result.warnings).toHaveLength(1);
+    expect(result.totalMs).toBeGreaterThan(19800);
+    expect(result.totalMs).toBeLessThan(20100);
+  });
+
+  it('names the stage to run when an input is missing', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-render-'));
+    fs.mkdirSync(buildDir('demo-a', root), { recursive: true });
+    expect(() => renderStage('demo-a', { root, config, dryRun: true })).toThrow(/pdg record/);
+    fs.copyFileSync(
+      path.join(process.cwd(), 'fixtures', 'media', 'sample-20s.webm'),
+      path.join(buildDir('demo-a', root), 'video.webm'),
+    );
+    expect(() => renderStage('demo-a', { root, config, dryRun: true })).toThrow(/pdg audio/);
+  });
+
+  it('skips the subtitles filter when captions.srt is empty', () => {
+    const result = renderStage('demo-a', { root: makeRoot(6000, ''), config, dryRun: true });
+    expect(result.command).not.toContain('subtitles');
+  });
+});

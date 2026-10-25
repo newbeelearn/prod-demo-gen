@@ -7,24 +7,15 @@ import { MockProvider } from './tts/mock-provider';
 import { recordStage, formatRecordSummary, findOverruns } from './stages/record';
 import { calibrateStage, formatCalibration } from './stages/calibrate';
 import { captionsStage } from './stages/captions';
+import { audioStage } from './stages/audio';
+import { renderStage } from './stages/render';
+import { verifySyncStage, formatSyncReport } from './stages/verify-sync';
 
 const program = new Command();
 program
   .name('pdg')
   .description('Narrated demo videos from Playwright tests')
   .version('0.1.0');
-
-const STAGES = ['audio', 'render'] as const;
-
-for (const stage of STAGES) {
-  program
-    .command(`${stage} <demo>`)
-    .description(`run the ${stage} stage`)
-    .action((demo: string) => {
-      console.error(`pdg ${stage} ${demo}: not implemented yet`);
-      process.exitCode = 2;
-    });
-}
 
 program
   .command('collect <demo>')
@@ -75,6 +66,33 @@ program
     const result = captionsStage(demo);
     console.log(`${demo}: ${result.cues.length} cues -> ${result.file}`);
     if (result.cues.length === 0) console.warn('warning: no narrated scenes, captions.srt is empty');
+  });
+
+program
+  .command('audio <demo>')
+  .description('build narration.wav: the audio clips placed on the recorded timeline')
+  .action((demo: string) => {
+    const result = audioStage(demo);
+    console.log(`${demo}: ${result.clips} clips -> ${result.file} (${result.totalMs} ms)`);
+  });
+
+program
+  .command('render <demo>')
+  .description('burn captions, add the narration and encode demo.mp4')
+  .option('--draft', 'fast low-resolution preview (demo.draft.mp4)')
+  .option('--dry-run', 'print the ffmpeg command without running it')
+  .action((demo: string, options: { draft?: boolean; dryRun?: boolean }) => {
+    const result = renderStage(demo, { draft: options.draft, dryRun: options.dryRun });
+    for (const warning of result.warnings) console.warn(`warning: ${warning}`);
+    if (result.ran) console.log(`${demo}: rendered ${result.file} (${result.totalMs} ms)`);
+    else console.log(result.command);
+  });
+
+program
+  .command('verify-sync')
+  .description('record a flash+beep demo and check that video and narration audio line up')
+  .action(async () => {
+    console.log(formatSyncReport(await verifySyncStage()));
   });
 
 program
