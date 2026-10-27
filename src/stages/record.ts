@@ -46,7 +46,7 @@ export function runRecording(
 
 export function recordStage(demo: string, opts: RecordOptions = {}): TimelineFile {
   const root = opts.root ?? process.cwd();
-  const config = opts.config ?? loadConfig(root);
+  const config = opts.config ?? loadConfig(root, demo);
   return runRecording(demo, config, root, opts.headed ?? false, true);
 }
 

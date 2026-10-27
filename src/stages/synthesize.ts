@@ -38,7 +38,7 @@ export async function synthesizeStage(demo: string, opts: SynthesizeOptions = {}
     throw new Error(`${narrationFile} not found; run "pdg collect ${demo}" first`);
   }
   const narration = readJson(narrationFile, NarrationFileSchema);
-  const config = opts.config ?? loadConfig(root);
+  const config = opts.config ?? loadConfig(root, demo);
   const provider =
     opts.provider ?? new OpenAiCompatibleProvider({ baseURL: config.tts.baseURL, apiKey: config.tts.apiKey });
 

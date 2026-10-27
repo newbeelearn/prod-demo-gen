@@ -10,7 +10,7 @@ export function collectStage(demo: string, root: string = process.cwd()): Narrat
   const spec = specFile(demo, root);
   if (!fs.existsSync(spec)) throw new Error(`spec not found: ${spec}`);
 
-  const runFile = writeRunFile('collect', demo, loadConfig(root), root);
+  const runFile = writeRunFile('collect', demo, loadConfig(root, demo), root);
   const out = path.join(buildDir(demo, root), 'narration.json');
   fs.rmSync(out, { force: true });
 

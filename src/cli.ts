@@ -1,21 +1,100 @@
 import { Command } from 'commander';
+import { loadConfig } from './config-loader';
 import { runChecks, checkTts, formatChecks, doctorExitCode } from './doctor';
+import { buildDir } from './io';
+import { appendLog } from './pipeline/manifest';
+import { STAGE_NAMES, formatRunReport, runPipeline, type StageName } from './pipeline/orchestrator';
+import { buildStages } from './pipeline/real-stages';
+import { scaffoldDemo } from './scaffold';
 import { resolveConfig } from './schemas/index';
-import { collectStage, formatCollectSummary } from './stages/collect';
-import { synthesizeStage, formatSynthesizeTable } from './stages/synthesize';
-import { MockProvider } from './tts/mock-provider';
-import { recordStage, formatRecordSummary, findOverruns } from './stages/record';
+import { audioStage } from './stages/audio';
 import { calibrateStage, formatCalibration } from './stages/calibrate';
 import { captionsStage } from './stages/captions';
-import { audioStage } from './stages/audio';
+import { collectStage, formatCollectSummary } from './stages/collect';
+import { formatLint, lintDemo } from './stages/lint';
+import { previewStage } from './stages/preview';
+import { findOverruns, formatRecordSummary, recordStage } from './stages/record';
 import { renderStage } from './stages/render';
-import { verifySyncStage, formatSyncReport } from './stages/verify-sync';
+import { formatSynthesizeTable, synthesizeStage } from './stages/synthesize';
+import { formatSyncReport, verifySyncStage } from './stages/verify-sync';
+import { MockProvider } from './tts/mock-provider';
 
 const program = new Command();
 program
   .name('pdg')
   .description('Narrated demo videos from Playwright tests')
   .version('0.1.0');
+
+program
+  .command('new <name>')
+  .description('create demos/<name>/ with a spec skeleton and a per-demo config')
+  .option('--url <url>', 'start URL of the demo', 'http://localhost:3000/')
+  .action((name: string, options: { url: string }) => {
+    for (const file of scaffoldDemo(name, options.url)) console.log(`created ${file}`);
+    console.log(`next: paste your codegen lines into demos/${name}/${name}.spec.ts, then run: pdg run ${name}`);
+  });
+
+program
+  .command('run <demo>')
+  .description('run the whole pipeline, skipping stages whose inputs did not change')
+  .option('--from <stage>', 'start at this stage (it is always re-run)')
+  .option('--to <stage>', 'stop after this stage')
+  .option('--force', 're-run every selected stage')
+  .option('--mock', 'use the offline mock TTS')
+  .option('--draft', 'render a quick low-resolution preview')
+  .option('--headed', 'show the browser while recording')
+  .action(
+    async (
+      demo: string,
+      options: { from?: string; to?: string; force?: boolean; mock?: boolean; draft?: boolean; headed?: boolean },
+    ) => {
+      const stageName = (value: string | undefined, flag: string): StageName | undefined => {
+        if (value === undefined) return undefined;
+        if (!(STAGE_NAMES as readonly string[]).includes(value)) {
+          throw new Error(`${flag}: unknown stage "${value}" (use ${STAGE_NAMES.join(', ')})`);
+        }
+        return value as StageName;
+      };
+      const from = stageName(options.from, '--from');
+      const to = stageName(options.to, '--to');
+
+      const root = process.cwd();
+      const config = loadConfig(root, demo);
+      const dir = buildDir(demo, root);
+      const log = (line: string): void => {
+        console.log(line);
+        appendLog(dir, line);
+      };
+      appendLog(dir, `--- run ${new Date().toISOString()} ---`);
+      const stages = buildStages(demo, {
+        root,
+        config,
+        mock: options.mock,
+        draft: options.draft,
+        headed: options.headed,
+        log,
+      });
+      const rows = await runPipeline(stages, dir, { from, to, force: options.force });
+      log(formatRunReport(rows));
+    },
+  );
+
+program
+  .command('lint <demo>')
+  .description('check narration, audio and recording for problems')
+  .option('--strict', 'exit with code 1 when there are warnings')
+  .action((demo: string, options: { strict?: boolean }) => {
+    const issues = lintDemo(demo);
+    console.log(formatLint(issues));
+    if (options.strict && issues.length > 0) process.exitCode = 1;
+  });
+
+program
+  .command('preview <demo>')
+  .description('write .build/<demo>/preview.html for reviewing narration, audio and video')
+  .action((demo: string) => {
+    console.log(`wrote ${previewStage(demo)}`);
+  });
 
 program
   .command('collect <demo>')

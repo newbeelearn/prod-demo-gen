@@ -37,7 +37,7 @@ export function renderStage(demo: string, opts: RenderStageOptions = {}): Render
       throw new Error(`${path.join(dir, name)} not found; run "pdg ${stage} ${demo}" first`);
     }
   }
-  const config = opts.config ?? loadConfig(root);
+  const config = opts.config ?? loadConfig(root, demo);
   const timeline = readJson(path.join(dir, 'timeline.json'), TimelineFileSchema);
   const warnings: string[] = [];
 

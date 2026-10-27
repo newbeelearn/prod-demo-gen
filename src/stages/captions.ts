@@ -23,7 +23,7 @@ export function captionsStage(demo: string, opts: CaptionsOptions = {}): Caption
     throw new Error(`${timelinePath} not found; run "pdg record ${demo}" first`);
   }
   const timeline = readJson(timelinePath, TimelineFileSchema);
-  const config = opts.config ?? loadConfig(root);
+  const config = opts.config ?? loadConfig(root, demo);
   const cues = buildCues(timeline, {
     maxCharsPerLine: config.captions.maxCharsPerLine,
     maxLines: config.captions.maxLines,

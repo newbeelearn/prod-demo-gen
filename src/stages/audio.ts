@@ -29,7 +29,7 @@ export function audioStage(demo: string, opts: AudioOptions = {}): AudioResult {
 
   const timeline = readJson(timelinePath, TimelineFileSchema);
   const durations = readJson(durationsPath, DurationsFileSchema);
-  const config = opts.config ?? loadConfig(root);
+  const config = opts.config ?? loadConfig(root, demo);
   if (timeline.scenes.length === 0) throw new Error('timeline has no scenes');
 
   let totalMs = timeline.scenes[timeline.scenes.length - 1].endMs + config.syncOffsetMs;

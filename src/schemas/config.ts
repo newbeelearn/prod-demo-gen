@@ -33,6 +33,13 @@ const AudioSchema = z.object({
   trimSilence: z.boolean().default(true),
 });
 
+const LintSchema = z.object({
+  msPerChar: z.number().positive().default(54),
+  maxNarrationMs: z.number().int().positive().default(20000),
+  maxTailMs: z.number().int().positive().default(4000),
+  maxSilentSceneMs: z.number().int().positive().default(10000),
+});
+
 export const ConfigSchema = z.object({
   tts: TtsSchema.prefault({}),
   padMs: z.number().int().min(0).default(400),
@@ -42,6 +49,7 @@ export const ConfigSchema = z.object({
   syncOffsetMs: z.number().int().default(0),
   captions: CaptionsSchema.prefault({}),
   audio: AudioSchema.prefault({}),
+  lint: LintSchema.prefault({}),
   pronunciations: z.record(z.string(), z.string()).default({}),
 });
 
