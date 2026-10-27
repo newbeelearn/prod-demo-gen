@@ -9,6 +9,7 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "check": "tsc --noEmit && vitest run",
     "pdg": "tsx src/cli.ts"
   },
   "dependencies": {
