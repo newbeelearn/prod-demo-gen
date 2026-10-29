@@ -31,9 +31,10 @@ function writeDurations(run: Run, entries: Record<string, { text: string; ms: nu
   });
 }
 
-function fakePage() {
+function fakePage(viewport: { width: number; height: number } | null = { width: 1280, height: 800 }) {
   const calls = { start: undefined as any, stopped: 0, actions: 0 };
   const page = {
+    viewportSize: () => viewport,
     screencast: {
       start: async (options: unknown) => {
         calls.start = options;
@@ -62,6 +63,13 @@ function fakeClock(start = 1000) {
   return clock;
 }
 
+const fakeJpeg = (width: number, height: number): Buffer =>
+  Buffer.from([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08,
+    height >> 8, height & 255, width >> 8, width & 255,
+    3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
+  ]);
+
 const timelineOf = (run: Run) => readJson(path.join(run.outDir, 'timeline.json'), TimelineFileSchema);
 
 describe('record demo', () => {
@@ -69,7 +77,7 @@ describe('record demo', () => {
     const run = makeRun();
     const { page, calls } = fakePage();
     await createRecordDemo(run, page, fakeClock()).start();
-    expect(calls.start).toEqual({
+    expect(calls.start).toMatchObject({
       path: path.join(run.outDir, 'video.webm'),
       size: { width: 1280, height: 800 },
       fps: 30,
@@ -179,5 +187,44 @@ describe('record demo', () => {
     await demo.start();
     await demo.wait(250);
     expect(demo.elapsedMs()).toBe(250);
+  });
+});
+
+describe('record demo size guards', () => {
+  it('refuses to record when the viewport differs from the video size', async () => {
+    const { page, calls } = fakePage({ width: 1920, height: 1080 });
+    const demo = createRecordDemo(makeRun(), page, fakeClock());
+    await expect(demo.start()).rejects.toThrow(/viewport is 1920x1080 but the video size is 1280x800.*gray margins/);
+    expect(calls.start).toBeUndefined();
+  });
+
+  it('accepts a page without viewport emulation', async () => {
+    const { page, calls } = fakePage(null);
+    await createRecordDemo(makeRun(), page, fakeClock()).start();
+    expect(calls.start).toBeDefined();
+  });
+
+  it('fails at the end when the browser delivered smaller frames and writes no timeline', async () => {
+    const run = makeRun();
+    const { page, calls } = fakePage();
+    const demo = createRecordDemo(run, page, fakeClock());
+    await demo.start();
+    calls.start.onFrame({ data: fakeJpeg(800, 500) });
+    await demo.scene('one');
+    await expect(demo.finish(true)).rejects.toThrow(/delivered 800x500 frames/);
+    expect(calls.stopped).toBe(1);
+    expect(fs.existsSync(path.join(run.outDir, 'timeline.json'))).toBe(false);
+  });
+
+  it('accepts frames of the video size and only looks at the first frame', async () => {
+    const run = makeRun();
+    const { page, calls } = fakePage();
+    const demo = createRecordDemo(run, page, fakeClock());
+    await demo.start();
+    calls.start.onFrame({ data: fakeJpeg(1280, 800) });
+    calls.start.onFrame({ data: fakeJpeg(800, 500) });
+    await demo.scene('one');
+    await demo.finish(true);
+    expect(timelineOf(run).scenes).toHaveLength(1);
   });
 });

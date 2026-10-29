@@ -23,4 +23,4 @@ Re-run calibration after changing the machine, the Playwright version, `video.fp
 
 - `no audio for scene ... run "pdg synthesize"`: collect and synthesize first.
 - `audio for scene ... is out of date`: the narration text, voice, pronunciations or audio settings changed after the last synthesize; run `pdg synthesize <demo>` again.
-- If recording fails with a trace or screencast conflict, set `trace: false` in `pdg.config.ts`.
+- `record: the browser delivered 800x500 frames for a 1280x800 video`: keep `trace: false` (the default). A Playwright trace caps the screencast frame size at about 800x500 and causes gray margins in the video.

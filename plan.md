@@ -1,7 +1,13 @@
-# prd-demo-gen — E7 Plan (Manual acceptance)
+# prd-demo-gen — E7-fixes-1 (gray margins in the recorded video)
 
-**Scope:** E7 is mostly human work: take two real demos (your GSC demo and a second demo of a different type, a tutorial) through the finished pipeline, fix whatever blocks them, prove that a fresh clone works, and sign off in writing that the AI phase may begin. The model-implemented part is small: a README, a runbook, a fresh-clone check script and the acceptance protocol document. Fixes for blockers found during acceptance are NOT in this file; send me the findings and I will write them as small follow-up prompts (`E7-fixes-N`).
-**Exit criteria (from the spec):** two finished videos approved by the owner; fresh-clone setup works; written sign-off "AI phase may begin".
+**Root cause (measured with `scripts/probe-frame.ts`):** with a Playwright trace running (`trace: true`, the default in record mode), the browser delivers screencast frames capped at 800x500 (the viewport scaled to fit 800x800) even though the video canvas is 1280x800. The recorder pads the smaller frames with gray at the top-left, so the app appears to cover only part of the video (about 3/4 at 1280x800, less at 1920x1080). Without the trace, frames have the full size (probe variants `baseline`, `fps30`, `actions`).
+A second cause is a viewport that differs from the video size (for example a leftover `test.use({ viewport: ... })` in the spec): the frame is the viewport scaled to fit inside the video size, so a 1920x1080 viewport in a 1280x800 video leaves a gray strip at the bottom.
+
+**Changes**
+1. `trace` defaults to `false` (the earlier decision to keep a trace in record mode is reversed; the AI phase can get its trace from a separate non-recording pass).
+2. Record mode refuses to start when the page viewport differs from the video size.
+3. Record mode checks the size of the first delivered frame and fails at the end (no timeline is written) if frames are smaller than the video size, so a gray-margin video is never produced silently.
+4. Docs updated.
 
 ## Rules for the implementing model (read before every prompt)
 
@@ -9,297 +15,594 @@
 2. Copy content exactly. Do not rename, reformat or "improve".
 3. Do not change any other file.
 4. Run the Verify commands. If the output differs from "Expected", STOP and paste the full output.
-5. Project facts: Linux, Node 24, npm, CommonJS.
+5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest.
 
 Prompts must be run in order.
 
 ---
 
-## Prompt 1: package.json
+## Prompt 1: src/schemas/config.ts
 
-**Context:** Add a `check` script (type-check plus all tests) used by the fresh-clone check. Only the `scripts` block changes.
-**Target File:** `package.json` (edit)
+**Context:** Flip the default of `trace`.
+**Target File:** `src/schemas/config.ts` (edit)
 
 **Change 1:**
-Identifier: the whole `"scripts": { ... }` block (from the line `  "scripts": {` to its closing `  },`)
-Instruction: replace the whole block with exactly this.
-```json
-  "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "check": "tsc --noEmit && vitest run",
-    "pdg": "tsx src/cli.ts"
-  },
+Identifier: the line `  trace: z.boolean().default(true),`
+Instruction: replace it with:
+```ts
+  trace: z.boolean().default(false),
 ```
 
-**Verify:** `node -e "const p=require('./package.json'); console.log(Object.keys(p.scripts).join(','))"` → `test,typecheck,check,pdg`
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
 
 ---
 
-## Prompt 2: scripts/fresh-clone-check.sh
+## Prompt 2: tests/config-trace.test.ts
 
-**Context:** Proves that the committed repository works on a clean checkout: clones the repo into a temporary folder, installs exactly the locked dependencies (`npm ci`), installs Chromium, runs type-check and all tests, runs `doctor`, and runs the whole pipeline on the small `pipeline-check` demo with the offline mock TTS and a draft render. It only tests what is committed, so it warns about uncommitted changes.
-**Target File:** `scripts/fresh-clone-check.sh` (new)
+**Context:** Pins the new default.
+**Target File:** `tests/config-trace.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
-Instruction: create the file with exactly this content, then make it executable (`chmod +x scripts/fresh-clone-check.sh`).
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import { resolveConfig } from '../src/schemas/index';
 
-repo="$(git rev-parse --show-toplevel)"
-if [ -n "$(git -C "$repo" status --porcelain)" ]; then
-  echo "warning: uncommitted changes are NOT part of this check (it tests the last commit)"
-fi
-if [ ! -f "$repo/package-lock.json" ] || ! git -C "$repo" ls-files --error-unmatch package-lock.json >/dev/null 2>&1; then
-  echo "error: package-lock.json must be committed (npm ci needs it)"
-  exit 1
-fi
+describe('trace option', () => {
+  it('is off by default (it limits the screencast frame size)', () => {
+    expect(resolveConfig({}).trace).toBe(false);
+  });
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+  it('can be switched on explicitly', () => {
+    expect(resolveConfig({ trace: true }).trace).toBe(true);
+  });
+});
+```
 
-echo "cloning $repo into $work"
-git clone --quiet "$repo" "$work/prd-demo-gen"
-cd "$work/prd-demo-gen"
+**Verify:** `npx vitest run tests/config-trace.test.ts` → `2 passed`.
 
-echo "== npm ci"
-npm ci
-echo "== playwright chromium"
-npx playwright install chromium
-echo "== type-check and tests"
+---
+
+## Prompt 3: src/runtime/jpeg.ts
+
+**Context:** Reads the width and height of a JPEG from its SOF marker (used to check the size of the first screencast frame).
+**Target File:** `src/runtime/jpeg.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+export function jpegSize(buf: Buffer): [number, number] | null {
+  let i = 2;
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) {
+      i++;
+      continue;
+    }
+    const marker = buf[i + 1];
+    if (marker >= 0xc0 && marker <= 0xc3) {
+      return [buf.readUInt16BE(i + 7), buf.readUInt16BE(i + 5)];
+    }
+    i += 2 + buf.readUInt16BE(i + 2);
+  }
+  return null;
+}
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 4: tests/jpeg.test.ts
+
+**Context:** Tests for `jpegSize` with a hand-made minimal JPEG header.
+**Target File:** `tests/jpeg.test.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import { jpegSize } from '../src/runtime/jpeg';
+
+const fakeJpeg = (width: number, height: number): Buffer =>
+  Buffer.from([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08,
+    height >> 8, height & 255, width >> 8, width & 255,
+    3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
+  ]);
+
+describe('jpegSize', () => {
+  it('reads width and height from the SOF marker', () => {
+    expect(jpegSize(fakeJpeg(1280, 800))).toEqual([1280, 800]);
+    expect(jpegSize(fakeJpeg(800, 500))).toEqual([800, 500]);
+  });
+
+  it('returns null when there is no SOF marker', () => {
+    expect(jpegSize(Buffer.from('hello world, this is not a jpeg'))).toBeNull();
+    expect(jpegSize(Buffer.alloc(4))).toBeNull();
+  });
+});
+```
+
+**Verify:** `npx vitest run tests/jpeg.test.ts` → `2 passed`.
+
+---
+
+## Prompt 5: src/runtime/record-demo.ts
+
+**Context:** Same behaviour as before, plus two guards. In `start()`: if `page.viewportSize()` is not null and differs from the video size, throw a clear error (before anything is started). The screencast is started with an `onFrame` callback that remembers the size of the FIRST frame (`jpegSize`). In `finish(passed)`: after closing the last scene and stopping the screencast, if the first frame size is known and differs from the video size, throw (so no timeline is written).
+**Target File:** `src/runtime/record-demo.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Page } from '@playwright/test';
+import { readJson, writeJson } from '../io';
+import { DurationsFileSchema, TimelineFileSchema, type DurationsFile, type Run } from '../schemas/index';
+import { sceneHash, speechText } from '../tts/scene-hash';
+import { SceneCollector } from './collector';
+import { realClock, type Clock } from './clock';
+import { jpegSize } from './jpeg';
+import { computeHoldMs } from './pacing';
+import { TimelineBuilder } from './timeline-builder';
+import type { DemoHandle } from './types';
+
+interface CurrentScene {
+  startAbs: number;
+  offsetMs: number;
+  audioMs: number;
+  padMs: number;
+  narrated: boolean;
+}
+
+export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock): DemoHandle {
+  const collector = new SceneCollector(run.demo);
+  const builder = new TimelineBuilder();
+  const videoFile = path.join(run.outDir, 'video.webm');
+  const size = { width: run.config.video.width, height: run.config.video.height };
+  let durations: DurationsFile | null = null;
+  let t0 = 0;
+  let current: CurrentScene | null = null;
+  let ended = false;
+  let firstFrame: [number, number] | null = null;
+
+  async function closeScene(): Promise<void> {
+    if (current === null) return;
+    const c = current;
+    current = null;
+    if (c.narrated) {
+      const holdMs = computeHoldMs({
+        offsetMs: c.offsetMs,
+        audioMs: c.audioMs,
+        padMs: c.padMs,
+        elapsedMs: clock.now() - c.startAbs,
+      });
+      if (holdMs > 0) await clock.sleep(holdMs);
+    }
+    builder.close(clock.now() - t0);
+  }
+
+  return {
+    async start() {
+      const viewport = page.viewportSize();
+      if (viewport !== null && (viewport.width !== size.width || viewport.height !== size.height)) {
+        throw new Error(
+          `record: the page viewport is ${viewport.width}x${viewport.height} but the video size is ${size.width}x${size.height}; ` +
+            'the video would show gray margins. Remove test.use({ viewport: ... }) from the spec and set video.width and video.height in the config instead',
+        );
+      }
+      fs.mkdirSync(run.outDir, { recursive: true });
+      const durationsPath = path.join(run.outDir, 'durations.json');
+      durations = fs.existsSync(durationsPath) ? readJson(durationsPath, DurationsFileSchema) : null;
+      fs.rmSync(videoFile, { force: true });
+      await page.screencast.start({
+        path: videoFile,
+        size,
+        fps: run.config.video.fps,
+        onFrame: ({ data }) => {
+          if (firstFrame === null) firstFrame = jpegSize(data);
+        },
+      });
+      t0 = clock.now();
+      await page.screencast.showActions({ cursor: 'pointer', style: { title: 'display: none' } });
+    },
+
+    async scene(id, narration, opts) {
+      if (ended) throw new Error('demo.scene: called after demo.end()');
+      collector.add(id, narration, opts);
+
+      let audioMs = 0;
+      let text: string | null = null;
+      let caption: string | null = null;
+      if (narration !== undefined && narration !== null) {
+        text = speechText(opts?.tts ?? narration, run.config);
+        const entry = durations?.scenes[id];
+        if (entry === undefined) {
+          throw new Error(`record: no audio for scene "${id}"; run "pdg synthesize ${run.demo}" first`);
+        }
+        if (entry.hash !== sceneHash(text, run.config)) {
+          throw new Error(
+            `record: audio for scene "${id}" is out of date (text or settings changed); run "pdg synthesize ${run.demo}"`,
+          );
+        }
+        audioMs = entry.durationMs;
+        caption = opts?.caption ?? narration;
+      }
+
+      await closeScene();
+      const startAbs = clock.now();
+      const startMs = startAbs - t0;
+      const offsetMs = opts?.offsetMs ?? 0;
+      builder.open({
+        id,
+        startMs,
+        narrationStartMs: text === null ? null : startMs + offsetMs,
+        audioMs,
+        caption,
+        text,
+      });
+      current = {
+        startAbs,
+        offsetMs,
+        audioMs,
+        padMs: opts?.padMs ?? run.config.padMs,
+        narrated: text !== null,
+      };
+    },
+
+    async wait(ms) {
+      await clock.sleep(ms);
+    },
+
+    async end() {
+      await closeScene();
+      ended = true;
+    },
+
+    elapsedMs() {
+      return clock.now() - t0;
+    },
+
+    async finish(passed) {
+      if (passed) await closeScene();
+      await page.screencast.stop();
+      if (!passed) return;
+      const frame = firstFrame as [number, number] | null;
+      if (frame !== null && (frame[0] !== size.width || frame[1] !== size.height)) {
+        throw new Error(
+          `record: the browser delivered ${frame[0]}x${frame[1]} frames for a ${size.width}x${size.height} video; ` +
+            'the video would show gray margins (a Playwright trace in record mode is a known cause: keep trace: false)',
+        );
+      }
+      writeJson(path.join(run.outDir, 'timeline.json'), TimelineFileSchema, builder.toFile(run.demo, 'video.webm', size));
+    },
+  };
+}
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 6: tests/record-demo.test.ts
+
+**Context:** The previous test file with three changes: the fake page now has `viewportSize()`, the first test uses `toMatchObject` (the start options now also contain the `onFrame` function), and four new tests cover the guards (viewport mismatch, page without viewport emulation, smaller frames, frames of the right size).
+**Target File:** `tests/record-demo.test.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { Page } from '@playwright/test';
+import { readJson, writeJson } from '../src/io';
+import { createRecordDemo } from '../src/runtime/record-demo';
+import { sceneHash, speechText } from '../src/tts/scene-hash';
+import { DurationsFileSchema, TimelineFileSchema, resolveConfig, type Run } from '../src/schemas/index';
+
+const config = resolveConfig({});
+
+function makeRun(): Run {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-rec-'));
+  return { version: 1, mode: 'record', demo: 'demo-a', outDir, config };
+}
+
+function writeDurations(run: Run, entries: Record<string, { text: string; ms: number }>): void {
+  const scenes: Record<string, { file: string; durationMs: number; hash: string }> = {};
+  for (const [id, e] of Object.entries(entries)) {
+    scenes[id] = {
+      file: `audio/${id}.wav`,
+      durationMs: e.ms,
+      hash: sceneHash(speechText(e.text, run.config), run.config),
+    };
+  }
+  writeJson(path.join(run.outDir, 'durations.json'), DurationsFileSchema, {
+    version: 1,
+    tts: { baseURL: 'http://x/v1', model: 'kokoro', voice: 'af_heart', speed: 1 },
+    scenes,
+  });
+}
+
+function fakePage(viewport: { width: number; height: number } | null = { width: 1280, height: 800 }) {
+  const calls = { start: undefined as any, stopped: 0, actions: 0 };
+  const page = {
+    viewportSize: () => viewport,
+    screencast: {
+      start: async (options: unknown) => {
+        calls.start = options;
+        return {};
+      },
+      showActions: async () => {
+        calls.actions += 1;
+        return {};
+      },
+      stop: async () => {
+        calls.stopped += 1;
+      },
+    },
+  } as unknown as Page;
+  return { page, calls };
+}
+
+function fakeClock(start = 1000) {
+  const clock = {
+    t: start,
+    now: () => clock.t,
+    sleep: async (ms: number) => {
+      clock.t += ms;
+    },
+  };
+  return clock;
+}
+
+const fakeJpeg = (width: number, height: number): Buffer =>
+  Buffer.from([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08,
+    height >> 8, height & 255, width >> 8, width & 255,
+    3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
+  ]);
+
+const timelineOf = (run: Run) => readJson(path.join(run.outDir, 'timeline.json'), TimelineFileSchema);
+
+describe('record demo', () => {
+  it('starts the screencast with the configured path, size and fps', async () => {
+    const run = makeRun();
+    const { page, calls } = fakePage();
+    await createRecordDemo(run, page, fakeClock()).start();
+    expect(calls.start).toMatchObject({
+      path: path.join(run.outDir, 'video.webm'),
+      size: { width: 1280, height: 800 },
+      fps: 30,
+    });
+    expect(calls.actions).toBe(1);
+  });
+
+  it('holds a narrated scene until audio and padding are done and writes the timeline', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Hello there.', ms: 2000 } });
+    const { page, calls } = fakePage();
+    const clock = fakeClock(1000);
+    const demo = createRecordDemo(run, page, clock);
+    await demo.start();
+    clock.t += 300;
+    await demo.scene('one', 'Hello there.');
+    clock.t += 500;
+    await demo.scene('two');
+    clock.t += 700;
+    await demo.end();
+    await demo.finish(true);
+    const tl = timelineOf(run);
+    expect(tl.preRollMs).toBe(300);
+    expect(tl.scenes).toEqual([
+      { id: 'one', startMs: 300, narrationStartMs: 300, audioMs: 2000, endMs: 2700, caption: 'Hello there.', text: 'Hello there.' },
+      { id: 'two', startMs: 2700, narrationStartMs: null, audioMs: 0, endMs: 3400, caption: null, text: null },
+    ]);
+    expect(calls.stopped).toBe(1);
+  });
+
+  it('does not hold when the actions outlast the audio', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Hello there.', ms: 1000 } });
+    const clock = fakeClock(1000);
+    const demo = createRecordDemo(run, fakePage().page, clock);
+    await demo.start();
+    await demo.scene('one', 'Hello there.');
+    clock.t += 2500;
+    await demo.end();
+    await demo.finish(true);
+    expect(timelineOf(run).scenes[0].endMs).toBe(2500);
+  });
+
+  it('counts offsetMs and a padMs override in the hold', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Hello there.', ms: 1000 } });
+    const demo = createRecordDemo(run, fakePage().page, fakeClock(1000));
+    await demo.start();
+    await demo.scene('one', 'Hello there.', { offsetMs: 250, padMs: 100 });
+    await demo.end();
+    await demo.finish(true);
+    const s = timelineOf(run).scenes[0];
+    expect(s.narrationStartMs).toBe(250);
+    expect(s.endMs).toBe(1350);
+  });
+
+  it('uses the caption override and the tts text', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Spoken.', ms: 1000 } });
+    const demo = createRecordDemo(run, fakePage().page, fakeClock());
+    await demo.start();
+    await demo.scene('one', 'Original.', { caption: 'Cap', tts: 'Spoken.' });
+    await demo.end();
+    await demo.finish(true);
+    expect(timelineOf(run).scenes[0]).toMatchObject({ caption: 'Cap', text: 'Spoken.' });
+  });
+
+  it('fails when a narrated scene has no audio entry', async () => {
+    const run = makeRun();
+    writeDurations(run, {});
+    const demo = createRecordDemo(run, fakePage().page, fakeClock());
+    await demo.start();
+    await expect(demo.scene('one', 'Hello there.')).rejects.toThrow(/pdg synthesize/);
+  });
+
+  it('fails when the audio is out of date', async () => {
+    const run = makeRun();
+    writeDurations(run, { one: { text: 'Old text.', ms: 1000 } });
+    const demo = createRecordDemo(run, fakePage().page, fakeClock());
+    await demo.start();
+    await expect(demo.scene('one', 'New text.')).rejects.toThrow(/out of date/);
+  });
+
+  it('rejects a scene after demo.end()', async () => {
+    const run = makeRun();
+    const demo = createRecordDemo(run, fakePage().page, fakeClock());
+    await demo.start();
+    await demo.scene('one');
+    await demo.end();
+    await expect(demo.scene('two')).rejects.toThrow(/after demo\.end/);
+  });
+
+  it('stops the screencast but writes no timeline when the test failed', async () => {
+    const run = makeRun();
+    const { page, calls } = fakePage();
+    const demo = createRecordDemo(run, page, fakeClock());
+    await demo.start();
+    await demo.scene('one');
+    await demo.finish(false);
+    expect(calls.stopped).toBe(1);
+    expect(fs.existsSync(path.join(run.outDir, 'timeline.json'))).toBe(false);
+  });
+
+  it('wait() advances time and elapsedMs() is relative to t0', async () => {
+    const run = makeRun();
+    const demo = createRecordDemo(run, fakePage().page, fakeClock(5000));
+    await demo.start();
+    await demo.wait(250);
+    expect(demo.elapsedMs()).toBe(250);
+  });
+});
+
+describe('record demo size guards', () => {
+  it('refuses to record when the viewport differs from the video size', async () => {
+    const { page, calls } = fakePage({ width: 1920, height: 1080 });
+    const demo = createRecordDemo(makeRun(), page, fakeClock());
+    await expect(demo.start()).rejects.toThrow(/viewport is 1920x1080 but the video size is 1280x800.*gray margins/);
+    expect(calls.start).toBeUndefined();
+  });
+
+  it('accepts a page without viewport emulation', async () => {
+    const { page, calls } = fakePage(null);
+    await createRecordDemo(makeRun(), page, fakeClock()).start();
+    expect(calls.start).toBeDefined();
+  });
+
+  it('fails at the end when the browser delivered smaller frames and writes no timeline', async () => {
+    const run = makeRun();
+    const { page, calls } = fakePage();
+    const demo = createRecordDemo(run, page, fakeClock());
+    await demo.start();
+    calls.start.onFrame({ data: fakeJpeg(800, 500) });
+    await demo.scene('one');
+    await expect(demo.finish(true)).rejects.toThrow(/delivered 800x500 frames/);
+    expect(calls.stopped).toBe(1);
+    expect(fs.existsSync(path.join(run.outDir, 'timeline.json'))).toBe(false);
+  });
+
+  it('accepts frames of the video size and only looks at the first frame', async () => {
+    const run = makeRun();
+    const { page, calls } = fakePage();
+    const demo = createRecordDemo(run, page, fakeClock());
+    await demo.start();
+    calls.start.onFrame({ data: fakeJpeg(1280, 800) });
+    calls.start.onFrame({ data: fakeJpeg(800, 500) });
+    await demo.scene('one');
+    await demo.finish(true);
+    expect(timelineOf(run).scenes).toHaveLength(1);
+  });
+});
+```
+
+**Verify:** `npx vitest run tests/record-demo.test.ts` → `14 passed`; `npx tsc --noEmit` → no output.
+
+---
+
+## Prompt 7: docs/security.md
+
+**Context:** The trace is now off by default. Two edits.
+**Target File:** `docs/security.md` (edit)
+
+**Change 1:**
+Identifier: the bullet line that starts `- The **Playwright trace**`
+Instruction: replace that whole line with:
+```
+- The **Playwright trace** (`.build/<demo>/test-results/**/trace.zip`) is off by default (`trace: false`) because it limits the screencast frame size. If you turn it on it contains DOM snapshots, screenshots, network requests with cookies and headers, and typed text. Never share or publish a trace.
+```
+
+**Change 2:**
+Identifier: the numbered line that starts `5. If a recording must contain sensitive data`
+Instruction: replace that whole line with:
+```
+5. Keep `trace` off (the default) for recordings that contain sensitive data.
+```
+
+**Verify:** `grep -n "trace" docs/security.md` shows the two new lines.
+
+---
+
+## Prompt 8: docs/runbook.md
+
+**Context:** Replace the old trace row of the troubleshooting table with two rows for the new errors.
+**Target File:** `docs/runbook.md` (edit)
+
+**Change 1:**
+Identifier: the table row that starts `| recording fails with a trace/screencast conflict`
+Instruction: replace that whole line with these two lines.
+```
+| `record: the page viewport is WxH but the video size is ...` | the spec sets its own viewport (`test.use({ viewport })`) | remove it; set `video.width` and `video.height` in the config instead |
+| `record: the browser delivered WxH frames for a ... video` | the screencast frames were scaled down (a trace in record mode does this) | keep `trace: false` (the default) |
+```
+
+**Verify:** `grep -n "viewport is" docs/runbook.md` shows the new row.
+
+---
+
+## Prompt 9: docs/sync.md
+
+**Context:** Replace the old trace bullet.
+**Target File:** `docs/sync.md` (edit)
+
+**Change 1:**
+Identifier: the bullet line that starts `- If recording fails with a trace or screencast conflict`
+Instruction: replace that whole line with:
+```
+- `record: the browser delivered ... frames`: keep `trace: false` (the default). A Playwright trace caps the screencast frame size at about 800x500 and causes gray margins in the video.
+```
+
+**Verify:** `grep -n "trace" docs/sync.md` shows the new line.
+
+---
+
+## Review gate (human)
+
+Run:
+```
 npm run check
-echo "== doctor"
-node bin/pdg.js doctor
-echo "== pipeline on the pipeline-check demo (mock TTS, draft render)"
-node bin/pdg.js run pipeline-check --mock --draft
-test -s .build/pipeline-check/demo.draft.mp4
-
-echo "fresh clone check: OK"
+node bin/pdg.js run sample-site --from record --draft
+node bin/pdg.js run gsc-insight --from record --draft
 ```
+Check:
+1. `npm run check`: all tests pass. If you did NOT apply any E8 prompts, the totals are 39 test files and 229 tests (221 + 2 + 2 + 4 new in `record-demo`).
+2. Watch `.build/sample-site/demo.draft.mp4` and the GSC draft: the app must fill the whole frame. No viewport/size errors.
+3. If the GSC run fails with `record: the page viewport is ... but the video size is ...`, your spec (or `demo.config.ts`) still sets a viewport. Find it with `grep -n "viewport" demos/*/*.spec.ts demos/*/demo.config.ts pdg.config.ts` and remove the spec-level `test.use({ viewport })`; set `video: { width, height }` in the config instead. This is my best guess for the gray strip you still saw at the bottom with `trace: false` at 1280x800: a spec viewport of 1920x1080 inside a 1280x800 video leaves exactly such a strip, and 1920x1080 in the config matches it, which is why that size looked fine.
+4. If the GSC run fails with `record: the browser delivered ... frames`, paste the full message and the output of `npx tsx scripts/probe-frame.ts`.
+5. Delete the throwaway probes: `rm scripts/probe-frame.ts scripts/probe-layout.ts scripts/probe-screencast*.ts` (whichever exist).
 
-**Verify:** `bash -n scripts/fresh-clone-check.sh && echo syntax-ok` → `syntax-ok` (the real run is part of the review gate).
-
----
-
-## Prompt 3: docs/runbook.md
-
-**Context:** Operations runbook: daily commands, what each artifact is, troubleshooting by symptom, and a pre-publish checklist. Documentation only.
-**Target File:** `docs/runbook.md` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-````markdown
-# Runbook
-
-## Start of a session
-
-```
-docker start kokoro            # TTS server (see docs/kokoro-setup.md)
-node bin/pdg.js doctor         # all required lines must show a check mark
-```
-
-## Everyday commands
-
-| Goal | Command |
-|---|---|
-| New demo skeleton | `node bin/pdg.js new <name> --url <url>` |
-| Whole pipeline | `node bin/pdg.js run <demo>` |
-| Quick preview render | `node bin/pdg.js run <demo> --draft` |
-| Try without the TTS server | `node bin/pdg.js run <demo> --mock --draft` |
-| App under test changed | `node bin/pdg.js run <demo> --from record` |
-| Re-run one stage range | `node bin/pdg.js run <demo> --from captions --to render` |
-| Look for problems | `node bin/pdg.js lint <demo>` |
-| Review page | `node bin/pdg.js preview <demo>`, open `.build/<demo>/preview.html` |
-| Re-measure video/timeline offset | `node bin/pdg.js calibrate --runs 5` (then set `syncOffsetMs`) |
-| Check audio/video sync | `node bin/pdg.js verify-sync` (expect PASS) |
-
-## Files in `.build/<demo>/`
-
-`run.json` (what the last stage was told), `narration.json` (collect), `audio/*.wav` + `durations.json` (synthesize), `video.webm` + `timeline.json` (record), `captions.srt`, `narration.wav`, `demo.mp4` / `demo.draft.mp4`, `preview.html`, `manifest.json` (skip hashes), `pipeline.log`, `test-results/` (Playwright traces: never share).
-Everything in `.build/` can be deleted; `run` recreates it.
-
-## Troubleshooting
-
-| Symptom (message) | Cause | Fix |
-|---|---|---|
-| `... not found; run "pdg <stage> <demo>" first` | an earlier stage has not run | run that stage or `pdg run <demo>` |
-| `TTS request ... failed` | Kokoro is not running | `docker start kokoro`, then `pdg doctor` |
-| `record: no audio for scene "x"` | scene added or narration changed after synthesize | `pdg synthesize <demo>` (or `pdg run`) |
-| `record: audio for scene "x" is out of date` | narration text, voice, pronunciations or audio settings changed | `pdg synthesize <demo>` |
-| `audio for scene "x" changed since recording` | audio was re-synthesized after the recording | `pdg run <demo> --from record` |
-| `playwright exited with status 1; no timeline written` | the test itself failed (selector, app not running, date-dependent text) | run `npx playwright test demos/<name>/<name>.spec.ts` and fix the test |
-| `the test passed but timeline.json was not written` | the spec does not use the `demo` fixture | import from `../../src/demo-fixture` and add `demo` to the test arguments |
-| test times out at 60 s during collect | long test | keep `test.setTimeout(120_000)` in the spec (record mode has no timeout) |
-| voice slightly ahead of or behind the picture | `syncOffsetMs` is off for this machine | `pdg calibrate --runs 5`, set the value, `pdg verify-sync` |
-| captions too small or too large | `captions.fontSize` (pixels at video size) | change it in `pdg.config.ts` or `demos/<name>/demo.config.ts`, `pdg run <demo>` (only captions and render re-run) |
-| recording fails with a trace/screencast conflict | trace and screencast clash | set `trace: false` |
-| `calibration: no flash was detected` | recording failed to show the flash | run again; check `pdg doctor`; try `--runs 1` headed with `record` on `calibration` |
-| `lint` warns `acronym` | all-caps word may be read as a word | add it to `pronunciations` (for example `GSC: 'G S C'`) |
-| video shows an old state of the app | `run` cannot see app changes | `pdg run <demo> --from record` |
-
-## Before publishing a video
-
-1. Watch the whole `demo.mp4` with sound, once, start to end.
-2. Nothing sensitive on screen (see `docs/security.md`); the trace is never published.
-3. Voice and picture match; captions are readable and correct; no frozen frames at the start or end.
-4. `pdg lint <demo>` has no unexplained warnings.
-5. Commit the spec, `demo.config.ts` and config changes. Never commit `.build/`.
-````
-
-**Verify:** none.
-
----
-
-## Prompt 4: docs/acceptance.md
-
-**Context:** The acceptance protocol and the sign-off form. The owner fills in the measurements and ticks the boxes; this file is committed. The measurements also become the manual baseline that the AI phase (task A7) is compared against.
-**Target File:** `docs/acceptance.md` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-````markdown
-# Phase 1 acceptance
-
-Two demos of different types go through the whole pipeline by hand (no AI): **A** the GSC Insight feature demo, **B** a tutorial ("how to accomplish X").
-
-## How to produce each demo
-
-1. `node bin/pdg.js new <name> --url <start url>` (or copy your codegen test into `demos/<name>/<name>.spec.ts`).
-2. Apply `docs/writing-demos.md`: import swap, add `demo` to the arguments, remove `screencast.start/stop`, `showActions`, `subtitle()` helpers and `test.use({ launchOptions })`, add scene markers. Keep `test.setTimeout(...)` if the test is long.
-3. `npx playwright test demos/<name>/<name>.spec.ts` must pass as a normal test.
-4. Write the narration yourself in the marker lines. Time yourself (see the table below).
-5. `node bin/pdg.js run <name> --draft`, review with `preview`, fix, repeat; then `node bin/pdg.js run <name>` for the final video.
-
-Hints for demo A (GSC)
-- Put the CSV fixtures in `demos/gsc-insight/fixtures/`.
-- Replace the repeated `page.locator('iframe[title="EZ GSC Insight"]').contentFrame()` chain by one constant: `const app = page.frameLocator('iframe[title="EZ GSC Insight"]');` (edit by hand, then use `app.getByRole(...)`).
-- Date-dependent steps ("Last 30 Days", button names that contain dates) change over time. Try `await page.clock.setFixedTime(new Date('2026-08-15T10:00:00'));` before `page.goto(...)`; if the app misbehaves, remove it and use stable demo data instead.
-- Group the many small actions into 4 to 6 scenes. Narration should be about as long as the actions take (see `lint`: `long-tail`).
-
-Hints for demo B (tutorial)
-- Use `demos/<name>/demo.config.ts` to set the pace, for example `defineConfig({ slowMo: 1500, padMs: 800, captions: { fontSize: 32 } })`. Different demo types must work through configuration only. Write down every setting you changed.
-- Use `demo.wait(ms)` for deliberate pauses where the viewer needs time to read.
-
-## Acceptance criteria
-
-For each demo (A and B):
-- [ ] `pdg run <name>` finishes without errors and produces `demo.mp4` with voice and burned captions
-- [ ] I watched the final video once with sound; voice, captions and actions match
-- [ ] `pdg lint <name>` is clean, or every warning is understood and accepted
-- [ ] Changing one narration sentence and running `pdg run <name>` re-ran only the affected stages (noted below)
-- [ ] I approve the video for use
-
-Overall:
-- [ ] `pdg verify-sync` printed PASS (three times)
-- [ ] `scripts/fresh-clone-check.sh` printed `fresh clone check: OK`
-- [ ] The two demos are different in type and both worked with settings only (no tool code changes), or the needed changes were made and re-accepted
-
-## Measurements (the baseline for the AI phase)
-
-| Item | Demo A (GSC) | Demo B (tutorial) |
-|---|---|---|
-| Minutes to add scene markers |  |  |
-| Minutes to write narration |  |  |
-| Number of scenes |  |  |
-| Number of `pdg run` iterations until approved |  |  |
-| Time of one full `pdg run` (seconds) |  |  |
-| Time of a re-run after one sentence changed (seconds) |  |  |
-| Stages that re-ran after that change |  |  |
-| Settings changed in `demo.config.ts` |  |  |
-| Problems found (and whether fixed) |  |  |
-
-## Sign-off
-
-Owner: ______________________   Date: ______________
-
-Statement: "Phase 1 (manual pipeline) is accepted. The AI phase may begin."
-
-Signature / initials: ______
-````
-
-**Verify:** none.
-
----
-
-## Prompt 5: README.md
-
-**Context:** Entry point of the repository. Documentation only.
-**Target File:** `README.md` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-````markdown
-# prd-demo-gen (`pdg`)
-
-Turns a Playwright test (recorded with `codegen`) plus narration text into a narrated, captioned product demo video (mp4).
-
-```
-test spec with demo.scene() markers
-   -> collect -> synthesize (TTS) -> record (screencast) -> captions -> audio -> render
-   -> .build/<demo>/demo.mp4
-```
-
-## Requirements
-Linux, Node 24, npm, ffmpeg and ffprobe with libass, Docker (for the Kokoro TTS server).
-
-## Setup
-```
-npm ci
-npx playwright install chromium
-docker run -d --name kokoro -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
-node bin/pdg.js doctor
-```
-Then set `syncOffsetMs` in `pdg.config.ts` (`node bin/pdg.js calibrate --runs 5`) and check it with `node bin/pdg.js verify-sync`.
-
-## Quick start
-```
-node bin/pdg.js run pipeline-check --mock --draft     # no TTS server needed
-node bin/pdg.js new my-demo --url http://localhost:3000/
-node bin/pdg.js run my-demo
-```
-
-## Documentation
-- `docs/workflow.md`: day-to-day workflow
-- `docs/writing-demos.md`: turning a codegen test into a demo
-- `docs/kokoro-setup.md`, `docs/sync.md`, `docs/captions.md`, `docs/render.md`
-- `docs/runbook.md`: commands, files, troubleshooting, pre-publish checklist
-- `docs/security.md`: secrets and personal data
-- `docs/acceptance.md`: Phase 1 acceptance and sign-off
-
-## Development
-`npm run check` (type-check + all tests). `scripts/fresh-clone-check.sh` tests the last commit on a clean clone.
-````
-
-**Verify:** none.
-
----
-
-## Review gate E7 (human)
-
-Part 1: tooling
-```
-npm run check
-git add -A && git commit -m "E7: acceptance tooling and docs"
-./scripts/fresh-clone-check.sh
-```
-Expected: `npm run check` passes (37 test files, 221 tests); the fresh-clone script ends with `fresh clone check: OK`. If it fails, send me the output of the first failing step.
-
-Part 2: demo A (GSC) and demo B (tutorial), following `docs/acceptance.md`.
-
-What I need back from you (any form, short is fine):
-1. For each demo: did `run` succeed first time? The exact error text for every failure.
-2. Anything you had to work around: selectors, dates, iframes, long tests, timing that felt off.
-3. Your impressions of the video: caption size and style (what font size you ended with), pace, whether the pauses (`padMs`) feel right, whether the narration length matched the actions.
-4. The filled-in measurement table (rough numbers are fine) and the settings you changed for demo B.
-5. Three more `verify-sync` deltas if you changed `syncOffsetMs`.
-6. The two spec files (`gsc-insight.spec.ts` with fixtures paths and any private URLs removed, and the tutorial spec) so that I can use real examples in the AI-phase fixtures (E8 and A2).
-7. For demo B: what app or flow it demonstrates, so I can judge whether it is representative.
-
-I will turn every finding into small fix prompts. When both demos are approved and the checkboxes in `docs/acceptance.md` are ticked and signed, Phase 1 is done.
-
-E8 (outline and apply tools, the AST-based step that the AI phase needs) does not depend on this acceptance, so I can write it while you are testing. Tell me when you want it.
+Report back what you see. Then we continue with E8 v2.

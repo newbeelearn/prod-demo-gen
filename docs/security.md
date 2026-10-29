@@ -2,7 +2,7 @@
 
 What ends up where:
 - The **video** shows whatever the browser shows. Anything visible on screen is published.
-- The **Playwright trace** (`.build/<demo>/test-results/**/trace.zip`, recorded in record mode) contains DOM snapshots, screenshots, network requests with cookies and headers, and typed text. Never share or publish a trace.
+- The **Playwright trace** (`.build/<demo>/test-results/**/trace.zip`) is off by default (`trace: false`) because it limits the screencast frame size. If you turn it on it contains DOM snapshots, screenshots, network requests with cookies and headers, and typed text. Never share or publish a trace.
 - The **narration text** is sent to the TTS server (a local Docker container by default, nothing leaves your machine).
 - `.build/` is ignored by git. Keep it that way.
 
@@ -15,6 +15,6 @@ Rules
    await page.addStyleTag({ content: '.user-email, .account-id { filter: blur(6px); }' });
    ```
    or replace data with `page.route(...)` fixtures.
-5. If a recording must contain sensitive data, switch the trace off for that demo in `demos/<name>/demo.config.ts`: `export default defineConfig({ trace: false });`.
+5. Keep `trace` off (the default) for recordings that contain sensitive data.
 6. `pdg lint <demo>` warns when a narration contains an email address. It cannot see the screen: always watch the finished video once before publishing it.
 7. Never put credentials into prompts or files that are sent to a language model (AI phase).

@@ -6,6 +6,7 @@ import { DurationsFileSchema, TimelineFileSchema, type DurationsFile, type Run }
 import { sceneHash, speechText } from '../tts/scene-hash';
 import { SceneCollector } from './collector';
 import { realClock, type Clock } from './clock';
+import { jpegSize } from './jpeg';
 import { computeHoldMs } from './pacing';
 import { TimelineBuilder } from './timeline-builder';
 import type { DemoHandle } from './types';
@@ -27,6 +28,7 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
   let t0 = 0;
   let current: CurrentScene | null = null;
   let ended = false;
+  let firstFrame: [number, number] | null = null;
 
   async function closeScene(): Promise<void> {
     if (current === null) return;
@@ -46,11 +48,25 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
 
   return {
     async start() {
+      const viewport = page.viewportSize();
+      if (viewport !== null && (viewport.width !== size.width || viewport.height !== size.height)) {
+        throw new Error(
+          `record: the page viewport is ${viewport.width}x${viewport.height} but the video size is ${size.width}x${size.height}; ` +
+            'the video would show gray margins. Remove test.use({ viewport: ... }) from the spec and set video.width and video.height in the config instead',
+        );
+      }
       fs.mkdirSync(run.outDir, { recursive: true });
       const durationsPath = path.join(run.outDir, 'durations.json');
       durations = fs.existsSync(durationsPath) ? readJson(durationsPath, DurationsFileSchema) : null;
       fs.rmSync(videoFile, { force: true });
-      await page.screencast.start({ path: videoFile, size, fps: run.config.video.fps });
+      await page.screencast.start({
+        path: videoFile,
+        size,
+        fps: run.config.video.fps,
+        onFrame: ({ data }) => {
+          if (firstFrame === null) firstFrame = jpegSize(data);
+        },
+      });
       t0 = clock.now();
       await page.screencast.showActions({ cursor: 'pointer', style: { title: 'display: none' } });
     },
@@ -115,6 +131,13 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
       if (passed) await closeScene();
       await page.screencast.stop();
       if (!passed) return;
+      const frame = firstFrame as [number, number] | null;
+      if (frame !== null && (frame[0] !== size.width || frame[1] !== size.height)) {
+        throw new Error(
+          `record: the browser delivered ${frame[0]}x${frame[1]} frames for a ${size.width}x${size.height} video; ` +
+            'the video would show gray margins (a Playwright trace in record mode is a known cause: keep trace: false)',
+        );
+      }
       writeJson(path.join(run.outDir, 'timeline.json'), TimelineFileSchema, builder.toFile(run.demo, 'video.webm', size));
     },
   };
