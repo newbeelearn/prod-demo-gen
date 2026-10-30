@@ -1,0 +1,145 @@
+import { resolveConfig } from './schemas/index';
+
+export const CONFIG_DOCS: Record<string, string> = {
+  'tts.baseURL': 'OpenAI-compatible TTS server; requests go to {baseURL}/audio/speech',
+  'tts.model': 'model name sent to the TTS server',
+  'tts.voice': 'voice name',
+  'tts.format': 'audio format requested from the server (only wav is supported)',
+  'tts.speed': 'speaking speed multiplier',
+  'tts.extra': 'extra fields merged into every TTS request body',
+  'tts.apiKey': 'sent as a Bearer token if your TTS server needs one',
+  padMs: 'pause after the narration of a scene ends, in ms (per scene: { padMs })',
+  slowMo: 'delay before each browser action while recording, in ms (collecting always runs at full speed)',
+  trace: 'Playwright trace in record mode; keep false, a trace makes the video show gray margins',
+  'video.width': 'video width and browser viewport width, in px',
+  'video.height': 'video height and browser viewport height, in px',
+  'video.fps': 'frames per second of the recording and of the final video',
+  syncOffsetMs: 'how far the video lags the timeline, in ms; measure it with "pdg calibrate"',
+  'captions.fontName': 'font of the burned-in captions',
+  'captions.fontSize': 'caption font size in px at the video size',
+  'captions.primaryColour': 'caption text colour, ASS format &HAABBGGRR',
+  'captions.outlineColour': 'caption outline colour, ASS format &HAABGGGRR',
+  'captions.borderStyle': '1 = outline with shadow, 3 = opaque box behind the text',
+  'captions.marginV': 'distance of the captions from the bottom edge, in px',
+  'captions.maxCharsPerLine': 'caption line width in characters',
+  'captions.maxLines': 'maximum caption lines per cue',
+  'captions.minCueMs': 'caption cues shorter than this are merged with a neighbour, in ms',
+  'audio.loudnessLUFS': 'target loudness of every narration clip',
+  'audio.trimSilence': 'trim silence at the start and end of every narration clip',
+  'lint.msPerChar': 'estimated speaking time per character, used by lint',
+  'lint.maxNarrationMs': 'lint warns when the estimated narration of a scene is longer than this, in ms',
+  'lint.maxTailMs': 'lint warns when actions continue this long after the narration ended, in ms',
+  'lint.maxSilentSceneMs': 'lint warns about silent scenes longer than this, in ms',
+  pronunciations: "words to respell before speaking, for example { GSC: 'G S C' }",
+};
+
+class Raw {
+  readonly text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
+const EXTRA_SETTINGS: { path: string; example: string }[] = [{ path: 'tts.apiKey', example: "'your-api-key'" }];
+
+type Tree = { [key: string]: unknown };
+
+function isPlainObject(value: unknown): value is Tree {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Raw);
+}
+
+function docTree(): Tree {
+  const tree = JSON.parse(JSON.stringify(resolveConfig({}))) as Tree;
+  for (const extra of EXTRA_SETTINGS) {
+    const parts = extra.path.split('.');
+    let node = tree;
+    for (const part of parts.slice(0, -1)) node = node[part] as Tree;
+    node[parts[parts.length - 1]] = new Raw(extra.example);
+  }
+  return tree;
+}
+
+function literal(value: unknown): string {
+  if (value instanceof Raw) return value.text;
+  if (typeof value === 'string') return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+  if (isPlainObject(value)) return '{}';
+  return String(value);
+}
+
+function docFor(path: string): string {
+  const doc = CONFIG_DOCS[path];
+  if (doc === undefined) throw new Error(`config-docs: no description for setting "${path}"`);
+  return doc;
+}
+
+function leaves(tree: Tree, prefix: string = ''): { path: string; value: unknown }[] {
+  const out: { path: string; value: unknown }[] = [];
+  for (const [key, value] of Object.entries(tree)) {
+    const path = prefix === '' ? key : `${prefix}.${key}`;
+    if (isPlainObject(value) && Object.keys(value).length > 0) out.push(...leaves(value, path));
+    else out.push({ path, value });
+  }
+  return out;
+}
+
+export function configLeafPaths(): string[] {
+  return leaves(docTree()).map((l) => l.path);
+}
+
+function renderBlock(tree: Tree, prefix: string, depth: number, lines: string[]): void {
+  const indent = '  '.repeat(depth);
+  for (const [key, value] of Object.entries(tree)) {
+    const path = prefix === '' ? key : `${prefix}.${key}`;
+    if (isPlainObject(value) && Object.keys(value).length > 0) {
+      lines.push(`${indent}${key}: {`);
+      renderBlock(value, path, depth + 1, lines);
+      lines.push(`${indent}},`);
+    } else {
+      lines.push(`${indent}${key}: ${literal(value)},  // ${docFor(path)}`);
+    }
+    if (depth === 0) lines.push('');
+  }
+}
+
+export type TemplateKind = 'demo' | 'global';
+
+export function renderConfigTemplate(kind: TemplateKind = 'demo'): string {
+  const lines: string[] = [];
+  renderBlock(docTree(), '', 0, lines);
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  const importPath = kind === 'demo' ? '../../src/schemas/index' : './src/schemas/index';
+  const scope =
+    kind === 'demo'
+      ? 'Settings for this demo only; anything omitted comes from pdg.config.ts.'
+      : 'Settings for all demos; a demo can override them in demos/<name>/demo.config.ts.';
+  return [
+    `import { defineConfig } from '${importPath}';`,
+    '',
+    `// ${scope}`,
+    '// Uncomment what you need. The values shown are the defaults.',
+    '// Full reference: docs/config-reference.md',
+    'export default defineConfig({',
+    ...lines.map((l) => (l === '' ? '' : `  // ${l}`)),
+    '});',
+    '',
+  ].join('\n');
+}
+
+export function renderConfigReference(): string {
+  const rows = leaves(docTree()).map(
+    (l) =>
+      `| \`${l.path}\` | ${l.value instanceof Raw ? '(none)' : `\`${literal(l.value)}\``} | ${docFor(l.path)} |`,
+  );
+  return [
+    '# Configuration reference',
+    '',
+    'Generated by `node bin/pdg.js config-docs; do not edit by hand.',
+    'Set values in `pdg.config.ts` (all demos) or `demos/<name>/demo.config.ts` (one demo; objects are merged, other values replace).',
+    'A commented template with every setting: `node bin/pdg.js config-docs --template`.',
+    '',
+    '| Setting | Default | Description |',
+    '|---|---|---|',
+    ...rows,
+    '',
+  ].join('\n');
+}

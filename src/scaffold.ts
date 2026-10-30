@@ -1,31 +1,57 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { renderConfigTemplate } from './config-docs';
 import { assertDemoName } from './project';
 
 export function specTemplate(name: string, url: string): string {
   return [
     "import { test, expect } from '../../src/demo-fixture';",
     '',
-    '// Paste the codegen statements between the scene markers and do not edit them.',
+    '// DEMO SPEC. The narration, the captions and the pacing live in this file.',
+    '//',
+    '// demo.scene(id, narration?, options?)   starts a scene; it lasts until the next demo.scene() or demo.end()',
+    '//   id         kebab-case, unique in this file (used for the audio file names)',
+    '//   narration  the spoken text. Omit it (or pass null) for a silent scene.',
+    '//              It is also the on-screen caption unless options.caption is set.',
+    '//   options    all optional:',
+    '//     caption   on-screen text when it should differ from the narration',
+    '//     tts       text sent to the speech engine when the pronunciation differs',
+    "//               (for example { tts: 'Open G S C.' } for the narration 'Open GSC.')",
+    '//     padMs     pause after the narration ends (default: padMs from the config)',
+    '//     offsetMs  delay before the narration starts, inside the scene',
+    '// demo.wait(ms)   deliberate pause while recording',
+    '// demo.end()      ends the last scene (optional)',
+    '//',
+    '// Rules: paste codegen statements between the markers and do not edit them;',
+    '// one test per file; narration.json is generated from this file, never edit it.',
+    '// More: docs/spec-reference.md',
+    '',
     `test('${name}', async ({ page, demo }) => {`,
+    '  // test.setTimeout(120_000);   // long tests: keep this line (recording has no timeout)',
+    '',
     `  await page.goto(${JSON.stringify(url)});`,
     "  await demo.scene('intro', 'TODO: say what this demo shows.');",
     '  // ...codegen lines for the first part...',
+    '',
     "  await demo.scene('step-one', 'TODO: describe the first step.');",
     '  // ...codegen lines for the first step...',
+    '',
+    '  // More scene forms (uncomment to use):',
+    "  // await demo.scene('silent-step');                                              // no narration",
+    "  // await demo.scene('with-caption', 'Spoken text.', { caption: 'Shown text' });",
+    "  // await demo.scene('pronunciation', 'Open GSC.', { tts: 'Open G S C.' });",
+    "  // await demo.scene('slow-step', 'Take your time.', { padMs: 1000, offsetMs: 500 });",
+    '  // await demo.wait(1000);                                                          // pause',
+    '',
+    '  // Iframes: define the frame once and use it for every statement inside it:',
+    `  // const app = page.frameLocator('iframe[title="My App"]');`,
+    "  // await app.getByRole('button', { name: 'Save' }).click();",
+    '',
     '  await demo.end();',
     '});',
     '',
   ].join('\n');
 }
-
-export const DEMO_CONFIG_TEMPLATE = [
-  "import { defineConfig } from '../../src/schemas/index';",
-  '',
-  '// Settings for this demo only. Anything omitted comes from pdg.config.ts.',
-  'export default defineConfig({});',
-  '',
-].join('\n');
 
 export function scaffoldDemo(name: string, url: string, root: string = process.cwd()): string[] {
   assertDemoName(name);
@@ -35,6 +61,6 @@ export function scaffoldDemo(name: string, url: string, root: string = process.c
   const spec = path.join(dir, `${name}.spec.ts`);
   const config = path.join(dir, 'demo.config.ts');
   fs.writeFileSync(spec, specTemplate(name, url));
-  fs.writeFileSync(config, DEMO_CONFIG_TEMPLATE);
+  fs.writeFileSync(config, renderConfigTemplate('demo'));
   return [spec, config];
 }

@@ -1,5 +1,6 @@
 import { Command } from 'commander';
 import { loadConfig } from './config-loader';
+import { renderConfigReference, renderConfigTemplate } from './config-docs';
 import { runChecks, checkTts, formatChecks, doctorExitCode } from './doctor';
 import { buildDir } from './io';
 import { appendLog } from './pipeline/manifest';
@@ -172,6 +173,17 @@ program
   .description('record a flash+beep demo and check that video and narration audio line up')
   .action(async () => {
     console.log(formatSyncReport(await verifySyncStage()));
+  });
+
+program
+  .command('config-docs')
+  .description('print the settings reference (markdown), or a commented config file with --template')
+  .option('--template', 'print a commented config file with every setting and its default')
+  .option('--global', 'with --template: for pdg.config.ts instead of a demo config')
+  .action((options: { template?: boolean; global?: boolean }) => {
+    process.stdout.write(
+      options.template ? renderConfigTemplate(options.global ? 'global' : 'demo') : renderConfigReference(),
+    );
   });
 
 program
