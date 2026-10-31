@@ -18,6 +18,7 @@ import { findOverruns, formatRecordSummary, recordStage } from './stages/record'
 import { renderStage } from './stages/render';
 import { formatSynthesizeTable, synthesizeStage } from './stages/synthesize';
 import { formatSyncReport, verifySyncStage } from './stages/verify-sync';
+import { DEFAULT_CHECK_TEXT, formatTtsCheck, ttsCheck } from './stages/tts-check';
 import { MockProvider } from './tts/mock-provider';
 
 const program = new Command();
@@ -185,6 +186,31 @@ program
       options.template ? renderConfigTemplate(options.global ? 'global' : 'demo') : renderConfigReference(),
     );
   });
+
+program
+  .command('tts-check')
+  .description('synthesize one sentence with the configured TTS server and report format, duration and speaking rate')
+  .option('--text <sentence>', 'the sentence to speak', DEFAULT_CHECK_TEXT)
+  .option('--voice <name>', 'voice to try instead of the configured one')
+  .option('--model <name>', 'model to try instead of the configured one')
+  .option('--speed <n>', 'speed to try instead of the configured one')
+  .option('--demo <name>', 'use the settings of this demo (demo.config.ts)')
+  .action(
+    async (options: { text: string; voice?: string; model?: string; speed?: string; demo?: string }) => {
+      const root = process.cwd();
+      const speed = options.speed === undefined ? undefined : Number(options.speed);
+      if (speed !== undefined && !(speed > 0)) throw new Error('--speed must be a positive number');
+      const result = await ttsCheck({
+        root,
+        config: loadConfig(root, options.demo),
+        text: options.text,
+        voice: options.voice,
+        model: options.model,
+        speed,
+      });
+      console.log(formatTtsCheck(result));
+    },
+  );
 
 program
   .command('doctor')

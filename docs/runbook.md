@@ -20,7 +20,8 @@ node bin/pdg.js doctor         # all required lines must show a check mark
 | Look for problems | `node bin/pdg.js lint <demo>` |
 | Review page | `node bin/pdg.js preview <demo>`, open `.build/<demo>/preview.html` |
 | Re-measure video/timeline offset | `node bin/pdg.js calibrate --runs 5` (then set `syncOffsetMs`) |
-| Check audio/video sync | `node bin/pdg.js verify-sync` (expect PASS) |
+| Check audio/video sync | `node bin/pdg.js verify-sync` (expect PASS)
+| Try a TTS server, voice or sentence | `node bin/pdg.js tts-check --text "Your sentence."` (also `--voice`, `--model`, `--speed`); the clip is `.build/tts-check/check.wav` |
 
 ## Files in `.build/<demo>/`
 
