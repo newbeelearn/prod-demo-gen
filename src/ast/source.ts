@@ -56,6 +56,24 @@ export function markerIdOf(statement: AstNode): string | null {
   return first !== undefined && first.type === 'StringLiteral' ? first.value : null;
 }
 
+export function unawaitedDemoCall(statement: AstNode): string | null {
+  if (statement.type !== 'ExpressionStatement') return null;
+  const call = statement.expression;
+  if (call.type !== 'CallExpression') return null;
+  const callee = call.callee;
+  if (
+    callee.type !== 'MemberExpression' ||
+    callee.computed === true ||
+    callee.object.type !== 'Identifier' ||
+    callee.object.name !== 'demo' ||
+    callee.property.type !== 'Identifier'
+  ) {
+    return null;
+  }
+  const name = callee.property.name;
+  return name === 'scene' || name === 'wait' || name === 'end' ? `demo.${name}` : null;
+}
+
 export function parseSpec(source: string, label: string): ParsedSpec {
   let ast: AstNode;
   try {

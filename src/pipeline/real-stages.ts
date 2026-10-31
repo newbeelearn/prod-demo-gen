@@ -4,7 +4,7 @@ import { specFile } from '../project';
 import { audioStage } from '../stages/audio';
 import { captionsStage } from '../stages/captions';
 import { collectStage, formatCollectSummary } from '../stages/collect';
-import { formatLint, lintDemo } from '../stages/lint';
+import { formatLint, lintDemo, specIssues } from '../stages/lint';
 import { findOverruns, formatRecordSummary, recordStage } from '../stages/record';
 import { renderStage } from '../stages/render';
 import { formatSynthesizeTable, synthesizeStage } from '../stages/synthesize';
@@ -37,6 +37,10 @@ export function buildStages(demo: string, o: PipelineOptions): StageDef[] {
       outputs: () => [file('narration.json')],
       run: () => {
         log(formatCollectSummary(collectStage(demo, o.root)));
+        const problems = specIssues(demo, o.root);
+        if (problems.length > 0) {
+          throw new Error(`${formatLint(problems)}\nthe pacing would be wrong; add "await" and run again`);
+        }
       },
     },
     {

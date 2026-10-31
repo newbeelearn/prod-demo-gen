@@ -96,7 +96,7 @@ describe('summarize', () => {
       ["await page.getByLabel('Email').fill('a@b.c');", 'fill field "Email" with "a@b.c"'],
       [
         "await page.locator('input[type=\"file\"]').setInputFiles(['a.csv']);",
-        'upload files to element "input[type=\\"file\\"]"',
+        'upload files to element "input[type="file"]"',
       ],
     ];
     for (const [statement, expected] of cases) expect(summarize(statement)).toBe(expected);

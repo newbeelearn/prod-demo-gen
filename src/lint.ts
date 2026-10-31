@@ -9,7 +9,8 @@ export type LintCode =
   | 'stale-audio'
   | 'overrun'
   | 'long-tail'
-  | 'long-silent';
+  | 'long-silent'
+  | 'missing-await';
 
 export interface LintIssue {
   code: LintCode;

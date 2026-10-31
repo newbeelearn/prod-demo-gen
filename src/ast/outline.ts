@@ -1,5 +1,5 @@
 import * as fs from 'node:fs';
-import { fileHash, hashText, markerIdOf, parseSpec } from './source';
+import { fileHash, hashText, markerIdOf, parseSpec, unawaitedDemoCall } from './source';
 
 export interface OutlineItem {
   index: number;
@@ -10,6 +10,7 @@ export interface OutlineItem {
   summary: string;
   hash: string;
   anchor: string;
+  warning?: string;
 }
 
 export interface OutlineResult {
@@ -99,6 +100,9 @@ export function outlineSource(source: string, label: string): OutlineResult {
       summary: markerId !== null ? `marker "${markerId}"` : summarize(raw),
       hash,
       anchor: `${occurrence}:${hash.slice(0, 6)}`,
+      ...(unawaitedDemoCall(statement) !== null
+        ? { warning: `${unawaitedDemoCall(statement)}() is not awaited; add "await" in front of it` }
+        : {}),
     };
   });
   return { fileHash: fileHash(source), items };
@@ -109,5 +113,10 @@ export function outlineSpec(file: string): OutlineResult {
 }
 
 export function formatOutline(items: OutlineItem[]): string {
-  return items.map((i) => `[${i.index}] ${i.anchor} L${i.line} ${i.summary}`).join('\n');
+  return items
+    .map(
+      (i) =>
+        `[${i.index}] ${i.anchor} L${i.line} ${i.summary}${i.warning !== undefined ? `  !! ${i.warning}` : ''}`,
+    )
+    .join('\n');
 }

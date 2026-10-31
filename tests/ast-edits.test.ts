@@ -56,11 +56,12 @@ describe('validateEdits', () => {
       3,
       ['old'],
     );
-    expect(errors).toHaveLength(4);
+    expect(errors).toHaveLength(5);
     expect(errors[0]).toContain('beyond the end');
     expect(errors[1]).toContain('scene id already exists');
     expect(errors[2]).toContain('scene id already exists');
-    expect(errors[3]).toContain('caption is empty');
+    expect(errors[3]).toContain('narration is empty');
+    expect(errors[4]).toContain('caption is empty');
   });
 });
 
