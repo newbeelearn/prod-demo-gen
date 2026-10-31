@@ -17,6 +17,8 @@ import { previewStage } from './stages/preview';
 import { findOverruns, formatRecordSummary, recordStage } from './stages/record';
 import { renderStage } from './stages/render';
 import { formatSynthesizeTable, synthesizeStage } from './stages/synthesize';
+import { formatOutline } from './ast/outline';
+import { applyDemoEdits, outlineDemo, scaffoldDemoMarkers } from './stages/spec-tools';
 import { formatSyncReport, verifySyncStage } from './stages/verify-sync';
 import { DEFAULT_CHECK_TEXT, formatTtsCheck, ttsCheck } from './stages/tts-check';
 import { MockProvider } from './tts/mock-provider';
@@ -211,6 +213,35 @@ program
       console.log(formatTtsCheck(result));
     },
   );
+
+program
+  .command('outline <demo>')
+  .description('list the statements of the demo test with indexes and hash anchors (where scene markers can go)')
+  .option('--json', 'print JSON (fileHash and items)')
+  .action((demo: string, options: { json?: boolean }) => {
+    const result = outlineDemo(demo);
+    console.log(options.json ? JSON.stringify(result, null, 2) : formatOutline(result.items));
+  });
+
+program
+  .command('apply <demo> <edits>')
+  .description('insert scene markers from a JSON edits file (never changes existing text)')
+  .option('--dry-run', 'print the resulting file instead of writing it')
+  .action((demo: string, editsFile: string, options: { dryRun?: boolean }) => {
+    const result = applyDemoEdits(demo, editsFile, { dryRun: options.dryRun });
+    console.log(options.dryRun ? result.text : `${demo}: inserted ${result.inserted} markers`);
+  });
+
+program
+  .command('scaffold <demo>')
+  .description('insert silent placeholder scene markers every N statements')
+  .option('--every <n>', 'statements per scene', '5')
+  .option('--dry-run', 'print the resulting file instead of writing it')
+  .action((demo: string, options: { every: string; dryRun?: boolean }) => {
+    const every = Number.parseInt(options.every, 10);
+    const result = scaffoldDemoMarkers(demo, every, { dryRun: options.dryRun });
+    console.log(options.dryRun ? result.text : `${demo}: inserted ${result.inserted} markers`);
+  });
 
 program
   .command('doctor')

@@ -13,10 +13,11 @@
     "pdg": "tsx src/cli.ts"
   },
   "dependencies": {
+    "@babel/parser": "8.0.8",
     "@playwright/test": "1.64.1",
     "commander": "15.0.0",
     "playwright-core": "1.64.1",
-    "zod": "4.6.7"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "24.19.2",
