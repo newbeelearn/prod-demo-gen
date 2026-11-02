@@ -33,6 +33,37 @@ export const CONFIG_DOCS: Record<string, string> = {
   pronunciations: "words to respell before speaking, for example { GSC: 'G S C' }",
 };
 
+const LLM_DOCS: Record<string, string> = {
+  baseURL: 'OpenAI-compatible chat server; requests go to {baseURL}/chat/completions',
+  model: 'model name sent to the server',
+  apiKey: 'sent as a Bearer token if the server needs one',
+  temperature: 'sampling temperature; lower is more predictable',
+  maxTokens: 'maximum tokens in one answer (raise it for models that think before answering)',
+  timeoutMs: 'time limit for one request, in ms',
+  retries: 'how often the model is asked again when its answer is invalid',
+  jsonMode: 'how JSON answers are requested: json_schema, json_object or none (falls back automatically)',
+  extra: 'extra fields merged into every request body, for example { chat_template_kwargs: { enable_thinking: false } }',
+};
+
+const ROLE_NOTES: Record<string, string> = {
+  narration: 'narration model',
+  implementer: 'implementer model (reserved for the scene-proposal step)',
+};
+
+for (const role of ['narration', 'implementer']) {
+  for (const [key, doc] of Object.entries(LLM_DOCS)) {
+    CONFIG_DOCS[`ai.${role}.${key}`] = `${ROLE_NOTES[role]}: ${doc}`;
+  }
+}
+
+Object.assign(CONFIG_DOCS, {
+  'ai.title': 'product or demo title, given to the model as context',
+  'ai.description': 'one or two sentences about the product, given to the model as context',
+  'ai.style': 'tone and style the narration should have',
+  'ai.minChars': 'shortest accepted narration, in characters',
+  'ai.maxChars': 'longest accepted narration, in characters',
+});
+
 class Raw {
   readonly text: string;
   constructor(text: string) {
@@ -40,7 +71,17 @@ class Raw {
   }
 }
 
-const EXTRA_SETTINGS: { path: string; example: string }[] = [{ path: 'tts.apiKey', example: "'your-api-key'" }];
+export const EXTRA_SETTINGS: { path: string; example: string; value: string }[] = [
+  { path: 'tts.apiKey', example: "'your-api-key'", value: 'your-api-key' },
+  { path: 'ai.narration.apiKey', example: "'your-api-key'", value: 'your-api-key' },
+  { path: 'ai.implementer.apiKey', example: "'your-api-key'", value: 'your-api-key' },
+  { path: 'ai.title', example: "'My product'", value: 'My product' },
+  {
+    path: 'ai.description',
+    example: "'One or two sentences about the product.'",
+    value: 'One or two sentences about the product.',
+  },
+];
 
 type Tree = { [key: string]: unknown };
 

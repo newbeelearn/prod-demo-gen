@@ -1,0 +1,238 @@
+import { z } from 'zod';
+import type { Config } from '../schemas/index';
+
+export type LlmSettings = Config['ai']['narration'];
+export type JsonMode = LlmSettings['jsonMode'];
+
+export type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+  | { type: 'input_audio'; input_audio: { data: string; format: string } };
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string | ContentPart[];
+}
+
+export interface ChatRequest {
+  messages: ChatMessage[];
+  jsonSchema?: { name: string; schema: Record<string, unknown> };
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface ChatResponse {
+  content: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  finishReason?: string;
+}
+
+export interface LlmClient {
+  chat(req: ChatRequest): Promise<ChatResponse>;
+}
+
+function parseChatResponse(text: string, url: string): ChatResponse {
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error(`LLM response from ${url} is not JSON: ${text.slice(0, 200)}`);
+  }
+  const choice = json?.choices?.[0];
+  const raw = choice?.message?.content;
+  const content =
+    typeof raw === 'string'
+      ? raw
+      : Array.isArray(raw)
+        ? raw.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('')
+        : '';
+  return {
+    content,
+    promptTokens: json?.usage?.prompt_tokens,
+    completionTokens: json?.usage?.completion_tokens,
+    finishReason: choice?.finish_reason,
+  };
+}
+
+export class OpenAiChatClient implements LlmClient {
+  private readonly settings: LlmSettings;
+  private readonly baseURL: string;
+  private readonly backoffMs: number;
+  private mode: JsonMode;
+
+  constructor(settings: LlmSettings, backoffMs: number = 500) {
+    this.settings = settings;
+    this.baseURL = settings.baseURL.replace(/\/+$/, '');
+    this.backoffMs = backoffMs;
+    this.mode = settings.jsonMode;
+  }
+
+  currentMode(): JsonMode {
+    return this.mode;
+  }
+
+  async chat(req: ChatRequest): Promise<ChatResponse> {
+    const url = `${this.baseURL}/chat/completions`;
+    for (;;) {
+      const res = await this.post(url, this.body(req));
+      if (res.status === 400 && req.jsonSchema !== undefined && this.mode !== 'none') {
+        this.mode = this.mode === 'json_schema' ? 'json_object' : 'none';
+        continue;
+      }
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`LLM request to ${url} failed: HTTP ${res.status} ${res.text.slice(0, 200)}`);
+      }
+      return parseChatResponse(res.text, url);
+    }
+  }
+
+  private body(req: ChatRequest): Record<string, unknown> {
+    const body: Record<string, unknown> = {
+      model: this.settings.model,
+      messages: req.messages,
+      temperature: req.temperature ?? this.settings.temperature,
+      max_tokens: req.maxTokens ?? this.settings.maxTokens,
+      stream: false,
+    };
+    if (req.jsonSchema !== undefined) {
+      if (this.mode === 'json_schema') {
+        body.response_format = {
+          type: 'json_schema',
+          json_schema: { name: req.jsonSchema.name, strict: true, schema: req.jsonSchema.schema },
+        };
+      } else if (this.mode === 'json_object') {
+        body.response_format = { type: 'json_object' };
+      }
+    }
+    return { ...body, ...this.settings.extra };
+  }
+
+  private async post(url: string, body: Record<string, unknown>): Promise<{ status: number; text: string }> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.settings.apiKey) headers['Authorization'] = `Bearer ${this.settings.apiKey}`;
+    let lastError = new Error('LLM request failed');
+    for (let attempt = 0; attempt <= 2; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.backoffMs * 2 ** (attempt - 1)));
+      }
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(this.settings.timeoutMs),
+        });
+        const text = await res.text();
+        if (res.status >= 500) {
+          lastError = new Error(`LLM request to ${url} failed: HTTP ${res.status} ${text.slice(0, 200)}`);
+          continue;
+        }
+        return { status: res.status, text };
+      } catch (e) {
+        lastError = new Error(`LLM request to ${url} failed: ${(e as Error).message}`);
+      }
+    }
+    throw lastError;
+  }
+}
+
+export function stripThinking(text: string): string {
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/g, '')
+    .replace(/<think>[\s\S]*$/, '')
+    .trim();
+}
+
+export function extractJson(text: string): unknown {
+  let candidate = text.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(candidate);
+  if (fenced) candidate = fenced[1];
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    // fall through to the brace search
+  }
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start >= 0 && end > start) return JSON.parse(candidate.slice(start, end + 1));
+  throw new Error('no JSON object found in the answer');
+}
+
+export function toJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  const { $schema: _unused, ...rest } = z.toJSONSchema(schema) as Record<string, unknown>;
+  return rest;
+}
+
+export class LlmAnswerError extends Error {
+  readonly raw: string;
+  constructor(message: string, raw: string) {
+    super(message);
+    this.name = 'LlmAnswerError';
+    this.raw = raw;
+  }
+}
+
+export interface ChatJsonOptions<T> {
+  messages: ChatMessage[];
+  schema: z.ZodType<T>;
+  jsonSchema?: Record<string, unknown>;
+  name?: string;
+  retries?: number;
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface ChatJsonResult<T> {
+  value: T;
+  attempts: number;
+  raw: string;
+  promptTokens: number;
+  completionTokens: number;
+}
+
+export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): Promise<ChatJsonResult<T>> {
+  const retries = opts.retries ?? 2;
+  const messages: ChatMessage[] = [...opts.messages];
+  const jsonSchema = opts.jsonSchema ?? toJsonSchema(opts.schema);
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let lastProblem = '';
+  let lastRaw = '';
+
+  for (let attempt = 1; attempt <= retries + 1; attempt++) {
+    const res = await client.chat({
+      messages: [...messages],
+      jsonSchema: { name: opts.name ?? 'result', schema: jsonSchema },
+      temperature: opts.temperature,
+      maxTokens: opts.maxTokens,
+    });
+    promptTokens += res.promptTokens ?? 0;
+    completionTokens += res.completionTokens ?? 0;
+    lastRaw = res.content;
+    const text = stripThinking(res.content);
+
+    let problem: string;
+    try {
+      const parsed = opts.schema.safeParse(extractJson(text));
+      if (parsed.success) {
+        return { value: parsed.data, attempts: attempt, raw: res.content, promptTokens, completionTokens };
+      }
+      problem = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
+    } catch (e) {
+      problem = (e as Error).message;
+    }
+    lastProblem = problem;
+    messages.push(
+      { role: 'assistant', content: text === '' ? '(empty answer)' : text },
+      {
+        role: 'user',
+        content: `Your answer was not valid: ${problem}. Answer again with only a JSON object that matches the schema.`,
+      },
+    );
+  }
+  throw new LlmAnswerError(
+    `the model did not give a valid answer after ${retries + 1} attempts: ${lastProblem}`,
+    lastRaw,
+  );
+}

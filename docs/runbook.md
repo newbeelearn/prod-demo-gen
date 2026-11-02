@@ -22,6 +22,7 @@ node bin/pdg.js doctor         # all required lines must show a check mark
 | Re-measure video/timeline offset | `node bin/pdg.js calibrate --runs 5` (then set `syncOffsetMs`) |
 | Check audio/video sync | `node bin/pdg.js verify-sync` (expect PASS)
 | Try a TTS server, voice or sentence | `node bin/pdg.js tts-check --text "Your sentence."` (also `--voice`, `--model`, `--speed`); the clip is `.build/tts-check/check.wav` |
+| Check the language model | `node bin/pdg.js llm-check [--role narration\|implementer]` (latency, tokens per second, JSON mode, thinking) |
 
 ## Files in `.build/<demo>/`
 

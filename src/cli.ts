@@ -22,6 +22,7 @@ import { applyDemoEdits, outlineDemo, scaffoldDemoMarkers } from './stages/spec-
 import { formatSyncReport, verifySyncStage } from './stages/verify-sync';
 import { DEFAULT_CHECK_TEXT, formatTtsCheck, ttsCheck } from './stages/tts-check';
 import { MockProvider } from './tts/mock-provider';
+import { formatLlmCheck, llmCheck } from './stages/llm-check';
 
 const program = new Command();
 program
@@ -251,6 +252,25 @@ program
     const checks = [...runChecks(), await checkTts(config.tts.baseURL)];
     console.log(formatChecks(checks));
     process.exitCode = doctorExitCode(checks);
+  });
+
+program
+  .command('llm-check')
+  .description('ask the configured language model a tiny JSON question and report latency, tokens per second and JSON mode')
+  .option('--role <role>', 'narration or implementer', 'narration')
+  .option('--prompt <text>', 'your own question (the answer must be a JSON object with reply and words)')
+  .option('--demo <name>', 'use the settings of this demo (demo.config.ts)')
+  .action(async (options: { role: string; prompt?: string; demo?: string }) => {
+    if (options.role !== 'narration' && options.role !== 'implementer') {
+      throw new Error('--role must be narration or implementer');
+    }
+    const root = process.cwd();
+    const result = await llmCheck({
+      config: loadConfig(root, options.demo),
+      role: options.role,
+      prompt: options.prompt,
+    });
+    console.log(formatLlmCheck(result));
   });
 
 program.parseAsync(process.argv).catch((e: Error) => {

@@ -35,4 +35,27 @@ A commented template with every setting: `node bin/pdg.js config-docs --template
 | `lint.maxNarrationMs` | `20000` | lint warns when the estimated narration of a scene is longer than this, in ms |
 | `lint.maxTailMs` | `4000` | lint warns when actions continue this long after the narration ended, in ms |
 | `lint.maxSilentSceneMs` | `10000` | lint warns about silent scenes longer than this, in ms |
+| `ai.narration.baseURL` | `'http://localhost:8080/v1'` | narration model: OpenAI-compatible chat server; requests go to {baseURL}/chat/completions |
+| `ai.narration.model` | `'local'` | narration model: model name sent to the server |
+| `ai.narration.temperature` | `0.3` | narration model: sampling temperature; lower is more predictable |
+| `ai.narration.maxTokens` | `512` | narration model: maximum tokens in one answer (raise it for models that think before answering) |
+| `ai.narration.timeoutMs` | `120000` | narration model: time limit for one request, in ms |
+| `ai.narration.retries` | `2` | narration model: how often the model is asked again when its answer is invalid |
+| `ai.narration.jsonMode` | `'json_schema'` | narration model: how JSON answers are requested: json_schema, json_object or none (falls back automatically) |
+| `ai.narration.extra` | `{}` | narration model: extra fields merged into every request body, for example { chat_template_kwargs: { enable_thinking: false } } |
+| `ai.narration.apiKey` | (none) | narration model: sent as a Bearer token if the server needs one |
+| `ai.implementer.baseURL` | `'http://localhost:8080/v1'` | implementer model (reserved for the scene-proposal step): OpenAI-compatible chat server; requests go to {baseURL}/chat/completions |
+| `ai.implementer.model` | `'local'` | implementer model (reserved for the scene-proposal step): model name sent to the server |
+| `ai.implementer.temperature` | `0.3` | implementer model (reserved for the scene-proposal step): sampling temperature; lower is more predictable |
+| `ai.implementer.maxTokens` | `512` | implementer model (reserved for the scene-proposal step): maximum tokens in one answer (raise it for models that think before answering) |
+| `ai.implementer.timeoutMs` | `120000` | implementer model (reserved for the scene-proposal step): time limit for one request, in ms |
+| `ai.implementer.retries` | `2` | implementer model (reserved for the scene-proposal step): how often the model is asked again when its answer is invalid |
+| `ai.implementer.jsonMode` | `'json_schema'` | implementer model (reserved for the scene-proposal step): how JSON answers are requested: json_schema, json_object or none (falls back automatically) |
+| `ai.implementer.extra` | `{}` | implementer model (reserved for the scene-proposal step): extra fields merged into every request body, for example { chat_template_kwargs: { enable_thinking: false } } |
+| `ai.implementer.apiKey` | (none) | implementer model (reserved for the scene-proposal step): sent as a Bearer token if the server needs one |
+| `ai.style` | `'Friendly and concise, in the present tense, one or two short sentences.'` | tone and style the narration should have |
+| `ai.minChars` | `30` | shortest accepted narration, in characters |
+| `ai.maxChars` | `220` | longest accepted narration, in characters |
+| `ai.title` | (none) | product or demo title, given to the model as context |
+| `ai.description` | (none) | one or two sentences about the product, given to the model as context |
 | `pronunciations` | `{}` | words to respell before speaking, for example { GSC: 'G S C' } |

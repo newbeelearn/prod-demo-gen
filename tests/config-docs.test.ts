@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   CONFIG_DOCS,
+  EXTRA_SETTINGS,
   configLeafPaths,
   renderConfigReference,
   renderConfigTemplate,
@@ -23,8 +24,15 @@ describe('settings documentation', () => {
       .map((line) => line.replace(/^(\s*)\/\/ ?/, '$1'))
       .join('\n');
     const object = new Function(`return ({\n${body}\n});`)();
-    const defaults = resolveConfig({});
-    expect(resolveConfig(object)).toEqual({ ...defaults, tts: { ...defaults.tts, apiKey: 'your-api-key' } });
+
+    const expected = JSON.parse(JSON.stringify(resolveConfig({})));
+    for (const extra of EXTRA_SETTINGS) {
+      const parts = extra.path.split('.');
+      let node = expected;
+      for (const part of parts.slice(0, -1)) node = node[part];
+      node[parts[parts.length - 1]] = extra.value;
+    }
+    expect(resolveConfig(object)).toEqual(expected);
   });
 
   it('the global template imports from the repository root', () => {
@@ -37,5 +45,6 @@ describe('settings documentation', () => {
     expect(text).toContain('| `video.fps` | `30` | frames per second of the recording and of the final video |');
     expect(text).toContain('| `tts.apiKey` | (none) |');
     expect(text).toContain('| `pronunciations` | `{}` |');
+    expect(text).toContain("| `ai.narration.model` | `'local'` |");
   });
 });

@@ -40,6 +40,28 @@ const LintSchema = z.object({
   maxSilentSceneMs: z.number().int().positive().default(10000),
 });
 
+const LlmSchema = z.object({
+  baseURL: z.string().min(1).default('http://localhost:8080/v1'),
+  model: z.string().min(1).default('local'),
+  apiKey: z.string().optional(),
+  temperature: z.number().min(0).max(2).default(0.3),
+  maxTokens: z.number().int().positive().default(512),
+  timeoutMs: z.number().int().positive().default(120000),
+  retries: z.number().int().min(0).max(5).default(2),
+  jsonMode: z.enum(['json_schema', 'json_object', 'none']).default('json_schema'),
+  extra: z.record(z.string(), z.unknown()).default({}),
+});
+
+const AiSchema = z.object({
+  narration: LlmSchema.prefault({}),
+  implementer: LlmSchema.prefault({}),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  style: z.string().min(1).default('Friendly and concise, in the present tense, one or two short sentences.'),
+  minChars: z.number().int().positive().default(30),
+  maxChars: z.number().int().positive().default(220),
+});
+
 export const ConfigSchema = z.object({
   tts: TtsSchema.prefault({}),
   padMs: z.number().int().min(0).default(400),
@@ -50,6 +72,7 @@ export const ConfigSchema = z.object({
   captions: CaptionsSchema.prefault({}),
   audio: AudioSchema.prefault({}),
   lint: LintSchema.prefault({}),
+  ai: AiSchema.prefault({}),
   pronunciations: z.record(z.string(), z.string()).default({}),
 });
 
