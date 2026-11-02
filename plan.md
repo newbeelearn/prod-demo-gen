@@ -1,229 +1,55 @@
-# prd-demo-gen — AI-1 Implementation Plan (A1: AI settings, LLM client, `pdg llm-check`)
+# prd-demo-gen — AI-1-fixes-1
 
-**Scope:** everything needed to talk to a local language model and to verify the connection, nothing else yet. Later plans build on it: AI-2 (narration prompts, quality checks, evaluation harness) and AI-3 (`pdg narrate` writes narration into the spec).
-**Exit criteria:** `pdg llm-check` gets a valid, schema-checked JSON answer from your llama.cpp server and reports latency, tokens per second, whether the model "thinks" before answering, and which JSON mode the server accepts.
-
-## Design decisions
-
-- **Plain chat completions, no tool calling.** The client uses `POST {baseURL}/chat/completions` of any OpenAI-compatible server (llama.cpp `llama serve`, others). For a small model, a JSON answer constrained by a schema is more reliable than tool calls, and each step of the AI phase is a single question with a single JSON answer. The deterministic tools (`outline`, `apply`, `narrate`) validate and apply what the model proposes. Your pi agent can still call those `pdg` commands as tools.
-- **Two model settings: `ai.narration` and `ai.implementer`.** Same shape, separate values (different `baseURL`, `model`, temperature, ...). The narration model is used from AI-3 on; the implementer model is reserved for the scene-proposal step (A4) and is only checkable with `llm-check --role implementer` for now.
-- **Settings are agnostic.** `baseURL` (default `http://localhost:8080/v1`), `model` (default `local`, llama.cpp ignores it), optional `apiKey`, `temperature` 0.3, `maxTokens` 512, `timeoutMs` 120000, `retries` 2 (how often the model is asked again when its answer is invalid), `jsonMode`, and `extra` (fields merged into every request, for example `{ chat_template_kwargs: { enable_thinking: false } }` for Qwen-style thinking models; the default is empty because strict OpenAI servers reject unknown fields).
-- **JSON modes.** `json_schema` (default): the request carries a JSON schema (llama.cpp turns it into a grammar, so the output must match). If the server answers HTTP 400, the client falls back to `json_object` and then to `none` (plain prompt) and remembers the working mode. Every answer is validated with zod no matter which mode was used; an invalid answer is sent back to the model together with the error list, up to `retries` times.
-- **Thinking models.** `<think>...</think>` blocks are removed before parsing. `llm-check` tells you whether the model produced one and what to set if so.
-- **Multimodal ready.** Messages may contain `image_url` and `input_audio` parts (OpenAI format) so that a model that accepts audio and video (such as the one you plan to try) can be used for reviewing rendered demos later. Only the text path is used and tested now.
-- **Context for the model** (used from AI-2): `ai.title`, `ai.description` (both optional), `ai.style`, `ai.minChars`, `ai.maxChars`. Per-demo values go into `demos/<name>/demo.config.ts` like every other setting.
+**Two problems**
+1. One test failed: `stripThinking > removes complete and unterminated think blocks`. The failing line in your copy is `stripThinking('{"n":1}never finished')`: the opening think tag is missing from the test text (my plan has it; it was lost when the line was typed or copied: tags in angle brackets are easy to lose). The code is fine. The replacement below builds the tags from two pieces so that nothing can swallow them.
+2. `pdg llm-check` fails with "no JSON object found in the answer" although the server log shows tokens being generated. The error hides what the model really returned. The most likely cause for a thinking model such as Qwen: llama.cpp moves the model's thinking into a separate field (`reasoning_content`) and the visible answer (`content`) is empty because all `maxTokens` (512) were spent thinking. This plan makes the tool say what happened (finish reason, empty or not, how much reasoning, what the answer starts with, and what to try). It does not guess a fix.
 
 ## Rules for the implementing model (read before every prompt)
 
 1. Do exactly what the prompt says. Create or edit only the Target File.
-2. Copy content exactly. Do not rename, reformat or "improve".
+2. Copy content exactly. Do not rename, reformat or "improve". Keep the strings that are built from two pieces (`'<' + 'think>'`) exactly as written.
 3. Do not change any other file.
 4. Run the Verify commands. If the output differs from "Expected", STOP and paste the full output.
 5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, zod 4.
 
-Prompts must be run in order. Between Prompt 1 and Prompt 4 the test `tests/config-docs.test.ts` and `tests/docs-drift.test.ts` are expected to fail (a new setting without documentation); do not run the whole test suite before Prompt 4.
+Prompts must be run in order.
 
 ---
 
-## Prompt 1: src/schemas/config.ts
+## Prompt 1: tests/ai-llm-json.test.ts
 
-**Context:** Add the `ai` settings. Two edits.
-**Target File:** `src/schemas/config.ts` (edit)
+**Context:** Replace the one test block (the four lines of the `it(...)` that starts with `removes complete and unterminated think blocks`) with a version that builds the think tags from pieces.
+**Target File:** `tests/ai-llm-json.test.ts` (edit)
 
 **Change 1:**
-Identifier: the line `export const ConfigSchema = z.object({`
-Instruction: insert this block directly BEFORE that line (leave a blank line between the blocks).
+Identifier: the whole `it('removes complete and unterminated think blocks', () => { ... });` block inside `describe('stripThinking', ...)`
+Instruction: replace the whole block with exactly this.
 ```ts
-const LlmSchema = z.object({
-  baseURL: z.string().min(1).default('http://localhost:8080/v1'),
-  model: z.string().min(1).default('local'),
-  apiKey: z.string().optional(),
-  temperature: z.number().min(0).max(2).default(0.3),
-  maxTokens: z.number().int().positive().default(512),
-  timeoutMs: z.number().int().positive().default(120000),
-  retries: z.number().int().min(0).max(5).default(2),
-  jsonMode: z.enum(['json_schema', 'json_object', 'none']).default('json_schema'),
-  extra: z.record(z.string(), z.unknown()).default({}),
-});
-
-const AiSchema = z.object({
-  narration: LlmSchema.prefault({}),
-  implementer: LlmSchema.prefault({}),
-  title: z.string().optional(),
-  description: z.string().optional(),
-  style: z.string().min(1).default('Friendly and concise, in the present tense, one or two short sentences.'),
-  minChars: z.number().int().positive().default(30),
-  maxChars: z.number().int().positive().default(220),
-});
+  it('removes complete and unterminated think blocks', () => {
+    const open = '<' + 'think>';
+    const close = '<' + '/think>';
+    expect(stripThinking(`${open}a\nb${close}\n{"n":1}`)).toBe('{"n":1}');
+    expect(stripThinking(`{"n":1}${open}never finished`)).toBe('{"n":1}');
+    expect(stripThinking(`${open}x${close}{"n":2}${open}y${close}`)).toBe('{"n":2}');
+    expect(stripThinking('  plain  ')).toBe('plain');
+  });
 ```
 
-**Change 2:**
-Identifier: inside `ConfigSchema`, the line `  lint: LintSchema.prefault({}),`
-Instruction: add this line directly after it.
-```ts
-  ai: AiSchema.prefault({}),
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
+**Verify:** `npx vitest run tests/ai-llm-json.test.ts` → `8 passed`.
 
 ---
 
-## Prompt 2: src/config-docs.ts
+## Prompt 2: src/ai/llm.ts
 
-**Context:** Document the new settings (a test fails for every setting without a description and for every description without a setting). Three edits. `EXTRA_SETTINGS` is now exported and every entry also carries its real `value` (used by a test); entries are settings that have no default value (optional ones).
-**Target File:** `src/config-docs.ts` (edit)
-
-**Change 1:**
-Identifier: the line `class Raw {`
-Instruction: insert this block directly BEFORE that line (leave a blank line between the blocks).
-```ts
-const LLM_DOCS: Record<string, string> = {
-  baseURL: 'OpenAI-compatible chat server; requests go to {baseURL}/chat/completions',
-  model: 'model name sent to the server',
-  apiKey: 'sent as a Bearer token if the server needs one',
-  temperature: 'sampling temperature; lower is more predictable',
-  maxTokens: 'maximum tokens in one answer (raise it for models that think before answering)',
-  timeoutMs: 'time limit for one request, in ms',
-  retries: 'how often the model is asked again when its answer is invalid',
-  jsonMode: 'how JSON answers are requested: json_schema, json_object or none (falls back automatically)',
-  extra: 'extra fields merged into every request body, for example { chat_template_kwargs: { enable_thinking: false } }',
-};
-
-const ROLE_NOTES: Record<string, string> = {
-  narration: 'narration model',
-  implementer: 'implementer model (reserved for the scene-proposal step)',
-};
-
-for (const role of ['narration', 'implementer']) {
-  for (const [key, doc] of Object.entries(LLM_DOCS)) {
-    CONFIG_DOCS[`ai.${role}.${key}`] = `${ROLE_NOTES[role]}: ${doc}`;
-  }
-}
-
-Object.assign(CONFIG_DOCS, {
-  'ai.title': 'product or demo title, given to the model as context',
-  'ai.description': 'one or two sentences about the product, given to the model as context',
-  'ai.style': 'tone and style the narration should have',
-  'ai.minChars': 'shortest accepted narration, in characters',
-  'ai.maxChars': 'longest accepted narration, in characters',
-});
-```
-
-**Change 2:**
-Identifier: the line `const EXTRA_SETTINGS: { path: string; example: string }[] = [{ path: 'tts.apiKey', example: "'your-api-key'" }];`
-Instruction: replace that line with:
-```ts
-export const EXTRA_SETTINGS: { path: string; example: string; value: string }[] = [
-  { path: 'tts.apiKey', example: "'your-api-key'", value: 'your-api-key' },
-  { path: 'ai.narration.apiKey', example: "'your-api-key'", value: 'your-api-key' },
-  { path: 'ai.implementer.apiKey', example: "'your-api-key'", value: 'your-api-key' },
-  { path: 'ai.title', example: "'My product'", value: 'My product' },
-  {
-    path: 'ai.description',
-    example: "'One or two sentences about the product.'",
-    value: 'One or two sentences about the product.',
-  },
-];
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 3: tests/config-docs.test.ts
-
-**Context:** The "uncommented template resolves to the defaults" test now sets every entry of `EXTRA_SETTINGS` in the expected object instead of only `tts.apiKey`. Everything else is unchanged, plus one assertion for an `ai` setting.
-**Target File:** `tests/config-docs.test.ts` (replace whole file)
+**Context:** Same client and helpers as before, with these changes:
+- `ChatResponse` gets `reasoningChars` (length of `reasoning_content` or `reasoning` in the answer message, when the server sends one).
+- `stripThinking` no longer uses a regular expression; it removes every think block, also several of them and an unterminated last one.
+- `chatJson` remembers the finish reason and the reasoning size, returns `reasoningChars`, and a failure message now contains diagnostics: `finish_reason=...`, `the answer was empty` or `answer starts with "..."` (first 100 characters), and the number of reasoning characters outside the answer. When the answer was empty it ends with a hint (thinking: set `extra` to `{ chat_template_kwargs: { enable_thinking: false } }` and/or raise `maxTokens`; no reasoning at all: check the server log and try `jsonMode: 'none'`).
+**Target File:** `src/ai/llm.ts` (replace whole file)
 
 **Change 1:**
 Identifier: whole file
 Instruction: replace the entire content with exactly this.
-```ts
-import { describe, it, expect } from 'vitest';
-import {
-  CONFIG_DOCS,
-  EXTRA_SETTINGS,
-  configLeafPaths,
-  renderConfigReference,
-  renderConfigTemplate,
-} from '../src/config-docs';
-import { resolveConfig } from '../src/schemas/index';
-
-describe('settings documentation', () => {
-  it('has exactly one single-line description per setting (no missing, no stale)', () => {
-    expect(Object.keys(CONFIG_DOCS).sort()).toEqual(configLeafPaths().sort());
-    for (const doc of Object.values(CONFIG_DOCS)) expect(doc).not.toContain('\n');
-  });
-
-  it('the template, once uncommented, resolves to the default config', () => {
-    const text = renderConfigTemplate('demo');
-    const start = text.indexOf('defineConfig({\n') + 'defineConfig({\n'.length;
-    const end = text.lastIndexOf('\n});');
-    const body = text
-      .slice(start, end)
-      .split('\n')
-      .map((line) => line.replace(/^(\s*)\/\/ ?/, '$1'))
-      .join('\n');
-    const object = new Function(`return ({\n${body}\n});`)();
-
-    const expected = JSON.parse(JSON.stringify(resolveConfig({})));
-    for (const extra of EXTRA_SETTINGS) {
-      const parts = extra.path.split('.');
-      let node = expected;
-      for (const part of parts.slice(0, -1)) node = node[part];
-      node[parts[parts.length - 1]] = extra.value;
-    }
-    expect(resolveConfig(object)).toEqual(expected);
-  });
-
-  it('the global template imports from the repository root', () => {
-    expect(renderConfigTemplate('global')).toContain("import { defineConfig } from './src/schemas/index';");
-    expect(renderConfigTemplate('demo')).toContain("import { defineConfig } from '../../src/schemas/index';");
-  });
-
-  it('the reference table lists defaults and descriptions', () => {
-    const text = renderConfigReference();
-    expect(text).toContain('| `video.fps` | `30` | frames per second of the recording and of the final video |');
-    expect(text).toContain('| `tts.apiKey` | (none) |');
-    expect(text).toContain('| `pronunciations` | `{}` |');
-    expect(text).toContain("| `ai.narration.model` | `'local'` |");
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/config-docs.test.ts` → `4 passed`.
-
----
-
-## Prompt 4: docs/config-reference.md
-
-**Context:** Generated file. Do not type it by hand.
-**Target File:** `docs/config-reference.md` (generated)
-
-**Change 1:**
-Identifier: command
-Instruction: run this command in the repo root.
-```
-node bin/pdg.js config-docs > docs/config-reference.md
-```
-
-**Verify:** `npx vitest run tests/docs-drift.test.ts tests/config-docs.test.ts` → `6 passed`; `grep -c "ai\." docs/config-reference.md` prints a number larger than 20.
-
----
-
-## Prompt 5: src/ai/llm.ts
-
-**Context:** The LLM client and the JSON helpers.
-- `OpenAiChatClient`: `POST {baseURL}/chat/completions` with `model`, `messages`, `temperature`, `max_tokens`, `stream: false`, the `response_format` of the current JSON mode, and `settings.extra` merged last. Network errors and HTTP 5xx are retried 3 times in total with exponential backoff. HTTP 400 on a request that asked for JSON moves the mode `json_schema` to `json_object` to `none` and repeats the request; the mode is remembered. Content may be a string or a list of text parts. Returns content, token counts and finish reason.
-- `stripThinking`: removes `<think>...</think>` blocks and an unterminated trailing `<think>`.
-- `extractJson`: parses a JSON object from an answer that may be wrapped in a code fence or in text.
-- `toJsonSchema`: JSON schema of a zod schema without the `$schema` key.
-- `chatJson`: asks, strips, extracts, validates with zod; on an invalid answer it appends the answer and the error list as new messages and asks again, up to `retries` times; then throws `LlmAnswerError`. Token counts are summed over all attempts.
-**Target File:** `src/ai/llm.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file (and folder) with exactly this content.
 ```ts
 import { z } from 'zod';
 import type { Config } from '../schemas/index';
@@ -253,6 +79,7 @@ export interface ChatResponse {
   promptTokens?: number;
   completionTokens?: number;
   finishReason?: string;
+  reasoningChars?: number;
 }
 
 export interface LlmClient {
@@ -274,11 +101,13 @@ function parseChatResponse(text: string, url: string): ChatResponse {
       : Array.isArray(raw)
         ? raw.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('')
         : '';
+  const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning;
   return {
     content,
     promptTokens: json?.usage?.prompt_tokens,
     completionTokens: json?.usage?.completion_tokens,
     finishReason: choice?.finish_reason,
+    reasoningChars: typeof reasoning === 'string' ? reasoning.length : undefined,
   };
 }
 
@@ -364,11 +193,18 @@ export class OpenAiChatClient implements LlmClient {
   }
 }
 
+const THINK_OPEN = '<' + 'think>';
+const THINK_CLOSE = '<' + '/think>';
+
 export function stripThinking(text: string): string {
-  return text
-    .replace(/<think>[\s\S]*?<\/think>/g, '')
-    .replace(/<think>[\s\S]*$/, '')
-    .trim();
+  let out = text;
+  for (;;) {
+    const start = out.indexOf(THINK_OPEN);
+    if (start < 0) break;
+    const end = out.indexOf(THINK_CLOSE, start + THINK_OPEN.length);
+    out = end < 0 ? out.slice(0, start) : out.slice(0, start) + out.slice(end + THINK_CLOSE.length);
+  }
+  return out.trim();
 }
 
 export function extractJson(text: string): unknown {
@@ -416,6 +252,7 @@ export interface ChatJsonResult<T> {
   raw: string;
   promptTokens: number;
   completionTokens: number;
+  reasoningChars: number;
 }
 
 export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): Promise<ChatJsonResult<T>> {
@@ -424,8 +261,10 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
   const jsonSchema = opts.jsonSchema ?? toJsonSchema(opts.schema);
   let promptTokens = 0;
   let completionTokens = 0;
+  let reasoningChars = 0;
   let lastProblem = '';
   let lastRaw = '';
+  let lastFinish: string | undefined;
 
   for (let attempt = 1; attempt <= retries + 1; attempt++) {
     const res = await client.chat({
@@ -436,14 +275,23 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
     });
     promptTokens += res.promptTokens ?? 0;
     completionTokens += res.completionTokens ?? 0;
+    reasoningChars += res.reasoningChars ?? 0;
     lastRaw = res.content;
+    lastFinish = res.finishReason;
     const text = stripThinking(res.content);
 
     let problem: string;
     try {
       const parsed = opts.schema.safeParse(extractJson(text));
       if (parsed.success) {
-        return { value: parsed.data, attempts: attempt, raw: res.content, promptTokens, completionTokens };
+        return {
+          value: parsed.data,
+          attempts: attempt,
+          raw: res.content,
+          promptTokens,
+          completionTokens,
+          reasoningChars,
+        };
       }
       problem = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
     } catch (e) {
@@ -458,21 +306,35 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
       },
     );
   }
+
+  const answer = stripThinking(lastRaw);
+  const diagnostics = [
+    `finish_reason=${lastFinish ?? 'unknown'}`,
+    answer === '' ? 'the answer was empty' : `answer starts with ${JSON.stringify(answer.slice(0, 100))}`,
+  ];
+  if (reasoningChars > 0) diagnostics.push(`${reasoningChars} chars of reasoning outside the answer`);
+  let hint = '';
+  if (answer === '' && (lastFinish === 'length' || reasoningChars > 0)) {
+    hint =
+      " Hint: the model probably spent its tokens thinking; set the role's extra to { chat_template_kwargs: { enable_thinking: false } } and/or raise maxTokens.";
+  } else if (answer === '') {
+    hint = ' Hint: the server returned no text; check the server log and try jsonMode "none".';
+  }
   throw new LlmAnswerError(
-    `the model did not give a valid answer after ${retries + 1} attempts: ${lastProblem}`,
+    `the model did not give a valid answer after ${retries + 1} attempts: ${lastProblem} (${diagnostics.join(', ')}).${hint}`,
     lastRaw,
   );
 }
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-llm-client.test.ts tests/ai-llm-json.test.ts` → `14 passed`.
 
 ---
 
-## Prompt 6: tests/ai-llm-client.test.ts
+## Prompt 3: tests/ai-llm-diagnostics.test.ts
 
-**Context:** Tests the client against a real local fake HTTP server (no mocking of `fetch`): request body and headers, 5xx retry, the JSON-mode fallback chain (and that it is remembered), no fallback without a schema, content given as parts, and an unreachable server.
-**Target File:** `tests/ai-llm-client.test.ts` (new)
+**Context:** Tests for the reasoning field, the new failure message and the new result field.
+**Target File:** `tests/ai-llm-diagnostics.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
@@ -481,535 +343,132 @@ Instruction: create the file with exactly this content.
 import { describe, it, expect, afterEach } from 'vitest';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { OpenAiChatClient } from '../src/ai/llm';
+import { z } from 'zod';
+import {
+  LlmAnswerError,
+  OpenAiChatClient,
+  chatJson,
+  type ChatRequest,
+  type ChatResponse,
+  type LlmClient,
+} from '../src/ai/llm';
 import { resolveConfig } from '../src/schemas/index';
 
-interface Seen {
-  url: string;
-  headers: http.IncomingHttpHeaders;
-  body: any;
+class ScriptedClient implements LlmClient {
+  private answers: ChatResponse[];
+  constructor(answers: ChatResponse[]) {
+    this.answers = [...answers];
+  }
+  async chat(_req: ChatRequest): Promise<ChatResponse> {
+    return this.answers.shift() as ChatResponse;
+  }
 }
-type Handler = (count: number, body: any, res: http.ServerResponse) => void;
 
 const servers: http.Server[] = [];
 afterEach(() => {
   for (const s of servers.splice(0)) s.close();
 });
 
-async function startServer(handler: Handler): Promise<{ baseURL: string; seen: Seen[] }> {
-  const seen: Seen[] = [];
-  const server = http.createServer((req, res) => {
-    let raw = '';
-    req.on('data', (chunk) => (raw += chunk));
-    req.on('end', () => {
-      const body = raw ? JSON.parse(raw) : null;
-      seen.push({ url: req.url ?? '', headers: req.headers, body });
-      handler(seen.length, body, res);
-    });
+async function startServer(message: Record<string, unknown>, finishReason: string): Promise<string> {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message, finish_reason: finishReason }], usage: {} }));
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = (server.address() as AddressInfo).port;
-  return { baseURL: `http://127.0.0.1:${port}/v1`, seen };
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
 }
 
-function ok(res: http.ServerResponse, content: unknown = '{"a":1}'): void {
-  res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(
-    JSON.stringify({
-      choices: [{ message: { content }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 10, completion_tokens: 5 },
-    }),
-  );
-}
-
-function fail(res: http.ServerResponse, status: number): void {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
-  res.end('{"error":"nope"}');
-}
-
-const settings = (baseURL: string, over: Record<string, unknown> = {}) =>
-  resolveConfig({ ai: { narration: { baseURL, ...over } } }).ai.narration;
-
-const request = {
-  messages: [{ role: 'user' as const, content: 'hi' }],
-  jsonSchema: { name: 'result', schema: { type: 'object' } },
-};
-
-describe('OpenAiChatClient', () => {
-  it('posts the expected body and headers and parses the answer', async () => {
-    const { baseURL, seen } = await startServer((_n, _b, res) => ok(res));
-    const client = new OpenAiChatClient(
-      settings(baseURL + '/', {
-        model: 'm',
-        temperature: 0.1,
-        maxTokens: 50,
-        apiKey: 'k',
-        extra: { chat_template_kwargs: { enable_thinking: false } },
-      }),
-      1,
-    );
-    const answer = await client.chat(request);
-    expect(answer).toEqual({ content: '{"a":1}', promptTokens: 10, completionTokens: 5, finishReason: 'stop' });
-    expect(seen[0].url).toBe('/v1/chat/completions');
-    expect(seen[0].headers.authorization).toBe('Bearer k');
-    expect(seen[0].body).toEqual({
-      model: 'm',
-      messages: [{ role: 'user', content: 'hi' }],
-      temperature: 0.1,
-      max_tokens: 50,
-      stream: false,
-      response_format: {
-        type: 'json_schema',
-        json_schema: { name: 'result', strict: true, schema: { type: 'object' } },
-      },
-      chat_template_kwargs: { enable_thinking: false },
-    });
-  });
-
-  it('retries a 5xx response and then succeeds', async () => {
-    const { baseURL, seen } = await startServer((n, _b, res) => (n === 1 ? fail(res, 503) : ok(res)));
-    await new OpenAiChatClient(settings(baseURL), 1).chat(request);
-    expect(seen).toHaveLength(2);
-  });
-
-  it('falls back from json_schema to json_object to none on HTTP 400 and remembers it', async () => {
-    const { baseURL, seen } = await startServer((_n, body, res) =>
-      body.response_format !== undefined ? fail(res, 400) : ok(res),
-    );
-    const client = new OpenAiChatClient(settings(baseURL), 1);
-    await client.chat(request);
-    expect(seen.map((s) => s.body.response_format?.type)).toEqual(['json_schema', 'json_object', undefined]);
-    expect(client.currentMode()).toBe('none');
-    await client.chat(request);
-    expect(seen).toHaveLength(4);
-    expect(seen[3].body.response_format).toBeUndefined();
-  });
-
-  it('does not fall back when no schema was requested', async () => {
-    const { baseURL, seen } = await startServer((_n, _b, res) => fail(res, 400));
-    const client = new OpenAiChatClient(settings(baseURL), 1);
-    await expect(client.chat({ messages: request.messages })).rejects.toThrow(/HTTP 400/);
-    expect(seen).toHaveLength(1);
-  });
-
-  it('joins content that arrives as a list of text parts', async () => {
-    const { baseURL } = await startServer((_n, _b, res) =>
-      ok(res, [
-        { type: 'text', text: '{"a":' },
-        { type: 'text', text: '1}' },
-      ]),
-    );
-    const answer = await new OpenAiChatClient(settings(baseURL), 1).chat(request);
-    expect(answer.content).toBe('{"a":1}');
-  });
-
-  it('reports an unreachable server clearly', async () => {
-    const client = new OpenAiChatClient(settings('http://127.0.0.1:1/v1'), 1);
-    await expect(client.chat(request)).rejects.toThrow(/failed/);
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/ai-llm-client.test.ts` → `6 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 7: tests/ai-llm-json.test.ts
-
-**Context:** Tests for `stripThinking`, `extractJson`, `toJsonSchema` and `chatJson` with a scripted client (answers are queued; every request is recorded).
-**Target File:** `tests/ai-llm-json.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import { z } from 'zod';
-import {
-  LlmAnswerError,
-  chatJson,
-  extractJson,
-  stripThinking,
-  toJsonSchema,
-  type ChatRequest,
-  type ChatResponse,
-  type LlmClient,
-} from '../src/ai/llm';
-
-class ScriptedClient implements LlmClient {
-  requests: ChatRequest[] = [];
-  private answers: (string | ChatResponse)[];
-  constructor(answers: (string | ChatResponse)[]) {
-    this.answers = [...answers];
-  }
-  async chat(req: ChatRequest): Promise<ChatResponse> {
-    this.requests.push(req);
-    const next = this.answers.shift();
-    if (next === undefined) throw new Error('no more scripted answers');
-    return typeof next === 'string' ? { content: next } : next;
-  }
-}
-
-const schema = z.object({ n: z.number() });
 const messages = [{ role: 'user' as const, content: 'give n' }];
+const schema = z.object({ n: z.number() });
 
-describe('stripThinking', () => {
-  it('removes complete and unterminated think blocks', () => {
-    expect(stripThinking('<think>a\nb</think>\n{"n":1}')).toBe('{"n":1}');
-    expect(stripThinking('{"n":1}<think>never finished')).toBe('{"n":1}');
-    expect(stripThinking('  plain  ')).toBe('plain');
-  });
-});
-
-describe('extractJson', () => {
-  it('reads plain, fenced and embedded JSON and rejects text without JSON', () => {
-    expect(extractJson('{"n":1}')).toEqual({ n: 1 });
-    expect(extractJson('```json\n{"n":2}\n```')).toEqual({ n: 2 });
-    expect(extractJson('Sure! Here it is: {"n":3} Hope that helps.')).toEqual({ n: 3 });
-    expect(() => extractJson('no json here')).toThrow(/no JSON object/);
-  });
-});
-
-describe('toJsonSchema', () => {
-  it('describes the object without a $schema key', () => {
-    const json = toJsonSchema(z.object({ a: z.string() })) as any;
-    expect(json.$schema).toBeUndefined();
-    expect(json.type).toBe('object');
-    expect(json.properties.a.type).toBe('string');
-    expect(json.required).toEqual(['a']);
-  });
-});
-
-describe('chatJson', () => {
-  it('returns a valid answer on the first try and sends the schema', async () => {
-    const client = new ScriptedClient(['{"n": 3}']);
-    const result = await chatJson(client, { messages, schema });
-    expect(result.value).toEqual({ n: 3 });
-    expect(result.attempts).toBe(1);
-    expect(client.requests[0].jsonSchema?.name).toBe('result');
-    expect((client.requests[0].jsonSchema?.schema as any).properties.n.type).toBe('number');
+describe('reasoning outside the answer', () => {
+  it('the client reports the size of reasoning_content and the finish reason', async () => {
+    const baseURL = await startServer({ content: '', reasoning_content: 'thinking...' }, 'length');
+    const settings = resolveConfig({ ai: { narration: { baseURL } } }).ai.narration;
+    const answer = await new OpenAiChatClient(settings, 1).chat({ messages });
+    expect(answer.content).toBe('');
+    expect(answer.reasoningChars).toBe(11);
+    expect(answer.finishReason).toBe('length');
   });
 
-  it('asks again with the error list when the answer is invalid', async () => {
-    const client = new ScriptedClient(['{"n":"x"}', '{"n": 4}']);
-    const result = await chatJson(client, { messages, schema });
-    expect(result.value).toEqual({ n: 4 });
-    expect(result.attempts).toBe(2);
-    expect(client.requests[0].messages).toHaveLength(1);
-    const second = client.requests[1].messages;
-    expect(second).toHaveLength(3);
-    expect(second[1]).toEqual({ role: 'assistant', content: '{"n":"x"}' });
-    expect(String(second[2].content)).toContain('not valid');
-    expect(String(second[2].content)).toContain('n:');
-  });
-
-  it('handles a think block and a code fence', async () => {
-    const client = new ScriptedClient(['<think>hmm</think>\n```json\n{"n": 5}\n```']);
-    const result = await chatJson(client, { messages, schema });
-    expect(result.value).toEqual({ n: 5 });
-    expect(result.raw).toContain('<think>');
-  });
-
-  it('gives up after the configured retries with an LlmAnswerError', async () => {
-    const client = new ScriptedClient(['nope', 'nope', 'nope']);
+  it('a failure with an empty answer explains what probably happened', async () => {
+    const empty: ChatResponse = { content: '', finishReason: 'length', reasoningChars: 300 };
+    const client = new ScriptedClient([empty, empty, empty]);
     const error = await chatJson(client, { messages, schema, retries: 2 }).catch((e) => e);
     expect(error).toBeInstanceOf(LlmAnswerError);
-    expect(error.message).toMatch(/after 3 attempts: no JSON object/);
-    expect(error.raw).toBe('nope');
-    expect(client.requests).toHaveLength(3);
+    expect(error.message).toContain('finish_reason=length');
+    expect(error.message).toContain('the answer was empty');
+    expect(error.message).toContain('900 chars of reasoning outside the answer');
+    expect(error.message).toContain('enable_thinking');
   });
 
-  it('sums the token counts over all attempts', async () => {
-    const client = new ScriptedClient([
-      { content: 'bad', promptTokens: 10, completionTokens: 2 },
-      { content: '{"n":1}', promptTokens: 12, completionTokens: 3 },
-    ]);
+  it('a failure with a wrong answer shows its start and gives no thinking hint', async () => {
+    const wrong: ChatResponse = { content: 'nope', finishReason: 'stop' };
+    const client = new ScriptedClient([wrong, wrong, wrong]);
+    const error = await chatJson(client, { messages, schema, retries: 2 }).catch((e) => e);
+    expect(error.message).toContain('answer starts with "nope"');
+    expect(error.message).toContain('finish_reason=stop');
+    expect(error.message).not.toContain('Hint');
+  });
+
+  it('a success carries the reasoning size', async () => {
+    const client = new ScriptedClient([{ content: '{"n":1}', reasoningChars: 50 }]);
     const result = await chatJson(client, { messages, schema });
-    expect(result.promptTokens).toBe(22);
-    expect(result.completionTokens).toBe(5);
+    expect(result.reasoningChars).toBe(50);
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/ai-llm-json.test.ts` → `8 passed`; `npx tsc --noEmit` → no output.
+**Verify:** `npx vitest run tests/ai-llm-diagnostics.test.ts` → `4 passed`; `npx tsc --noEmit` → no output.
 
 ---
 
-## Prompt 8: src/stages/llm-check.ts
+## Prompt 4: src/stages/llm-check.ts
 
-**Context:** `llmCheck` sends a tiny JSON question to the model of a role (`narration` or `implementer`), validates the answer with zod through `chatJson`, and measures latency and token speed. `sawThinking` is true if the raw answer contained `<think>`. `jsonModeUsed` is the mode the client ended up with (it may have fallen back). The client can be injected (tests).
-**Target File:** `src/stages/llm-check.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { z } from 'zod';
-import { loadConfig } from '../config-loader';
-import { OpenAiChatClient, chatJson, type JsonMode, type LlmClient } from '../ai/llm';
-import type { Config } from '../schemas/index';
-
-export type LlmRole = 'narration' | 'implementer';
-
-export const DEFAULT_LLM_CHECK_PROMPT =
-  'Reply with a JSON object with two fields: "reply", one short friendly sentence, and "words", the number of words in that sentence.';
-
-export interface LlmCheckOptions {
-  root?: string;
-  config?: Config;
-  role?: LlmRole;
-  prompt?: string;
-  client?: LlmClient;
-}
-
-export interface LlmCheckResult {
-  role: LlmRole;
-  baseURL: string;
-  model: string;
-  jsonModeConfigured: JsonMode;
-  jsonModeUsed: JsonMode;
-  attempts: number;
-  reply: string;
-  words: number;
-  latencyMs: number;
-  promptTokens: number;
-  completionTokens: number;
-  tokensPerSecond: number;
-  sawThinking: boolean;
-}
-
-const AnswerSchema = z.object({ reply: z.string().min(1), words: z.number().int() });
-
-export async function llmCheck(opts: LlmCheckOptions = {}): Promise<LlmCheckResult> {
-  const role = opts.role ?? 'narration';
-  const config = opts.config ?? loadConfig(opts.root ?? process.cwd());
-  const settings = config.ai[role];
-  const client = opts.client ?? new OpenAiChatClient(settings);
-
-  const started = Date.now();
-  const result = await chatJson(client, {
-    messages: [
-      { role: 'system', content: 'You answer with JSON only.' },
-      { role: 'user', content: opts.prompt ?? DEFAULT_LLM_CHECK_PROMPT },
-    ],
-    schema: AnswerSchema,
-    retries: settings.retries,
-  });
-  const latencyMs = Date.now() - started;
-
-  return {
-    role,
-    baseURL: settings.baseURL,
-    model: settings.model,
-    jsonModeConfigured: settings.jsonMode,
-    jsonModeUsed: client instanceof OpenAiChatClient ? client.currentMode() : settings.jsonMode,
-    attempts: result.attempts,
-    reply: result.value.reply,
-    words: result.value.words,
-    latencyMs,
-    promptTokens: result.promptTokens,
-    completionTokens: result.completionTokens,
-    tokensPerSecond:
-      result.completionTokens > 0 ? Math.round((result.completionTokens / (latencyMs / 1000)) * 10) / 10 : 0,
-    sawThinking: result.raw.includes('<think>'),
-  };
-}
-
-export function formatLlmCheck(r: LlmCheckResult): string {
-  const thinking = r.sawThinking
-    ? `seen: set ai.${r.role}.extra to { chat_template_kwargs: { enable_thinking: false } } (if the server supports it) and keep maxTokens high`
-    : 'not seen';
-  return [
-    `llm check (${r.role})`,
-    `  server:      ${r.baseURL}  model ${r.model}`,
-    `  json mode:   ${r.jsonModeConfigured} (configured) -> ${r.jsonModeUsed} (used)`,
-    `  attempts:    ${r.attempts}`,
-    `  latency:     ${r.latencyMs} ms`,
-    `  tokens:      prompt ${r.promptTokens}, completion ${r.completionTokens} (${r.tokensPerSecond} tokens/s)`,
-    `  thinking:    ${thinking}`,
-    `  reply:       "${r.reply}" (the model counted ${r.words} words)`,
-  ].join('\n');
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 9: tests/llm-check.test.ts
-
-**Context:** Tests with a scripted client.
-**Target File:** `tests/llm-check.test.ts` (new)
+**Context:** `llm-check` reports the reasoning size and counts it as "thinking" even when the server keeps the thinking out of the answer text. Three edits.
+**Target File:** `src/stages/llm-check.ts` (edit)
 
 **Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import type { ChatRequest, ChatResponse, LlmClient } from '../src/ai/llm';
-import { formatLlmCheck, llmCheck } from '../src/stages/llm-check';
-import { resolveConfig } from '../src/schemas/index';
-
-class ScriptedClient implements LlmClient {
-  requests: ChatRequest[] = [];
-  private answers: ChatResponse[];
-  constructor(answers: ChatResponse[]) {
-    this.answers = [...answers];
-  }
-  async chat(req: ChatRequest): Promise<ChatResponse> {
-    this.requests.push(req);
-    return this.answers.shift() as ChatResponse;
-  }
-}
-
-const config = resolveConfig({});
-
-describe('llmCheck', () => {
-  it('reports the answer, the attempts and the token speed', async () => {
-    const client = new ScriptedClient([
-      { content: '{"reply":"Hello there!","words":2}', promptTokens: 40, completionTokens: 12 },
-    ]);
-    const result = await llmCheck({ config, client });
-    expect(result).toMatchObject({
-      role: 'narration',
-      baseURL: 'http://localhost:8080/v1',
-      model: 'local',
-      attempts: 1,
-      reply: 'Hello there!',
-      words: 2,
-      promptTokens: 40,
-      completionTokens: 12,
-      sawThinking: false,
-      jsonModeUsed: 'json_schema',
-    });
-    expect(result.tokensPerSecond).toBeGreaterThan(0);
-  });
-
-  it('notices a thinking model and checks the implementer role with its own settings', async () => {
-    const cfg = resolveConfig({ ai: { implementer: { model: 'big-model' } } });
-    const client = new ScriptedClient([
-      { content: '<think>hm</think>{"reply":"Hi.","words":1}', promptTokens: 5, completionTokens: 30 },
-    ]);
-    const result = await llmCheck({ config: cfg, client, role: 'implementer' });
-    expect(result.role).toBe('implementer');
-    expect(result.model).toBe('big-model');
-    expect(result.sawThinking).toBe(true);
-  });
-});
-
-describe('formatLlmCheck', () => {
-  it('prints one line per fact and advice when the model thinks', () => {
-    const base = {
-      role: 'narration' as const,
-      baseURL: 'http://localhost:8080/v1',
-      model: 'local',
-      jsonModeConfigured: 'json_schema' as const,
-      jsonModeUsed: 'json_object' as const,
-      attempts: 1,
-      reply: 'Hello there!',
-      words: 2,
-      latencyMs: 1850,
-      promptTokens: 61,
-      completionTokens: 24,
-      tokensPerSecond: 13,
-      sawThinking: false,
-    };
-    const text = formatLlmCheck(base);
-    expect(text).toContain('llm check (narration)');
-    expect(text).toContain('json_schema (configured) -> json_object (used)');
-    expect(text).toContain('prompt 61, completion 24 (13 tokens/s)');
-    expect(text).toContain('thinking:    not seen');
-    expect(formatLlmCheck({ ...base, sawThinking: true })).toContain('enable_thinking: false');
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/llm-check.test.ts` → `3 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 10: src/cli.ts
-
-**Context:** Add the `llm-check` command. Two edits in the same file.
-**Target File:** `src/cli.ts` (edit)
-
-**Change 1:**
-Identifier: the line `import { MockProvider } from './tts/mock-provider';`
+Identifier: inside `interface LlmCheckResult`, the line `  sawThinking: boolean;`
 Instruction: add this line directly after it.
 ```ts
-import { formatLlmCheck, llmCheck } from './stages/llm-check';
+  reasoningChars?: number;
 ```
 
 **Change 2:**
-Identifier: the line `program` that directly precedes `.command('doctor')` (the start of the doctor command block)
-Instruction: insert this block immediately BEFORE that `program` line (leave a blank line between the blocks).
+Identifier: the line `    sawThinking: result.raw.includes('<think>'),` (inside the returned object of `llmCheck`)
+Instruction: replace that line with these two lines (keep the string built from two pieces exactly as written).
 ```ts
-program
-  .command('llm-check')
-  .description('ask the configured language model a tiny JSON question and report latency, tokens per second and JSON mode')
-  .option('--role <role>', 'narration or implementer', 'narration')
-  .option('--prompt <text>', 'your own question (the answer must be a JSON object with reply and words)')
-  .option('--demo <name>', 'use the settings of this demo (demo.config.ts)')
-  .action(async (options: { role: string; prompt?: string; demo?: string }) => {
-    if (options.role !== 'narration' && options.role !== 'implementer') {
-      throw new Error('--role must be narration or implementer');
-    }
-    const root = process.cwd();
-    const result = await llmCheck({
-      config: loadConfig(root, options.demo),
-      role: options.role,
-      prompt: options.prompt,
-    });
-    console.log(formatLlmCheck(result));
-  });
+    sawThinking: result.raw.includes('<' + 'think>') || result.reasoningChars > 0,
+    reasoningChars: result.reasoningChars,
 ```
 
-**Verify:**
+**Change 3:**
+Identifier: inside `formatLlmCheck`, the line that starts with ``    ? `seen: set ai.${r.role}.extra to``
+Instruction: replace that whole line with:
+```ts
+    ? `seen (${r.reasoningChars ?? 0} chars outside the answer): set ai.${r.role}.extra to { chat_template_kwargs: { enable_thinking: false } } (if the server supports it) and keep maxTokens high`
 ```
-npx tsc --noEmit
-node bin/pdg.js llm-check
-```
-Expected: `tsc` no output; with your llama.cpp server running on port 8080 the command prints the `llm check (narration)` block. Without a server it prints `LLM request to ... failed` and exits with code 1.
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/llm-check.test.ts` → `3 passed`.
 
 ---
 
-## Prompt 11: docs/runbook.md
+## Review gate (human)
 
-**Context:** Add the command to the everyday table. One edit.
-**Target File:** `docs/runbook.md` (edit)
-
-**Change 1:**
-Identifier: the table row that starts `| Try a TTS server, voice or sentence |`
-Instruction: add this row directly after it.
+1. `npm run check`: all tests pass (315 tests expected: 311 + 4).
+2. Run `node bin/pdg.js llm-check` again. It will still fail if the cause is what I suspect, but now the message shows `finish_reason`, whether the answer was empty, the reasoning size and a hint. Paste it.
+3. Try the likely fix right away. In `pdg.config.ts`:
+```ts
+ai: {
+  narration: { maxTokens: 1024, extra: { chat_template_kwargs: { enable_thinking: false } } },
+  implementer: { maxTokens: 1024, extra: { chat_template_kwargs: { enable_thinking: false } } },
+},
 ```
-| Check the language model | `node bin/pdg.js llm-check [--role narration\|implementer]` (latency, tokens per second, JSON mode, thinking) |
+   and run `node bin/pdg.js llm-check` again. (If you already have an `ai` block, merge the keys.)
+4. If it still fails, send me the raw server answer, which shows everything:
 ```
-
-**Verify:** `grep -n "llm-check" docs/runbook.md` shows the new row.
-
----
-
-## Review gate AI-1 (human)
-
-1. Start your server as usual (`./llama-b11960/llama serve -m models/Qwen3.5-2B-Q8_0.gguf -ctxcp 4 -c 50000 --port 8080`).
-2. Run:
+curl -s http://localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"local","messages":[{"role":"user","content":"Reply with only this JSON: {\"reply\":\"hi\",\"words\":1}"}],"max_tokens":300,"stream":false}' | head -c 1500
 ```
-npm run check
-node bin/pdg.js llm-check
-node bin/pdg.js llm-check --role implementer
-```
-3. `npm run check`: all tests pass. If you applied everything before this plan, the totals are 52 test files and 311 tests (294 + 6 + 8 + 3).
-4. Paste the full `llm-check` output. What I look at:
-   - **json mode:** `json_schema -> json_schema` means your server accepts schema-constrained answers (best case). A fallback to `json_object` or `none` tells me how much the prompt must carry.
-   - **thinking:** if it says `seen`, add this to `pdg.config.ts` and run again:
-     ```ts
-     ai: {
-       narration: { model: 'Qwen3.5-2B-Q8_0', extra: { chat_template_kwargs: { enable_thinking: false } } },
-     },
-     ```
-   - **latency and tokens/s:** a narration of about 40 tokens must take a few seconds at most; I use your number to set timeouts and the number of retries for the evaluation.
-5. Add the optional context to your config (it is used from AI-2 on), for example in `demos/gsc-demo/demo.config.ts`: `ai: { title: 'GSC Insight', description: 'A browser tool that analyses Google Search Console exports.' }`. `pdg config-docs --template` shows every setting.
-6. If you later switch to another model or server (for example the audio/video model), change `ai.narration.baseURL` and `ai.narration.model`, run `llm-check` again, and check the three lines above.
-
-If anything fails, send me the failing prompt number and the full output. Do not continue to AI-2 until AI-1 is green.
+   and the same command with `"chat_template_kwargs":{"enable_thinking":false}` added after `"stream":false,`.

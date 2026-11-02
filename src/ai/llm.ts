@@ -26,6 +26,7 @@ export interface ChatResponse {
   promptTokens?: number;
   completionTokens?: number;
   finishReason?: string;
+  reasoningChars?: number;
 }
 
 export interface LlmClient {
@@ -47,11 +48,13 @@ function parseChatResponse(text: string, url: string): ChatResponse {
       : Array.isArray(raw)
         ? raw.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('')
         : '';
+  const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning;
   return {
     content,
     promptTokens: json?.usage?.prompt_tokens,
     completionTokens: json?.usage?.completion_tokens,
     finishReason: choice?.finish_reason,
+    reasoningChars: typeof reasoning === 'string' ? reasoning.length : undefined,
   };
 }
 
@@ -137,11 +140,18 @@ export class OpenAiChatClient implements LlmClient {
   }
 }
 
+const THINK_OPEN = '<' + 'think>';
+const THINK_CLOSE = '<' + '/think>';
+
 export function stripThinking(text: string): string {
-  return text
-    .replace(/<think>[\s\S]*?<\/think>/g, '')
-    .replace(/<think>[\s\S]*$/, '')
-    .trim();
+  let out = text;
+  for (;;) {
+    const start = out.indexOf(THINK_OPEN);
+    if (start < 0) break;
+    const end = out.indexOf(THINK_CLOSE, start + THINK_OPEN.length);
+    out = end < 0 ? out.slice(0, start) : out.slice(0, start) + out.slice(end + THINK_CLOSE.length);
+  }
+  return out.trim();
 }
 
 export function extractJson(text: string): unknown {
@@ -189,6 +199,7 @@ export interface ChatJsonResult<T> {
   raw: string;
   promptTokens: number;
   completionTokens: number;
+  reasoningChars: number;
 }
 
 export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): Promise<ChatJsonResult<T>> {
@@ -197,8 +208,10 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
   const jsonSchema = opts.jsonSchema ?? toJsonSchema(opts.schema);
   let promptTokens = 0;
   let completionTokens = 0;
+  let reasoningChars = 0;
   let lastProblem = '';
   let lastRaw = '';
+  let lastFinish: string | undefined;
 
   for (let attempt = 1; attempt <= retries + 1; attempt++) {
     const res = await client.chat({
@@ -209,14 +222,23 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
     });
     promptTokens += res.promptTokens ?? 0;
     completionTokens += res.completionTokens ?? 0;
+    reasoningChars += res.reasoningChars ?? 0;
     lastRaw = res.content;
+    lastFinish = res.finishReason;
     const text = stripThinking(res.content);
 
     let problem: string;
     try {
       const parsed = opts.schema.safeParse(extractJson(text));
       if (parsed.success) {
-        return { value: parsed.data, attempts: attempt, raw: res.content, promptTokens, completionTokens };
+        return {
+          value: parsed.data,
+          attempts: attempt,
+          raw: res.content,
+          promptTokens,
+          completionTokens,
+          reasoningChars,
+        };
       }
       problem = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
     } catch (e) {
@@ -231,8 +253,22 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
       },
     );
   }
+
+  const answer = stripThinking(lastRaw);
+  const diagnostics = [
+    `finish_reason=${lastFinish ?? 'unknown'}`,
+    answer === '' ? 'the answer was empty' : `answer starts with ${JSON.stringify(answer.slice(0, 100))}`,
+  ];
+  if (reasoningChars > 0) diagnostics.push(`${reasoningChars} chars of reasoning outside the answer`);
+  let hint = '';
+  if (answer === '' && (lastFinish === 'length' || reasoningChars > 0)) {
+    hint =
+      " Hint: the model probably spent its tokens thinking; set the role's extra to { chat_template_kwargs: { enable_thinking: false } } and/or raise maxTokens.";
+  } else if (answer === '') {
+    hint = ' Hint: the server returned no text; check the server log and try jsonMode "none".';
+  }
   throw new LlmAnswerError(
-    `the model did not give a valid answer after ${retries + 1} attempts: ${lastProblem}`,
+    `the model did not give a valid answer after ${retries + 1} attempts: ${lastProblem} (${diagnostics.join(', ')}).${hint}`,
     lastRaw,
   );
 }

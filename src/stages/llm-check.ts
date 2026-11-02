@@ -30,6 +30,7 @@ export interface LlmCheckResult {
   completionTokens: number;
   tokensPerSecond: number;
   sawThinking: boolean;
+  reasoningChars?: number;
 }
 
 const AnswerSchema = z.object({ reply: z.string().min(1), words: z.number().int() });
@@ -65,13 +66,14 @@ export async function llmCheck(opts: LlmCheckOptions = {}): Promise<LlmCheckResu
     completionTokens: result.completionTokens,
     tokensPerSecond:
       result.completionTokens > 0 ? Math.round((result.completionTokens / (latencyMs / 1000)) * 10) / 10 : 0,
-    sawThinking: result.raw.includes('<think>'),
+    sawThinking: result.raw.includes('<' + 'think>') || result.reasoningChars > 0,
+    reasoningChars: result.reasoningChars,
   };
 }
 
 export function formatLlmCheck(r: LlmCheckResult): string {
   const thinking = r.sawThinking
-    ? `seen: set ai.${r.role}.extra to { chat_template_kwargs: { enable_thinking: false } } (if the server supports it) and keep maxTokens high`
+    ? `seen (${r.reasoningChars ?? 0} chars outside the answer): set ai.${r.role}.extra to { chat_template_kwargs: { enable_thinking: false } } (if the server supports it) and keep maxTokens high`
     : 'not seen';
   return [
     `llm check (${r.role})`,

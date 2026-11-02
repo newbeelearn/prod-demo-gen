@@ -30,8 +30,11 @@ const messages = [{ role: 'user' as const, content: 'give n' }];
 
 describe('stripThinking', () => {
   it('removes complete and unterminated think blocks', () => {
-    expect(stripThinking('<think>a\nb\n</think>\n{"n":1}')).toBe('{"n":1}');
-    expect(stripThinking('{"n":1}never finished')).toBe('{"n":1}');
+    const open = '<' + 'think>';
+    const close = '<' + '/think>';
+    expect(stripThinking(`${open}a\nb${close}\n{"n":1}`)).toBe('{"n":1}');
+    expect(stripThinking(`{"n":1}${open}never finished`)).toBe('{"n":1}');
+    expect(stripThinking(`${open}x${close}{"n":2}${open}y${close}`)).toBe('{"n":2}');
     expect(stripThinking('  plain  ')).toBe('plain');
   });
 });
