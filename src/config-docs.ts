@@ -48,9 +48,10 @@ const LLM_DOCS: Record<string, string> = {
 const ROLE_NOTES: Record<string, string> = {
   narration: 'narration model',
   implementer: 'implementer model (reserved for the scene-proposal step)',
+  vision: 'vision model (reads screenshots of the application)',
 };
 
-for (const role of ['narration', 'implementer']) {
+for (const role of ['narration', 'implementer', 'vision']) {
   for (const [key, doc] of Object.entries(LLM_DOCS)) {
     CONFIG_DOCS[`ai.${role}.${key}`] = `${ROLE_NOTES[role]}: ${doc}`;
   }
@@ -62,6 +63,9 @@ Object.assign(CONFIG_DOCS, {
   'ai.style': 'tone and style the narration should have',
   'ai.minChars': 'shortest accepted narration, in characters',
   'ai.maxChars': 'longest accepted narration, in characters',
+  'ai.context': 'facts about the product that the narration may use (longer than the description)',
+  'ai.observe.imageWidth': 'width of the screenshots stored by "pdg observe", in px (smaller images cost fewer tokens)',
+  'ai.observe.imageQuality': 'JPEG quality of those screenshots, 1 to 100',
 });
 
 class Raw {
@@ -75,6 +79,16 @@ export const EXTRA_SETTINGS: { path: string; example: string; value: string }[] 
   { path: 'tts.apiKey', example: "'your-api-key'", value: 'your-api-key' },
   { path: 'ai.narration.apiKey', example: "'your-api-key'", value: 'your-api-key' },
   { path: 'ai.implementer.apiKey', example: "'your-api-key'", value: 'your-api-key' },
+  {
+    path: 'ai.vision.apiKey',
+    example: "'your-api-key'",
+    value: 'your-api-key'
+  },
+  {
+    path: 'ai.context',
+    example: "'Facts about the product that the narration may use.'",
+    value: 'Facts about the product that the narration may use.',
+  },
   { path: 'ai.title', example: "'My product'", value: 'My product' },
   {
     path: 'ai.description',

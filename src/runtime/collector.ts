@@ -1,5 +1,23 @@
 import { SCENE_ID_PATTERN, type NarrationFile, type NarrationScene } from '../schemas/index';
-import type { SceneOptions } from './types';
+import type { AiSceneOptions, SceneOptions } from './types';
+
+export function normalizeAi(id: string, ai: SceneOptions['ai']): AiSceneOptions | null {
+  if (ai === undefined) return null;
+  const fields: AiSceneOptions = typeof ai === 'string' ? { hint: ai } : ai;
+  const out: AiSceneOptions = {};
+  for (const key of ['hint', 'context', 'instructions'] as const) {
+    const value = fields[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new Error(`demo.scene "${id}": ai.${key} must be non-empty text when given`);
+    }
+    out[key] = value.trim();
+  }
+  if (Object.keys(out).length === 0) {
+    throw new Error(`demo.scene "${id}": ai needs at least one of hint, context, instructions`);
+  }
+  return out;
+}
 
 export class SceneCollector {
   private readonly demo: string;
@@ -31,6 +49,7 @@ export class SceneCollector {
         throw new Error(`demo.scene "${id}": ${key} must be a non-negative integer`);
       }
     }
+    normalizeAi(id, opts.ai);
     this.scenes.push({
       id,
       order: this.scenes.length,

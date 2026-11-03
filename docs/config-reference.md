@@ -53,9 +53,21 @@ A commented template with every setting: `node bin/pdg.js config-docs --template
 | `ai.implementer.jsonMode` | `'json_schema'` | implementer model (reserved for the scene-proposal step): how JSON answers are requested: json_schema, json_object or none (falls back automatically) |
 | `ai.implementer.extra` | `{}` | implementer model (reserved for the scene-proposal step): extra fields merged into every request body, for example { chat_template_kwargs: { enable_thinking: false } } |
 | `ai.implementer.apiKey` | (none) | implementer model (reserved for the scene-proposal step): sent as a Bearer token if the server needs one |
+| `ai.vision.baseURL` | `'http://localhost:8080/v1'` | vision model (reads screenshots of the application): OpenAI-compatible chat server; requests go to {baseURL}/chat/completions |
+| `ai.vision.model` | `'local'` | vision model (reads screenshots of the application): model name sent to the server |
+| `ai.vision.temperature` | `0.3` | vision model (reads screenshots of the application): sampling temperature; lower is more predictable |
+| `ai.vision.maxTokens` | `512` | vision model (reads screenshots of the application): maximum tokens in one answer (raise it for models that think before answering) |
+| `ai.vision.timeoutMs` | `120000` | vision model (reads screenshots of the application): time limit for one request, in ms |
+| `ai.vision.retries` | `2` | vision model (reads screenshots of the application): how often the model is asked again when its answer is invalid |
+| `ai.vision.jsonMode` | `'json_schema'` | vision model (reads screenshots of the application): how JSON answers are requested: json_schema, json_object or none (falls back automatically) |
+| `ai.vision.extra` | `{}` | vision model (reads screenshots of the application): extra fields merged into every request body, for example { chat_template_kwargs: { enable_thinking: false } } |
+| `ai.vision.apiKey` | (none) | vision model (reads screenshots of the application): sent as a Bearer token if the server needs one |
 | `ai.style` | `'Friendly and concise, in the present tense, one or two short sentences.'` | tone and style the narration should have |
 | `ai.minChars` | `30` | shortest accepted narration, in characters |
 | `ai.maxChars` | `220` | longest accepted narration, in characters |
+| `ai.observe.imageWidth` | `768` | width of the screenshots stored by "pdg observe", in px (smaller images cost fewer tokens) |
+| `ai.observe.imageQuality` | `70` | JPEG quality of those screenshots, 1 to 100 |
+| `ai.context` | (none) | facts about the product that the narration may use (longer than the description) |
 | `ai.title` | (none) | product or demo title, given to the model as context |
 | `ai.description` | (none) | one or two sentences about the product, given to the model as context |
 | `pronunciations` | `{}` | words to respell before speaking, for example { GSC: 'G S C' } |

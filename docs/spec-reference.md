@@ -26,6 +26,7 @@ Starts a scene. A scene lasts until the next `demo.scene()` or `demo.end()`. Eve
 | `options.tts` | Text sent to the speech engine when the pronunciation differs, for example narration `Open GSC.` with `tts: 'Open G S C.'`. For all scenes use `pronunciations` in the config instead. |
 | `options.padMs` | Pause after the narration ends (default: `padMs` from the config). |
 | `options.offsetMs` | Delay before the narration starts, inside the scene (default 0). |
+| `options.ai` | Input for the AI steps, ignored when recording: a string (the hint) or `{ hint, context, instructions }`. A scene that has `ai` and no narration is filled in by `pdg narrate`. |
 
 Forms:
 
@@ -57,6 +58,22 @@ await demo.scene('options-only', null, { padMs: 300 });                  // sile
 - One `test(...)` per file. Keep `test.setTimeout(...)` for long tests (the recording itself has no timeout).
 - Do not call `page.screencast.*`, set a trace or set a viewport in the spec: the tool records and takes the size from `video.width` and `video.height` in the config.
 - With iframes, define the frame once and reuse it: `const app = page.frameLocator('iframe[title="My App"]');`.
+
+## AI input
+
+```ts
+await demo.scene('dates', null, { ai: 'Change the range to September and compare with the previous period' });
+await demo.scene('filter', null, {
+  ai: {
+    hint: 'Filter the queries table to queries containing "csv"',   // what the scene is about
+    context: 'Filters combine with AND; Clear resets all conditions.', // facts for this scene
+    instructions: 'Keep it to one sentence.',                         // steering for this scene only
+  },
+});
+```
+
+The `ai` option does nothing while recording. `pdg observe <demo>` captures screenshots and page text at every scene boundary, and the AI steps use them together with the hint and the global `ai.title`, `ai.description` and `ai.context` settings. See `docs/ai.md`.
+
 - Without the pipeline (`npx playwright test`) the markers do nothing: the spec is still a normal Playwright test.
 
 Settings: `docs/config-reference.md`. Workflow: `docs/workflow.md`. Turning a codegen test into a demo: `docs/writing-demos.md`.

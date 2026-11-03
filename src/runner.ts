@@ -5,7 +5,7 @@ import { RunSchema, type Config } from './schemas/index';
 import { RUN_ENV } from './runtime/run-file';
 
 export function writeRunFile(
-  mode: 'collect' | 'record',
+  mode: 'collect' | 'record' | 'observe',
   demo: string,
   config: Config,
   root: string = process.cwd(),

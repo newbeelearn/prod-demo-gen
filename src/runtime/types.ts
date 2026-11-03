@@ -1,8 +1,15 @@
+export interface AiSceneOptions {
+  hint?: string;
+  context?: string;
+  instructions?: string;
+}
+
 export interface SceneOptions {
   caption?: string;
   tts?: string;
   padMs?: number;
   offsetMs?: number;
+  ai?: string | AiSceneOptions;
 }
 
 export interface Demo {

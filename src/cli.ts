@@ -22,6 +22,7 @@ import { applyDemoEdits, outlineDemo, scaffoldDemoMarkers } from './stages/spec-
 import { formatSyncReport, verifySyncStage } from './stages/verify-sync';
 import { DEFAULT_CHECK_TEXT, formatTtsCheck, ttsCheck } from './stages/tts-check';
 import { MockProvider } from './tts/mock-provider';
+import { formatObserveSummary, observeStage } from './stages/observe';
 import { formatLlmCheck, llmCheck } from './stages/llm-check';
 
 const program = new Command();
@@ -259,18 +260,27 @@ program
   .description('ask the configured language model a tiny JSON question and report latency, tokens per second and JSON mode')
   .option('--role <role>', 'narration or implementer', 'narration')
   .option('--prompt <text>', 'your own question (the answer must be a JSON object with reply and words)')
+  .option('--image <file>', 'send this image (png, jpg or webp) with the question; use with --role vision')
   .option('--demo <name>', 'use the settings of this demo (demo.config.ts)')
-  .action(async (options: { role: string; prompt?: string; demo?: string }) => {
-    if (options.role !== 'narration' && options.role !== 'implementer') {
-      throw new Error('--role must be narration or implementer');
+  .action(async (options: { role: string; prompt?: string; image?: string; demo?: string }) => {
+    if (options.role !== 'narration' && options.role !== 'implementer' && options.role !== 'vision') {
+      throw new Error('--role must be narration, implementer or vision');
     }
     const root = process.cwd();
     const result = await llmCheck({
       config: loadConfig(root, options.demo),
       role: options.role,
       prompt: options.prompt,
+      imagePath: options.image,
     });
     console.log(formatLlmCheck(result));
+  });
+
+program
+  .command('observe <demo>')
+  .description('run the test fast and capture screenshots and page text at every scene boundary (input for the AI steps)')
+  .action((demo: string) => {
+    console.log(formatObserveSummary(observeStage(demo)));
   });
 
 program.parseAsync(process.argv).catch((e: Error) => {

@@ -52,14 +52,22 @@ const LlmSchema = z.object({
   extra: z.record(z.string(), z.unknown()).default({}),
 });
 
+const ObserveSchema = z.object({
+  imageWidth: z.number().int().positive().default(768),
+  imageQuality: z.number().int().min(1).max(100).default(70),
+});
+
 const AiSchema = z.object({
   narration: LlmSchema.prefault({}),
   implementer: LlmSchema.prefault({}),
+  vision: LlmSchema.prefault({}),
   title: z.string().optional(),
   description: z.string().optional(),
+  context: z.string().optional(),
   style: z.string().min(1).default('Friendly and concise, in the present tense, one or two short sentences.'),
   minChars: z.number().int().positive().default(30),
   maxChars: z.number().int().positive().default(220),
+  observe: ObserveSchema.prefault({}),
 });
 
 export const ConfigSchema = z.object({

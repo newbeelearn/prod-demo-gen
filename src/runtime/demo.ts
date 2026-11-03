@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { writeJson } from '../io';
 import { NarrationFileSchema, type Run } from '../schemas/index';
 import { SceneCollector } from './collector';
+import { createObserveDemo } from './observe-demo';
 import { createRecordDemo } from './record-demo';
 import type { DemoHandle } from './types';
 
@@ -39,6 +40,10 @@ export function createDemo(run: Run | null, page?: Page): DemoHandle {
   if (run.mode === 'record') {
     if (page === undefined) throw new Error('pdg: record mode needs a page');
     return createRecordDemo(run, page);
+  }
+  if (run.mode === 'observe') {
+    if (page === undefined) throw new Error('pdg: observe mode needs a page');
+    return createObserveDemo(run, page);
   }
   return collectDemo(run);
 }
