@@ -57,6 +57,12 @@ const ObserveSchema = z.object({
   imageQuality: z.number().int().min(1).max(100).default(70),
 });
 
+const BriefSchema = z.object({
+  maxTextChars: z.number().int().positive().default(1500),
+  maxChangeLines: z.number().int().positive().default(20),
+  previousScenes: z.number().int().min(0).default(2),
+});
+
 const AiSchema = z.object({
   narration: LlmSchema.prefault({}),
   implementer: LlmSchema.prefault({}),
@@ -68,6 +74,7 @@ const AiSchema = z.object({
   minChars: z.number().int().positive().default(30),
   maxChars: z.number().int().positive().default(220),
   observe: ObserveSchema.prefault({}),
+  brief: BriefSchema.prefault({}),
 });
 
 export const ConfigSchema = z.object({

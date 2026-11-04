@@ -67,6 +67,9 @@ A commented template with every setting: `node bin/pdg.js config-docs --template
 | `ai.maxChars` | `220` | longest accepted narration, in characters |
 | `ai.observe.imageWidth` | `768` | width of the screenshots stored by "pdg observe", in px (smaller images cost fewer tokens) |
 | `ai.observe.imageQuality` | `70` | JPEG quality of those screenshots, 1 to 100 |
+| `ai.brief.maxTextChars` | `1500` | most characters of page text given to the model per scene |
+| `ai.brief.maxChangeLines` | `20` | most added page-text lines listed per scene (removed lines: a third of it) |
+| `ai.brief.previousScenes` | `2` | how many earlier narrations the model sees for continuity |
 | `ai.context` | (none) | facts about the product that the narration may use (longer than the description) |
 | `ai.title` | (none) | product or demo title, given to the model as context |
 | `ai.description` | (none) | one or two sentences about the product, given to the model as context |

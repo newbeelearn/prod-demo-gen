@@ -24,6 +24,10 @@ import { DEFAULT_CHECK_TEXT, formatTtsCheck, ttsCheck } from './stages/tts-check
 import { MockProvider } from './tts/mock-provider';
 import { formatObserveSummary, observeStage } from './stages/observe';
 import { formatLlmCheck, llmCheck } from './stages/llm-check';
+import { LEVELS, type Level } from './ai/brief';
+import { formatEvalSummary } from './ai/eval';
+import { briefDemo } from './stages/brief';
+import { evalNarration, listFixtures } from './stages/eval-narration';
 
 const program = new Command();
 program
@@ -243,6 +247,59 @@ program
     const every = Number.parseInt(options.every, 10);
     const result = scaffoldDemoMarkers(demo, every, { dryRun: options.dryRun });
     console.log(options.dryRun ? result.text : `${demo}: inserted ${result.inserted} markers`);
+  });
+
+const evalCommand = program.command('eval').description('measure how well the AI steps work');
+
+evalCommand
+  .command('narration')
+  .description('generate narration for demo or fixture scenes at several evidence levels and report pass rates')
+  .option('--demo <name>', 'use a real demo (needs pdg observe; its own narrations are the references)')
+  .option('--fixture <name>', 'a fixture in evals/narration (default: all fixtures)')
+  .option('--levels <list>', 'comma separated: steps, hint, text, facts, images', 'steps,hint,text')
+  .option('--runs <n>', 'runs per level', '2')
+  .option('--role <role>', 'model role that writes: narration, implementer or vision', 'narration')
+  .action(
+    async (options: { demo?: string; fixture?: string; levels: string; runs: string; role: string }) => {
+      const levels = options.levels.split(',').map((l) => l.trim()) as Level[];
+      for (const level of levels) {
+        if (!LEVELS.includes(level)) throw new Error(`--levels: unknown level "${level}" (use ${LEVELS.join(', ')})`);
+      }
+      const runs = Number.parseInt(options.runs, 10);
+      if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
+      if (options.role !== 'narration' && options.role !== 'implementer' && options.role !== 'vision') {
+        throw new Error('--role must be narration, implementer or vision');
+      }
+      const root = process.cwd();
+      const sources = options.demo !== undefined ? [undefined] : options.fixture !== undefined ? [options.fixture] : listFixtures(root);
+      if (sources.length === 0) throw new Error('no fixtures found in evals/narration');
+      for (const fixture of sources) {
+        const outcome = await evalNarration({
+          root,
+          demo: options.demo,
+          fixture,
+          levels,
+          runs,
+          role: options.role,
+          log: (line) => console.error(`  ${line}`),
+        });
+        console.log(`\n${outcome.name}`);
+        console.log(formatEvalSummary(outcome.summaries));
+        console.log(`report: ${outcome.reportFile}`);
+      }
+    },
+  );
+
+program
+  .command('brief <demo>')
+  .description('print the exact messages the narration model would get for each scene (no model call; needs pdg observe)')
+  .option('--scene <id>', 'only this scene')
+  .option('--level <level>', 'steps, hint, text, facts or images', 'text')
+  .action((demo: string, options: { scene?: string; level: string }) => {
+    if (!LEVELS.includes(options.level as Level)) {
+      throw new Error(`--level: unknown level "${options.level}" (use ${LEVELS.join(', ')})`);
+    }
+    console.log(briefDemo(demo, { scene: options.scene, level: options.level as Level }));
   });
 
 program

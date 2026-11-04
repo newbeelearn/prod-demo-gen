@@ -1,0 +1,36 @@
+{
+  "name": "notes-app",
+  "title": "Notes",
+  "description": "A simple note-taking web app.",
+  "scenes": [
+    {
+      "id": "create-note",
+      "steps": [
+        "click button \"New note\"",
+        "fill textbox \"Title\" with \"Trip plan\"",
+        "fill textbox \"Body\" with \"Book the train and the hotel\"",
+        "click button \"Save\""
+      ],
+      "ai": { "hint": "Create a first note and save it" },
+      "textBefore": "Notes\nNo notes yet",
+      "textAfter": "Notes\nTrip plan\nBook the train and the hotel\nJust now",
+      "reference": "We start by creating a note. We give it a title and a few words of text, save it, and it shows up in the list."
+    },
+    {
+      "id": "pin-note",
+      "steps": ["click button \"Pin\""],
+      "ai": { "hint": "Pin the note so that it stays at the top", "context": "Pinned notes always stay above the others." },
+      "textBefore": "Notes\nTrip plan\nBook the train and the hotel\nJust now",
+      "textAfter": "Notes\nPinned\nTrip plan\nBook the train and the hotel\nJust now",
+      "reference": "Next we pin the note. Pinned notes stay at the top of the list, so the important ones are always in reach."
+    },
+    {
+      "id": "search-notes",
+      "steps": ["click field \"Search notes\"", "fill field \"Search notes\" with \"trip\""],
+      "ai": { "hint": "Use the search box to find a note" },
+      "textBefore": "Notes\nPinned\nTrip plan\nShopping list\nIdeas",
+      "textAfter": "Notes\nPinned\nTrip plan",
+      "reference": "When the list grows, the search box helps. A few letters are enough to narrow it down to the notes that match."
+    }
+  ]
+}

@@ -66,6 +66,9 @@ Object.assign(CONFIG_DOCS, {
   'ai.context': 'facts about the product that the narration may use (longer than the description)',
   'ai.observe.imageWidth': 'width of the screenshots stored by "pdg observe", in px (smaller images cost fewer tokens)',
   'ai.observe.imageQuality': 'JPEG quality of those screenshots, 1 to 100',
+  'ai.brief.maxTextChars': 'most characters of page text given to the model per scene',
+  'ai.brief.maxChangeLines': 'most added page-text lines listed per scene (removed lines: a third of it)',
+  'ai.brief.previousScenes': 'how many earlier narrations the model sees for continuity',
 });
 
 class Raw {

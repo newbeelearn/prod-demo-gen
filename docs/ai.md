@@ -45,3 +45,34 @@ node bin/pdg.js llm-check --role vision --image .build/<demo>/observe/00-<scene>
 ```
 
 A model that thinks before answering needs `extra: { chat_template_kwargs: { enable_thinking: false } }` (check with `llm-check`). Images are sent as base64 data URLs; keep `ai.observe.imageWidth` small, because every image costs tokens.
+
+## Seeing what the model is told
+
+```node bin/pdg.js brief <demo> [--scene <id>] [--level steps|hint|text|facts|images]
+```
+
+Prints the exact messages for each scene (system rules, two generic examples, the scene information) and an estimate of the tokens. No model is called. Needs `pdg observe <demo>` first.
+
+Levels of evidence: `steps` (title, description, previous narration, the steps), `hint` (plus background and the scene's `ai` hint, notes, instructions), `text` (plus the page text at the end of the scene and the lines that were added or removed), `facts` (plus facts from the vision model's look at the before and after screenshots), `images` (plus both screenshots attached to the writer's message).
+
+## Measuring quality
+
+```node bin/pdg.js eval narration --demo gsc-demo --levels steps,hint,text --runs 3
+node bin/pdg.js eval narration --fixture notes-app
+node bin/pdg.js eval narration --demo gsc-demo --levels facts,images --role vision   # needs a vision-capable model
+```
+
+For every scene, run and level the model writes a narration; the tool checks it mechanically and prints one row per level:
+
+| Column | Meaning |
+|---|---|
+| ok | a valid narration was produced within the retries |
+| first-try | valid on the first attempt |
+| soft | valid, but with a soft warning (not about the scene, invented number, repeats the previous narration) |
+| overlap | word overlap with your own narration of the scene (0 to 1; a rough indicator only) |
+| verdict | GOOD (ok 95% and first-try 60%), USABLE (ok 80%), INADEQUATE |
+
+The report `.build/eval/narration-<name>-<time>.md` lists every generated narration next to yours. The numbers say whether the output is usable; your reading decides whether it is good.
+
+Hard rules (the model is asked again): length limits, one paragraph, plain text, no emoji, no quotation marks around it, no placeholders, no selectors or code talk. Settings: `ai.style`, `ai.minChars`, `ai.maxChars`, `ai.brief.*`.
+

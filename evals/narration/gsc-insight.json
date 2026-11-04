@@ -1,0 +1,76 @@
+{
+  "name": "gsc-insight",
+  "title": "GSC Insight",
+  "description": "A browser tool that analyses Google Search Console exports: dates, grouping, page and query filters, and countries.",
+  "scenes": [
+    {
+      "id": "dates-intro",
+      "steps": [
+        "click button \"Last 30 Days\"",
+        "click button \"Custom Range...\"",
+        "select \"8\" in combobox",
+        "click button \"1\"",
+        "click button \"30\"",
+        "click button \"Apply\"",
+        "click button \"-09-01 → 2026-09-30\"",
+        "check checkbox \"Compare previous\""
+      ],
+      "ai": { "hint": "Pick the date range: choose a custom range for September and turn on the comparison with the previous period" }
+    },
+    {
+      "id": "grouping-intro",
+      "steps": ["click button \"Day\"", "click button \"Week\"", "click button \"Week\"", "click button \"Day\""],
+      "ai": { "hint": "Switch how the data is grouped over time, between days and weeks" }
+    },
+    {
+      "id": "pages-intro",
+      "steps": [
+        "click field \"Search Pages...\"",
+        "fill field \"Search Pages...\" with \"tool\"",
+        "press a key in field \"Search Pages...\"",
+        "fill field \"Search Pages...\" with \"\"",
+        "press a key in field \"Search Pages...\""
+      ],
+      "ai": { "hint": "Search the pages table for pages containing \"tool\", then clear the search" }
+    },
+    {
+      "id": "queries-intro",
+      "steps": [
+        "click field \"Queries Search...\"",
+        "fill field \"Queries Search...\" with \"csv\"",
+        "press a key in field \"Queries Search...\"",
+        "fill field \"Queries Search...\" with \"\"",
+        "press a key in field \"Queries Search...\""
+      ],
+      "ai": { "hint": "Search the queries table for \"csv\", then clear the search" }
+    },
+    {
+      "id": "top-queries",
+      "steps": [
+        "click button \"Queries Filters\"",
+        "click button \"+ Add condition\"",
+        "select \"LIKE\" in combobox",
+        "click textbox \"Value\"",
+        "fill textbox \"Value\" with \"csv\"",
+        "click button \"Apply\"",
+        "click button \"Queries Filters\"",
+        "click button \"Clear\"",
+        "click element \"div:nth-child(19) > .card > .flex.items-center > .btn.btn-ghost.btn-xs.btn-circle.pdf-hide.shrink-0\"",
+        "click button \"✕\""
+      ],
+      "ai": { "hint": "Filter the queries table with a condition that the query contains \"csv\", then clear the filter" }
+    },
+    {
+      "id": "countries-intro",
+      "steps": [
+        "click field \"Search Countries\"",
+        "fill field \"Search Countries\" with \"united\"",
+        "press a key in field \"Search Countries\"",
+        "fill field \"Search Countries\" with \"\"",
+        "click field \"Search Countries\"",
+        "press a key in field \"Search Countries\""
+      ],
+      "ai": { "hint": "Search the countries table for \"united\", then clear the search" }
+    }
+  ]
+}
