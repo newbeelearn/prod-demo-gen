@@ -45,6 +45,11 @@ export function positionOf(index: number, total: number): Position {
   return 'middle';
 }
 
+export function productWarning(config: Config): string | null {
+  if (config.ai.title || config.ai.description) return null;
+  return 'ai.title and ai.description are not set: the model does not know what the product is. Set them in pdg.config.ts or demos/<name>/demo.config.ts (ai: { title, description }).';
+}
+
 export function assembleBrief(
   config: Config,
   scene: SceneEvidence,

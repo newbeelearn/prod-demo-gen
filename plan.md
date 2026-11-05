@@ -1,144 +1,80 @@
-# prd-demo-gen — AI-3 Implementation Plan (A2/A3 core: scene brief, narration generator, quality checks, evaluation harness)
+# prd-demo-gen — AI-3-fixes-1
 
-**Apply AI-1-fixes-1 and AI-2 first.** This plan uses `pdg observe`, the `ai` scene option, the `vision` role and `ai.context`.
-**Scope:** everything between "evidence" and "a narration text", plus the tool that measures how good it is. Nothing writes into your spec yet (that is AI-4, `pdg narrate`).
-1. **Scene brief:** what the model is told about a scene: product title/description/background (global), the scene's steps (from the spec), the scene's `ai` hint/context/instructions, the page text after the scene and what changed during it (from `observe`), optional vision facts or images, and the previous one or two narrations.
-2. **Levels of evidence**, so the evaluation can show what each kind of input is worth:
-   - `steps`: title, description, previous narrations and the steps only;
-   - `hint`: plus background and the scene's `ai` hint, notes and instructions;
-   - `text`: plus the page text at the end of the scene and the lines that were added or removed during it;
-   - `facts`: plus facts from a vision model that looked at the before and after screenshots (two-stage: the vision model sees, the writer writes);
-   - `images`: plus the two screenshots attached directly to the writer's message (the writer must be a vision-capable model, for example `--role vision`).
-3. **Generator:** one model call per scene, fixed prompt template with two generic examples as chat turns, JSON answer `{ "narration": "..." }` constrained by a schema. **Hard rules** (retry with the problem list): length limits, one paragraph, plain text, no emoji, no wrapping quotes, no placeholders, no selectors or code talk. **Soft checks** (reported, never retried): does not refer to anything from the scene, mentions a number that is not in the scene information, starts like or is very similar to the previous narration.
-4. **`pdg brief <demo>`:** prints the exact messages that would be sent (no model call), so prompts can be inspected and tuned.
-5. **`pdg eval narration`:** runs the generator on every scene, several runs, several levels; prints pass rates, first-try rates, soft-warning rates, latency, tokens, a word-overlap number against your own narration (when the demo has one), a verdict per level (GOOD, USABLE, INADEQUATE) and the most common problems; writes a markdown report with every generated narration next to the reference. The mechanical numbers only say whether the output is usable; **you read the report to judge the quality**.
-   - Sources: a real demo (`--demo gsc-demo`, needs `pdg observe`; the narrations in your spec are the references) or a committed fixture in `evals/narration/` (two are included: one from your real GSC outline, one small generic notes-app demo with page text and references).
-6. New settings `ai.brief.maxTextChars` (1500), `ai.brief.maxChangeLines` (20), `ai.brief.previousScenes` (2).
+**What your results showed** (all three problems are mine, in the design, not in the model):
+1. **"You can organize your notes by time"**: the real prompt had no product line at all (`ai.title` and `ai.description` were not set for `gsc-demo`), so the only product the model ever saw was "Notes" from my two generic examples, and it copied it. The tool must (a) isolate the examples (label them as a different product and tell the model never to reuse their topic) and (b) warn loudly when the product is not described. A new soft check also flags words that come only from the examples (`notes`, `groceries`, ...), because the mechanical numbers said GOOD although the meaning was wrong.
+2. **The page text is bloated and unreadable**: the whole page text includes menus that are closed (`All Time / Last 7 Days / ...`), one table cell per line, and the "what changed" list was filled with the first 20 menu lines before it reached any number (the real data, `433`, `-19.1% vs previous`, was cut off). The fix is to capture what the viewer can actually see: the text that is visible in the viewport (like the screenshot), laid out in reading order with table cells joined into rows (`Blog | 308,503 | 0 | 11 | 3K(66%)`), plus the state of form fields (`[Search Pages: tool]`, `[x] Compare previous`, `[Group by: Week]`). The full `innerText` is still saved next to it.
+3. **Your own narrations are very short** ("search pages", "top queries"), so the word-overlap number is meaningless for now. This plan does not change the style; see the question after the gate.
+
+You must re-run `pdg observe gsc-demo` after this plan, because the saved page text format changes.
 
 ## Rules for the implementing model (read before every prompt)
 
 1. Do exactly what the prompt says. Create or edit only the Target File.
-2. Copy content exactly. Do not rename, reformat or "improve".
+2. Copy content exactly. Do not rename, reformat or "improve". In particular keep the browser script in `src/runtime/observe-text.ts` a plain string (it runs inside the browser and must not be rewritten as a function).
 3. Do not change any other file.
 4. Run the Verify commands. If the output differs from "Expected", STOP and paste the full output.
-5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, zod 4.
+5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, zod 4, Chromium installed for Playwright.
 
-Prompts must be run in order. Between Prompt 1 and Prompt 3 the tests `tests/config-docs.test.ts` and `tests/docs-drift.test.ts` are expected to fail (new settings without documentation); do not run the whole suite before Prompt 3.
+Prompts must be run in order.
 
 ---
 
-## Prompt 1: src/schemas/config.ts
+## Prompt 1: src/ai/prompt.ts
 
-**Context:** Add the brief settings. Two edits.
-**Target File:** `src/schemas/config.ts` (edit)
+**Context:** Isolate the examples and describe a missing product. Four edits.
+1. Export the words that belong only to the examples.
+2. A new rule in the system prompt: the examples are about a different product.
+3. When neither title nor description is set, the user message says so instead of saying nothing.
+4. Every example turn starts with `Example (a different product, only to show the format and the length):`.
+**Target File:** `src/ai/prompt.ts` (edit)
 
 **Change 1:**
-Identifier: the line `const AiSchema = z.object({`
-Instruction: insert this block directly BEFORE that line (leave a blank line between the blocks).
+Identifier: the line `interface Includes {`
+Instruction: insert this line directly BEFORE it (leave a blank line between).
 ```ts
-const BriefSchema = z.object({
-  maxTextChars: z.number().int().positive().default(1500),
-  maxChangeLines: z.number().int().positive().default(20),
-  previousScenes: z.number().int().min(0).default(2),
-});
+export const EXAMPLE_TOPIC_WORDS = ['notes', 'note', 'groceries', 'grocery', 'milk', 'eggs', 'bread', 'meeting'];
 ```
 
 **Change 2:**
-Identifier: inside `AiSchema`, the line `  observe: ObserveSchema.prefault({}),`
+Identifier: the line `    '- Continue naturally from the previous narration; do not repeat it and do not greet again unless this is the first scene.',`
 Instruction: add this line directly after it.
 ```ts
-  brief: BriefSchema.prefault({}),
+    '- The examples below are about a different product. Never reuse their topic, product name or wording.',
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 2: src/config-docs.ts
-
-**Context:** Document the new settings. One edit.
-**Target File:** `src/config-docs.ts` (edit)
-
-**Change 1:**
-Identifier: inside the `Object.assign(CONFIG_DOCS, { ... })` call, the line `  'ai.observe.imageQuality': 'JPEG quality of those screenshots, 1 to 100',`
-Instruction: add these lines directly after it.
+**Change 3:**
+Identifier: the line ``  if (b.description) lines.push(`About: ${b.description}`);``
+Instruction: add this line directly after it.
 ```ts
-  'ai.brief.maxTextChars': 'most characters of page text given to the model per scene',
-  'ai.brief.maxChangeLines': 'most added page-text lines listed per scene (removed lines: a third of it)',
-  'ai.brief.previousScenes': 'how many earlier narrations the model sees for continuity',
+  if (!b.title && !b.description) lines.push('Product: not specified; write only about what the scene information shows.');
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 3: docs/config-reference.md
-
-**Context:** Generated file. Do not type it by hand.
-**Target File:** `docs/config-reference.md` (generated)
-
-**Change 1:**
-Identifier: command
-Instruction: run this command in the repo root.
-```
-node bin/pdg.js config-docs > docs/config-reference.md
-```
-
-**Verify:** `npx vitest run tests/config-docs.test.ts tests/docs-drift.test.ts` → `6 passed`.
-
----
-
-## Prompt 4: src/ai/evidence.ts
-
-**Context:** Pure text helpers that keep the page text small. `diffText(before, after, maxLines)`: lines are trimmed, blank lines dropped; `added` = lines of `after` that are not in `before` (unique, in order, at most `maxLines`), `removed` = lines of `before` that are not in `after` (unique, at most a third of `maxLines`, minimum 1); every line is clipped to 120 characters; `truncated` is true when something was left out. `trimText(text, maxChars)` cuts at the last line break before the limit (if that keeps at least half of the allowed length) and appends `[...]`.
-**Target File:** `src/ai/evidence.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
+**Change 4:**
+Identifier: the line `      { role: 'user', content: userText(example.brief, exampleLevel) },`
+Instruction: replace it with:
 ```ts
-export interface TextChange {
-  added: string[];
-  removed: string[];
-  truncated: boolean;
-}
+      {
+        role: 'user',
+        content: `Example (a different product, only to show the format and the length):\n\n${userText(example.brief, exampleLevel)}`,
+      },
+```
 
-export function clipLine(line: string, max: number = 120): string {
-  return line.length > max ? line.slice(0, max - 3) + '...' : line;
-}
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-prompt.test.ts` → `9 passed`.
 
-function linesOf(text: string): string[] {
-  return text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-}
+---
 
-function unique(values: string[]): string[] {
-  return [...new Set(values)];
-}
+## Prompt 2: src/ai/brief.ts
 
-export function diffText(before: string, after: string, maxLines: number): TextChange {
-  const beforeLines = linesOf(before);
-  const afterLines = linesOf(after);
-  const beforeSet = new Set(beforeLines);
-  const afterSet = new Set(afterLines);
-  const added = unique(afterLines.filter((line) => !beforeSet.has(line)));
-  const removed = unique(beforeLines.filter((line) => !afterSet.has(line)));
-  const removedLimit = Math.max(1, Math.floor(maxLines / 3));
-  return {
-    added: added.slice(0, maxLines).map((line) => clipLine(line)),
-    removed: removed.slice(0, removedLimit).map((line) => clipLine(line)),
-    truncated: added.length > maxLines || removed.length > removedLimit,
-  };
-}
+**Context:** `productWarning(config)` returns a warning text when neither `ai.title` nor `ai.description` is set, otherwise `null`.
+**Target File:** `src/ai/brief.ts` (edit)
 
-export function trimText(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  const cut = text.slice(0, maxChars);
-  const newline = cut.lastIndexOf('\n');
-  const base = newline > maxChars * 0.5 ? cut.slice(0, newline) : cut;
-  return base.trimEnd() + '\n[...]';
+**Change 1:**
+Identifier: the line `export function assembleBrief(`
+Instruction: insert this block directly BEFORE it (leave a blank line between).
+```ts
+export function productWarning(config: Config): string | null {
+  if (config.ai.title || config.ai.description) return null;
+  return 'ai.title and ai.description are not set: the model does not know what the product is. Set them in pdg.config.ts or demos/<name>/demo.config.ts (ai: { title, description }).';
 }
 ```
 
@@ -146,755 +82,17 @@ export function trimText(text: string, maxChars: number): string {
 
 ---
 
-## Prompt 5: tests/ai-evidence.test.ts
+## Prompt 3: src/ai/checks.ts
 
-**Context:** Tests for the evidence helpers.
-**Target File:** `tests/ai-evidence.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import { clipLine, diffText, trimText } from '../src/ai/evidence';
-
-describe('diffText', () => {
-  it('lists added and removed lines once each', () => {
-    expect(diffText('A\nB\nC', 'A\nC\nD\nD', 20)).toEqual({ added: ['D'], removed: ['B'], truncated: false });
-  });
-
-  it('ignores whitespace and blank lines', () => {
-    expect(diffText(' A \n\n B', 'A\nB', 20)).toEqual({ added: [], removed: [], truncated: false });
-  });
-
-  it('limits the lists and says when something was left out', () => {
-    const after = Array.from({ length: 30 }, (_, i) => `new ${i}`).join('\n');
-    const change = diffText('old 1\nold 2\nold 3', after, 5);
-    expect(change.added).toHaveLength(5);
-    expect(change.removed).toHaveLength(1);
-    expect(change.truncated).toBe(true);
-  });
-});
-
-describe('clipLine', () => {
-  it('shortens long lines', () => {
-    expect(clipLine('x'.repeat(130))).toBe('x'.repeat(117) + '...');
-    expect(clipLine('short')).toBe('short');
-  });
-});
-
-describe('trimText', () => {
-  it('returns short text unchanged', () => {
-    expect(trimText('abc', 10)).toBe('abc');
-  });
-
-  it('cuts at a line break when possible and marks the cut', () => {
-    expect(trimText('line1\nline2\nline3', 14)).toBe('line1\nline2\n[...]');
-    expect(trimText('x'.repeat(30), 10)).toBe('xxxxxxxxxx\n[...]');
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/ai-evidence.test.ts` → `6 passed`.
-
----
-
-## Prompt 6: src/ai/brief.ts
-
-**Context:** The brief data structure and its assembly. `Level` and `LEVELS` name the evidence levels. `SceneEvidence` is what is known about a scene from the spec and from `observe` (steps, `ai` option, page text before and after, screenshot paths). `assembleBrief(config, scene, index, total, previous)` copies the global settings (`ai.title`, `ai.description`, `ai.context`, `ai.style`, `ai.minChars`, `ai.maxChars`), trims the page text to `ai.brief.maxTextChars`, computes the page-text change only when both texts exist, and keeps only the last `ai.brief.previousScenes` previous narrations (none when that setting is 0). `facts` starts as `null` (filled by the vision stage).
-**Target File:** `src/ai/brief.ts` (new)
+**Context:** The same checks as before plus one new soft check: words from `EXAMPLE_TOPIC_WORDS` in the narration that appear nowhere in this scene's information (steps, hint, notes, instructions, title, description, background, page text, changes, facts, previous narrations) are reported as `mentions "<word>", which comes from the prompt examples and not from this scene`. `sceneTexts` is now shared by the number check and the new check.
+**Target File:** `src/ai/checks.ts` (replace whole file)
 
 **Change 1:**
 Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import type { AiScene, Config } from '../schemas/index';
-import { diffText, trimText, type TextChange } from './evidence';
-
-export type Level = 'steps' | 'hint' | 'text' | 'facts' | 'images';
-export const LEVELS: Level[] = ['steps', 'hint', 'text', 'facts', 'images'];
-
-export type Position = 'only' | 'first' | 'middle' | 'last';
-
-export interface FactsResult {
-  facts: string[];
-  change: string;
-}
-
-export interface Brief {
-  sceneId: string;
-  position: Position;
-  title: string | undefined;
-  description: string | undefined;
-  context: string | undefined;
-  style: string;
-  minChars: number;
-  maxChars: number;
-  steps: string[];
-  ai: AiScene | null;
-  textAfter: string | null;
-  change: TextChange | null;
-  facts: FactsResult | null;
-  images: { before: string; after: string } | null;
-  previous: { id: string; narration: string }[];
-}
-
-export interface SceneEvidence {
-  id: string;
-  steps: string[];
-  ai: AiScene | null;
-  textBefore: string | null;
-  textAfter: string | null;
-  images: { before: string; after: string } | null;
-}
-
-export function positionOf(index: number, total: number): Position {
-  if (total <= 1) return 'only';
-  if (index === 0) return 'first';
-  if (index === total - 1) return 'last';
-  return 'middle';
-}
-
-export function assembleBrief(
-  config: Config,
-  scene: SceneEvidence,
-  index: number,
-  total: number,
-  previous: { id: string; narration: string }[],
-): Brief {
-  const settings = config.ai.brief;
-  return {
-    sceneId: scene.id,
-    position: positionOf(index, total),
-    title: config.ai.title,
-    description: config.ai.description,
-    context: config.ai.context,
-    style: config.ai.style,
-    minChars: config.ai.minChars,
-    maxChars: config.ai.maxChars,
-    steps: scene.steps,
-    ai: scene.ai,
-    textAfter: scene.textAfter === null ? null : trimText(scene.textAfter, settings.maxTextChars),
-    change:
-      scene.textBefore !== null && scene.textAfter !== null
-        ? diffText(scene.textBefore, scene.textAfter, settings.maxChangeLines)
-        : null,
-    facts: null,
-    images: scene.images,
-    previous: settings.previousScenes === 0 ? [] : previous.slice(-settings.previousScenes),
-  };
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 7: tests/ai-brief.test.ts
-
-**Context:** Tests for `positionOf` and `assembleBrief`.
-**Target File:** `tests/ai-brief.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import { assembleBrief, positionOf, type SceneEvidence } from '../src/ai/brief';
-import { resolveConfig } from '../src/schemas/index';
-
-const scene: SceneEvidence = {
-  id: 'dates',
-  steps: ['click button "Apply"'],
-  ai: { hint: 'Apply the date range' },
-  textBefore: 'Report\nLast 30 days',
-  textAfter: 'Report\nSeptember',
-  images: null,
-};
-
-const previous = [
-  { id: 'a', narration: 'First.' },
-  { id: 'b', narration: 'Second.' },
-  { id: 'c', narration: 'Third.' },
-];
-
-describe('positionOf', () => {
-  it('names the position of a scene', () => {
-    expect(positionOf(0, 1)).toBe('only');
-    expect(positionOf(0, 3)).toBe('first');
-    expect(positionOf(1, 3)).toBe('middle');
-    expect(positionOf(2, 3)).toBe('last');
-  });
-});
-
-describe('assembleBrief', () => {
-  it('copies the global settings, the steps and the ai option', () => {
-    const config = resolveConfig({ ai: { title: 'GSC', description: 'A tool', context: 'Facts', minChars: 20, maxChars: 100 } });
-    const brief = assembleBrief(config, scene, 1, 3, []);
-    expect(brief).toMatchObject({
-      sceneId: 'dates',
-      position: 'middle',
-      title: 'GSC',
-      description: 'A tool',
-      context: 'Facts',
-      minChars: 20,
-      maxChars: 100,
-      steps: ['click button "Apply"'],
-      ai: { hint: 'Apply the date range' },
-      facts: null,
-    });
-    expect(brief.change).toEqual({ added: ['September'], removed: ['Last 30 days'], truncated: false });
-  });
-
-  it('trims the page text and keeps only the last previous narrations', () => {
-    const config = resolveConfig({ ai: { brief: { maxTextChars: 10, previousScenes: 2 } } });
-    const brief = assembleBrief(config, { ...scene, textAfter: 'Report\nSeptember 2026' }, 0, 2, previous);
-    expect(brief.textAfter).toBe('Report\n[...]');
-    expect(brief.previous.map((p) => p.id)).toEqual(['b', 'c']);
-  });
-
-  it('keeps no previous narrations when previousScenes is 0 and no change without texts', () => {
-    const config = resolveConfig({ ai: { brief: { previousScenes: 0 } } });
-    const brief = assembleBrief(config, { ...scene, textBefore: null }, 0, 1, previous);
-    expect(brief.previous).toEqual([]);
-    expect(brief.change).toBeNull();
-    expect(brief.position).toBe('only');
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/ai-brief.test.ts` → `4 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 8: src/ai/scenes.ts
-
-**Context:** Where scene evidence comes from.
-- `extractSceneSteps(source, label)`: uses the outline of the spec; every `await demo.scene(...)` marker starts a scene, the statements up to the next marker are its steps (their summaries), except `demo.scene/wait/end` calls and `expect(...)` assertions; statements before the first marker belong to no scene.
-- `loadDemoEvidence(demo, root)`: reads `.build/<demo>/observe.json` (error: run `pdg observe`), the steps from the spec, the page text files and screenshot paths of the `before` and `after` states of every scene, and the scene's narration as `reference`.
-**Target File:** `src/ai/scenes.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { outlineSource } from '../ast/outline';
-import { buildDir, readJson } from '../io';
-import { specFile } from '../project';
-import { ObserveFileSchema, type ObserveState } from '../schemas/index';
-import type { SceneEvidence } from './brief';
-
-export interface SceneSteps {
-  id: string;
-  steps: string[];
-}
-
-export interface EvalScene extends SceneEvidence {
-  reference: string | null;
-}
-
-export function extractSceneSteps(source: string, label: string): SceneSteps[] {
-  const { items } = outlineSource(source, label);
-  const scenes: SceneSteps[] = [];
-  let current: SceneSteps | null = null;
-  for (const item of items) {
-    if (item.kind === 'marker') {
-      current = { id: item.markerId as string, steps: [] };
-      scenes.push(current);
-      continue;
-    }
-    if (current === null) continue;
-    if (/^(await\s+)?demo\.(scene|wait|end)\b/.test(item.text)) continue;
-    if (/^await\s+expect\(/.test(item.text)) continue;
-    current.steps.push(item.summary);
-  }
-  return scenes;
-}
-
-export function loadDemoEvidence(demo: string, root: string): EvalScene[] {
-  const dir = buildDir(demo, root);
-  const observePath = path.join(dir, 'observe.json');
-  if (!fs.existsSync(observePath)) {
-    throw new Error(`${observePath} not found; run "pdg observe ${demo}" first`);
-  }
-  const observe = readJson(observePath, ObserveFileSchema);
-  const spec = specFile(demo, root);
-  const steps = new Map(extractSceneSteps(fs.readFileSync(spec, 'utf8'), spec).map((s) => [s.id, s.steps]));
-
-  const readText = (state: ObserveState | undefined): string | null => {
-    if (state === undefined || state.text === null) return null;
-    const file = path.join(dir, state.text);
-    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-  };
-  const imagePath = (state: ObserveState | undefined): string | null => {
-    if (state === undefined || state.screenshot === null) return null;
-    const file = path.join(dir, state.screenshot);
-    return fs.existsSync(file) ? file : null;
-  };
-
-  return observe.scenes.map((scene) => {
-    const before = observe.states[scene.before];
-    const after = scene.after === null ? undefined : observe.states[scene.after];
-    const imageBefore = imagePath(before);
-    const imageAfter = imagePath(after);
-    return {
-      id: scene.id,
-      steps: steps.get(scene.id) ?? [],
-      ai: scene.ai,
-      textBefore: readText(before),
-      textAfter: readText(after),
-      images: imageBefore !== null && imageAfter !== null ? { before: imageBefore, after: imageAfter } : null,
-      reference: scene.narration,
-    };
-  });
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 9: tests/ai-scenes.test.ts
-
-**Context:** Tests for `extractSceneSteps` and `loadDemoEvidence` (temporary project root with a spec, an `observe.json`, text files and fake screenshots).
-**Target File:** `tests/ai-scenes.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { extractSceneSteps, loadDemoEvidence } from '../src/ai/scenes';
-import { buildDir, writeJson } from '../src/io';
-import { ObserveFileSchema, type ObserveFile } from '../src/schemas/index';
-
-const SPEC = [
-  "import { test, expect } from '../../src/demo-fixture';",
-  '',
-  "test('t', async ({ page, demo }) => {",
-  "  await page.goto('http://localhost/');",
-  "  await demo.scene('one', 'Hello.');",
-  "  await page.getByRole('button', { name: 'Add' }).click();",
-  "  await expect(page.locator('#r')).toHaveText('ok');",
-  '  await demo.wait(500);',
-  "  await demo.scene('two');",
-  "  await page.getByLabel('Name').fill('Bob');",
-  '  await demo.end();',
-  '});',
-  '',
-].join('\n');
-
-function makeRoot(withObserve: boolean): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-scenes-'));
-  const specDir = path.join(root, 'demos', 'demo-a');
-  fs.mkdirSync(specDir, { recursive: true });
-  fs.writeFileSync(path.join(specDir, 'demo-a.spec.ts'), SPEC);
-  if (!withObserve) return root;
-
-  const dir = buildDir('demo-a', root);
-  fs.mkdirSync(path.join(dir, 'observe'), { recursive: true });
-  for (const [name, text] of [
-    ['00-one', 'Shop\nAdd'],
-    ['01-two', 'Shop\nAdd\nAdded to cart'],
-    ['02-end', 'Shop\nAdded to cart\nBob'],
-  ]) {
-    fs.writeFileSync(path.join(dir, 'observe', `${name}.txt`), text);
-    fs.writeFileSync(path.join(dir, 'observe', `${name}.jpg`), 'fake');
-  }
-  const state = (index: number, label: string, name: string) => ({
-    index,
-    label,
-    url: 'http://x/',
-    title: 'T',
-    screenshot: `observe/${name}.jpg`,
-    text: `observe/${name}.txt`,
-    aria: null,
-    textChars: 5,
-    error: null,
-  });
-  const observe: ObserveFile = {
-    version: 1,
-    demo: 'demo-a',
-    viewport: { width: 1280, height: 800 },
-    states: [state(0, 'one', '00-one'), state(1, 'two', '01-two'), state(2, 'end', '02-end')],
-    scenes: [
-      { id: 'one', order: 0, narration: 'Hello.', caption: null, ai: { hint: 'Add an item' }, before: 0, after: 1 },
-      { id: 'two', order: 1, narration: null, caption: null, ai: null, before: 1, after: 2 },
-    ],
-  };
-  writeJson(path.join(dir, 'observe.json'), ObserveFileSchema, observe);
-  return root;
-}
-
-describe('extractSceneSteps', () => {
-  it('groups statements by scene and leaves out demo calls and assertions', () => {
-    expect(extractSceneSteps(SPEC, 'spec.ts')).toEqual([
-      { id: 'one', steps: ['click button "Add"'] },
-      { id: 'two', steps: ['fill field "Name" with "Bob"'] },
-    ]);
-  });
-});
-
-describe('loadDemoEvidence', () => {
-  it('combines the spec steps with the observed texts, screenshots, ai options and references', () => {
-    const root = makeRoot(true);
-    const scenes = loadDemoEvidence('demo-a', root);
-    expect(scenes).toHaveLength(2);
-    expect(scenes[0]).toMatchObject({
-      id: 'one',
-      steps: ['click button "Add"'],
-      ai: { hint: 'Add an item' },
-      textBefore: 'Shop\nAdd',
-      textAfter: 'Shop\nAdd\nAdded to cart',
-      reference: 'Hello.',
-    });
-    expect(scenes[0].images?.before).toBe(path.join(root, '.build', 'demo-a', 'observe', '00-one.jpg'));
-    expect(scenes[1]).toMatchObject({ id: 'two', ai: null, reference: null, textAfter: 'Shop\nAdded to cart\nBob' });
-  });
-
-  it('asks for pdg observe when observe.json is missing', () => {
-    expect(() => loadDemoEvidence('demo-a', makeRoot(false))).toThrow(/pdg observe demo-a/);
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/ai-scenes.test.ts` → `3 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 10: src/ai/prompt.ts
-
-**Context:** The fixed prompt template. `systemPrompt(brief)` holds the rules (style, character limits, plain text, say what the viewer sees and why, no selectors or code, use only the scene information, continue from the previous narration) and the answer format `{"narration": "<text>"}`. `userText(brief, level)` builds the scene information for the level (see "Levels" at the top; the product title and description are always included; background, goal, notes and instructions from `hint` upwards; page text and changes from `text` upwards; vision facts at `facts`; a sentence about the two images at `images`). `buildNarrationMessages` returns the system message, two generic example exchanges (user text and the JSON answer, built with the same builder at the same level, text-only at `images`), and the real user message; at level `images` the real user message is a list of parts: before image, after image, text. `formatMessages` and `estimateTokens` are for `pdg brief`.
-**Target File:** `src/ai/prompt.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { imageDataUrl } from '../stages/llm-check';
-import type { Brief, Level, Position } from './brief';
-import type { ChatMessage, ContentPart } from './llm';
-
-interface Includes {
-  context: boolean;
-  hint: boolean;
-  text: boolean;
-  facts: boolean;
-  images: boolean;
-}
-
-export function includesFor(level: Level): Includes {
-  return {
-    context: level !== 'steps',
-    hint: level !== 'steps',
-    text: level === 'text' || level === 'facts' || level === 'images',
-    facts: level === 'facts',
-    images: level === 'images',
-  };
-}
-
-export function systemPrompt(b: Brief): string {
-  return [
-    'You write the spoken narration for a product demo video, one scene at a time.',
-    'Rules:',
-    `- Style: ${b.style}`,
-    `- Between ${b.minChars} and ${b.maxChars} characters.`,
-    '- Plain text in one paragraph: no markdown, no lists, no emoji, no quotation marks around the text.',
-    '- Say what the viewer sees and why it matters. Do not read button labels out one by one and never mention selectors, code or element names.',
-    '- Use only what the scene information shows. Do not invent features, numbers or results.',
-    '- Continue naturally from the previous narration; do not repeat it and do not greet again unless this is the first scene.',
-    'Answer with a JSON object: {"narration": "<text>"}',
-  ].join('\n');
-}
-
-function positionSentence(position: Position): string {
-  if (position === 'only') return 'This is the only scene of the demo.';
-  if (position === 'first') return 'This is the first scene of the demo.';
-  if (position === 'last') return 'This is the last scene of the demo.';
-  return '';
-}
-
-export function userText(b: Brief, level: Level): string {
-  const inc = includesFor(level);
-  const lines: string[] = [];
-  if (b.title) lines.push(`Product: ${b.title}`);
-  if (b.description) lines.push(`About: ${b.description}`);
-  if (inc.context && b.context) lines.push(`Background: ${b.context}`);
-  if (b.previous.length > 0) {
-    lines.push('', 'Previous narration:');
-    for (const p of b.previous) lines.push(`- ${p.id}: ${p.narration}`);
-  }
-  const sentence = positionSentence(b.position);
-  lines.push('', `Scene "${b.sceneId}".${sentence === '' ? '' : ' ' + sentence}`);
-  if (inc.hint && b.ai?.hint) lines.push(`Goal: ${b.ai.hint}`);
-  if (inc.hint && b.ai?.context) lines.push(`Notes: ${b.ai.context}`);
-  if (inc.hint && b.ai?.instructions) lines.push(`Extra instructions: ${b.ai.instructions}`);
-
-  lines.push('', 'What the person does in this scene:');
-  if (b.steps.length === 0) lines.push('(no steps)');
-  else b.steps.forEach((step, i) => lines.push(`${i + 1}. ${step}`));
-
-  if (inc.text && b.textAfter !== null) lines.push('', 'Page text at the end of the scene:', b.textAfter);
-  if (inc.text && b.change !== null && (b.change.added.length > 0 || b.change.removed.length > 0)) {
-    lines.push('', 'What changed on the page during the scene:');
-    if (b.change.added.length > 0) lines.push('Added:', ...b.change.added.map((l) => `+ ${l}`));
-    if (b.change.removed.length > 0) lines.push('Removed:', ...b.change.removed.map((l) => `- ${l}`));
-    if (b.change.truncated) lines.push('(more changes not shown)');
-  }
-  if (inc.facts && b.facts !== null) {
-    lines.push('', 'Seen on the screenshots:', ...b.facts.facts.map((f) => `- ${f}`), `Change: ${b.facts.change}`);
-  }
-  if (inc.images && b.images !== null) {
-    lines.push('', 'The first image shows the page before the scene and the second image shows it after the scene.');
-  }
-  lines.push('', `Write the narration for scene "${b.sceneId}".`);
-  return lines.join('\n');
-}
-
-function userMessage(b: Brief, level: Level, loadImage: (path: string) => string): ChatMessage {
-  const text = userText(b, level);
-  if (includesFor(level).images && b.images !== null) {
-    const parts: ContentPart[] = [
-      { type: 'image_url', image_url: { url: loadImage(b.images.before) } },
-      { type: 'image_url', image_url: { url: loadImage(b.images.after) } },
-      { type: 'text', text },
-    ];
-    return { role: 'user', content: parts };
-  }
-  return { role: 'user', content: text };
-}
-
-function exampleBriefs(b: Brief): { brief: Brief; narration: string }[] {
-  const base = {
-    title: 'Notes',
-    description: 'A simple note-taking web app.',
-    context: undefined,
-    style: b.style,
-    minChars: b.minChars,
-    maxChars: b.maxChars,
-    facts: null,
-    images: null,
-  };
-  const first: Brief = {
-    ...base,
-    sceneId: 'create-note',
-    position: 'first',
-    steps: ['click button "New note"', 'fill textbox "Title" with "Groceries"', 'click button "Save"'],
-    ai: { hint: 'Create a first note and save it' },
-    textAfter: 'Notes\nGroceries\nMilk, eggs, bread\nJust now',
-    change: { added: ['Groceries', 'Milk, eggs, bread', 'Just now'], removed: ['No notes yet'], truncated: false },
-    previous: [],
-  };
-  const firstNarration =
-    'Let us start by creating a note. We give it a title and some text, save it, and it appears in the list straight away.';
-  const last: Brief = {
-    ...base,
-    sceneId: 'search',
-    position: 'last',
-    steps: ['click field "Search notes"', 'fill field "Search notes" with "Gro"'],
-    ai: { hint: 'Use the search box to find a note' },
-    textAfter: 'Notes\nGroceries',
-    change: { added: [], removed: ['Meeting notes', 'Reading list'], truncated: false },
-    previous: [{ id: 'create-note', narration: firstNarration }],
-  };
-  const lastNarration =
-    'Once the list grows, search helps. Typing a few letters filters the list down to the matching notes.';
-  return [
-    { brief: first, narration: firstNarration },
-    { brief: last, narration: lastNarration },
-  ];
-}
-
-export function buildNarrationMessages(
-  brief: Brief,
-  level: Level,
-  loadImage: (path: string) => string = imageDataUrl,
-): ChatMessage[] {
-  const exampleLevel: Level = level === 'images' ? 'text' : level;
-  const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(brief) }];
-  for (const example of exampleBriefs(brief)) {
-    messages.push(
-      { role: 'user', content: userText(example.brief, exampleLevel) },
-      { role: 'assistant', content: JSON.stringify({ narration: example.narration }) },
-    );
-  }
-  messages.push(userMessage(brief, level, loadImage));
-  return messages;
-}
-
-export function formatMessages(messages: ChatMessage[]): string {
-  return messages
-    .map((m) => {
-      const body =
-        typeof m.content === 'string'
-          ? m.content
-          : m.content
-              .map((p) => (p.type === 'text' ? p.text : p.type === 'image_url' ? '<image attached>' : '<audio attached>'))
-              .join('\n');
-      return `[${m.role}]\n${body}`;
-    })
-    .join('\n\n');
-}
-
-export function estimateTokens(messages: ChatMessage[]): { textTokens: number; images: number } {
-  let chars = 0;
-  let images = 0;
-  for (const m of messages) {
-    if (typeof m.content === 'string') {
-      chars += m.content.length;
-      continue;
-    }
-    for (const part of m.content) {
-      if (part.type === 'text') chars += part.text.length;
-      else images += 1;
-    }
-  }
-  return { textTokens: Math.ceil(chars / 4), images };
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 11: tests/ai-prompt.test.ts
-
-**Context:** Tests for the template at every level.
-**Target File:** `tests/ai-prompt.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import type { Brief } from '../src/ai/brief';
-import { buildNarrationMessages, estimateTokens, formatMessages, systemPrompt, userText } from '../src/ai/prompt';
-
-const brief: Brief = {
-  sceneId: 'dates',
-  position: 'middle',
-  title: 'GSC Insight',
-  description: 'A tool that analyses Search Console exports.',
-  context: 'Dates can be compared with the previous period.',
-  style: 'Friendly and concise.',
-  minChars: 30,
-  maxChars: 220,
-  steps: ['click button "Custom Range..."', 'click button "Apply"'],
-  ai: { hint: 'Pick September as the range', context: 'The range is shown on the button.', instructions: 'One sentence.' },
-  textAfter: 'Report\nSeptember 2026',
-  change: { added: ['September 2026'], removed: ['Last 30 days'], truncated: true },
-  facts: { facts: ['A date picker is closed', 'The range button shows September'], change: 'The range changed.' },
-  images: { before: '/x/before.jpg', after: '/x/after.jpg' },
-  previous: [{ id: 'intro', narration: 'Welcome to the tool.' }],
-};
-
-describe('systemPrompt', () => {
-  it('contains the style, the limits and the answer format', () => {
-    const text = systemPrompt(brief);
-    expect(text).toContain('Style: Friendly and concise.');
-    expect(text).toContain('Between 30 and 220 characters.');
-    expect(text).toContain('{"narration": "<text>"}');
-  });
-});
-
-describe('userText by level', () => {
-  it('steps: title, previous narration and steps only', () => {
-    const text = userText(brief, 'steps');
-    expect(text).toContain('Product: GSC Insight');
-    expect(text).toContain('- intro: Welcome to the tool.');
-    expect(text).toContain('1. click button "Custom Range..."');
-    for (const missing of ['Background:', 'Goal:', 'Notes:', 'Extra instructions:', 'Page text', 'What changed', 'Seen on']) {
-      expect(text).not.toContain(missing);
-    }
-  });
-
-  it('hint: adds the background and the scene goal, notes and instructions', () => {
-    const text = userText(brief, 'hint');
-    expect(text).toContain('Background: Dates can be compared with the previous period.');
-    expect(text).toContain('Goal: Pick September as the range');
-    expect(text).toContain('Notes: The range is shown on the button.');
-    expect(text).toContain('Extra instructions: One sentence.');
-    expect(text).not.toContain('Page text');
-  });
-
-  it('text: adds the page text and the changes', () => {
-    const text = userText(brief, 'text');
-    expect(text).toContain('Page text at the end of the scene:\nReport\nSeptember 2026');
-    expect(text).toContain('Added:\n+ September 2026');
-    expect(text).toContain('Removed:\n- Last 30 days');
-    expect(text).toContain('(more changes not shown)');
-    expect(text).not.toContain('Seen on the screenshots');
-  });
-
-  it('facts: adds what the vision model saw', () => {
-    const text = userText(brief, 'facts');
-    expect(text).toContain('Seen on the screenshots:\n- A date picker is closed\n- The range button shows September\nChange: The range changed.');
-  });
-
-  it('names the position of the scene', () => {
-    expect(userText({ ...brief, position: 'first' }, 'steps')).toContain('Scene "dates". This is the first scene of the demo.');
-    expect(userText({ ...brief, position: 'last' }, 'steps')).toContain('This is the last scene of the demo.');
-    expect(userText({ ...brief, position: 'only' }, 'steps')).toContain('This is the only scene of the demo.');
-    expect(userText(brief, 'steps')).toContain('Scene "dates".\n');
-  });
-});
-
-describe('buildNarrationMessages', () => {
-  it('has the system message, two example exchanges with JSON answers, and the real question', () => {
-    const messages = buildNarrationMessages(brief, 'text');
-    expect(messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user', 'assistant', 'user']);
-    for (const index of [2, 4]) {
-      const answer = JSON.parse(messages[index].content as string);
-      expect(typeof answer.narration).toBe('string');
-    }
-    expect(messages[5].content).toBe(userText(brief, 'text'));
-  });
-
-  it('attaches both screenshots at level images and keeps the examples text-only', () => {
-    const messages = buildNarrationMessages(brief, 'images', (p) => `data:image/jpeg;base64,${p}`);
-    const last = messages[5].content as { type: string; image_url?: { url: string }; text?: string }[];
-    expect(last.map((p) => p.type)).toEqual(['image_url', 'image_url', 'text']);
-    expect(last[0].image_url?.url).toBe('data:image/jpeg;base64,/x/before.jpg');
-    expect(last[2].text).toContain('The first image shows the page before the scene');
-    expect(typeof messages[1].content).toBe('string');
-  });
-});
-
-describe('formatMessages and estimateTokens', () => {
-  it('prints roles and image markers and counts images', () => {
-    const messages = buildNarrationMessages(brief, 'images', () => 'data:x');
-    const text = formatMessages(messages);
-    expect(text).toContain('[system]');
-    expect(text).toContain('<image attached>');
-    const estimate = estimateTokens(messages);
-    expect(estimate.images).toBe(2);
-    expect(estimate.textTokens).toBeGreaterThan(100);
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/ai-prompt.test.ts` → `9 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 12: src/ai/checks.ts
-
-**Context:** The quality checks.
-- `hardProblems(text, { minChars, maxChars })`: too short, too long, line breaks, markdown (`*`, `_`, backtick, `#`, list bullets or numbers at the start), emoji, wrapped in quotation marks, placeholders (`TODO`, `lorem ipsum`, `...`), code or selector talk (braces, angle brackets, `=>`, `::`, `nth-child`, `locator`, `selector`, the word `div`, class-like `.btn-ghost`).
-- `softProblems(text, brief)`: no content word shared with the scene's grounding words (quoted labels in the steps, the scene's hint and notes, added and removed page-text lines, vision facts); numbers in the narration that appear nowhere in the scene information (steps, hint, notes, title, description, background, page text, changes, facts, previous narrations); starts with the same three words as the previous narration; word overlap with the previous narration above 0.5.
-- `jaccard`, `contentWords` (lowercase words of 3+ letters without stop words and numbers) are shared with the evaluation.
-**Target File:** `src/ai/checks.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
+Instruction: replace the entire content with exactly this.
 ```ts
 import type { Brief } from './brief';
+import { EXAMPLE_TOPIC_WORDS } from './prompt';
 
 const STOP = new Set([
   'the', 'and', 'for', 'that', 'with', 'this', 'from', 'are', 'you', 'your', 'have', 'was', 'will', 'what', 'when',
@@ -946,13 +144,13 @@ function numbersIn(text: string): string[] {
   return (text.match(/\d[\d,.]*\d|\d/g) ?? []).map((n) => n.replace(/,/g, ''));
 }
 
-function allowedNumbers(b: Brief): Set<string> {
+function sceneTexts(b: Brief): string[] {
   const texts: string[] = [...b.steps, b.title ?? '', b.description ?? '', b.context ?? '', b.textAfter ?? ''];
   if (b.ai) texts.push(b.ai.hint ?? '', b.ai.context ?? '', b.ai.instructions ?? '');
   if (b.change) texts.push(...b.change.added, ...b.change.removed);
   if (b.facts) texts.push(...b.facts.facts, b.facts.change);
   for (const p of b.previous) texts.push(p.narration);
-  return new Set(texts.flatMap(numbersIn));
+  return texts;
 }
 
 export function softProblems(text: string, b: Brief): string[] {
@@ -964,9 +162,17 @@ export function softProblems(text: string, b: Brief): string[] {
     problems.push('does not refer to anything from this scene');
   }
 
-  const allowed = allowedNumbers(b);
+  const texts = sceneTexts(b);
+  const allowed = new Set<string>(texts.flatMap(numbersIn));
   for (const n of new Set(numbersIn(text))) {
     if (!allowed.has(n)) problems.push(`mentions the number ${n}, which is not in the scene information`);
+  }
+
+  const vocabulary = new Set(texts.flatMap(contentWords));
+  for (const word of EXAMPLE_TOPIC_WORDS) {
+    if (narrationWords.has(word) && !vocabulary.has(word)) {
+      problems.push(`mentions "${word}", which comes from the prompt examples and not from this scene`);
+    }
   }
 
   const previous = b.previous[b.previous.length - 1];
@@ -988,1581 +194,765 @@ export function narrationProblems(text: string, b: Brief): { hard: string[]; sof
 }
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-checks.test.ts tests/ai-narration.test.ts tests/ai-eval.test.ts` → `23 passed`.
 
 ---
 
-## Prompt 13: tests/ai-checks.test.ts
+## Prompt 4: tests/ai-prompt-isolation.test.ts
 
-**Context:** Tests for the hard and soft checks.
-**Target File:** `tests/ai-checks.test.ts` (new)
+**Context:** Tests for the example isolation, the missing-product line and the warning.
+**Target File:** `tests/ai-prompt-isolation.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
 import { describe, it, expect } from 'vitest';
-import type { Brief } from '../src/ai/brief';
-import { contentWords, hardProblems, jaccard, narrationProblems, softProblems } from '../src/ai/checks';
+import { productWarning, type Brief } from '../src/ai/brief';
+import { buildNarrationMessages, systemPrompt, userText } from '../src/ai/prompt';
+import { resolveConfig } from '../src/schemas/index';
 
 const brief: Brief = {
   sceneId: 'dates',
   position: 'middle',
-  title: 'GSC Insight',
-  description: 'A tool for Search Console exports.',
-  context: undefined,
-  style: 'Friendly.',
-  minChars: 30,
-  maxChars: 220,
-  steps: ['click button "Custom Range..."', 'click button "Apply"'],
-  ai: { hint: 'Pick the date range' },
-  textAfter: 'Report\nSeptember 2026',
-  change: { added: ['September 2026'], removed: ['Last 30 days'], truncated: false },
-  facts: null,
-  images: null,
-  previous: [{ id: 'intro', narration: 'Welcome to the tool, where we explore Search Console data.' }],
-};
-
-const GOOD = 'We choose a custom date range and apply it, so the report covers September 2026.';
-
-describe('hardProblems', () => {
-  it('accepts a clean narration', () => {
-    expect(hardProblems(GOOD, brief)).toEqual([]);
-  });
-
-  it('reports each violated rule', () => {
-    const cases: [string, string][] = [
-      ['Too short.', 'too short'],
-      ['x'.repeat(230), 'too long'],
-      ['First line of the narration here.\nSecond line of the narration.', 'one paragraph'],
-      ['We pick the **date range** and apply it to the whole report.', 'markdown'],
-      ['We pick the date range and apply it to the whole report \u{1F389}', 'emoji'],
-      ['"We pick the date range and apply it to the whole report."', 'quotation marks'],
-      ['We pick the date range, TODO: finish this sentence later on.', 'placeholders'],
-      ['We click the locator for the date range button and apply it.', 'selectors'],
-      ['We open .btn-ghost and then apply the date range to the report.', 'selectors'],
-    ];
-    for (const [text, expected] of cases) {
-      expect(hardProblems(text, brief).join(' | '), text).toContain(expected);
-    }
-  });
-});
-
-describe('softProblems', () => {
-  it('accepts a grounded narration', () => {
-    expect(softProblems(GOOD, brief)).toEqual([]);
-  });
-
-  it('flags a narration that is not about the scene and numbers that are not in the scene information', () => {
-    const off = softProblems('Everything here is calm and tidy, with 12 reports ready to read.', brief);
-    expect(off).toContain('does not refer to anything from this scene');
-    expect(off).toContain('mentions the number 12, which is not in the scene information');
-  });
-
-  it('flags a narration that repeats the previous one', () => {
-    const same = softProblems('Welcome to the tool, where we explore Search Console range data.', brief);
-    expect(same).toContain('starts like the previous narration');
-    expect(same).toContain('is very similar to the previous narration');
-  });
-});
-
-describe('helpers', () => {
-  it('contentWords drops stop words, short words and numbers; jaccard compares sets', () => {
-    expect(contentWords('The 12 date ranges and an ox')).toEqual(['date', 'ranges']);
-    expect(jaccard(new Set(['a', 'b']), new Set(['b', 'c']))).toBeCloseTo(1 / 3);
-    expect(jaccard(new Set(), new Set())).toBe(0);
-    expect(narrationProblems(GOOD, brief)).toEqual({ hard: [], soft: [] });
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/ai-checks.test.ts` → `6 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 14: src/ai/narration.ts
-
-**Context:** The generator and the vision facts stage.
-- `generateNarration(client, brief, level, opts)`: messages from `buildNarrationMessages`; the JSON schema sent to the server is `{ narration: string with minLength/maxLength }`; the answer is validated with the hard rules (every problem becomes an issue, so the model is asked again with the problem list); returns the trimmed narration, attempts, soft problems, token counts and latency.
-- `observeFacts(client, brief, opts)`: the vision stage for level `facts`: system prompt "Answer questions about the provided images. Base every answer only on what can be seen. Answer with JSON only.", user parts: before image, after image, text asking for `{ "facts": [...up to 6...], "change": "..." }`. Results are cached by a hash of both images, the hint and a model key through an optional cache (the evaluation uses a file cache).
-**Target File:** `src/ai/narration.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { createHash } from 'node:crypto';
-import { z } from 'zod';
-import { imageDataUrl } from '../stages/llm-check';
-import type { Brief, FactsResult, Level } from './brief';
-import { hardProblems, softProblems } from './checks';
-import { chatJson, toJsonSchema, type LlmClient } from './llm';
-import { buildNarrationMessages } from './prompt';
-
-export interface GenerateOptions {
-  retries?: number;
-  loadImage?: (path: string) => string;
-}
-
-export interface GeneratedNarration {
-  narration: string;
-  attempts: number;
-  soft: string[];
-  promptTokens: number;
-  completionTokens: number;
-  latencyMs: number;
-}
-
-export async function generateNarration(
-  client: LlmClient,
-  brief: Brief,
-  level: Level,
-  opts: GenerateOptions = {},
-): Promise<GeneratedNarration> {
-  const forServer = z.object({ narration: z.string().min(brief.minChars).max(brief.maxChars) });
-  const validating = z.object({ narration: z.string() }).superRefine((value, ctx) => {
-    for (const problem of hardProblems(value.narration, brief)) {
-      ctx.addIssue({ code: 'custom', message: problem, path: ['narration'] });
-    }
-  });
-
-  const started = Date.now();
-  const result = await chatJson(client, {
-    messages: buildNarrationMessages(brief, level, opts.loadImage),
-    schema: validating,
-    jsonSchema: toJsonSchema(forServer),
-    name: 'narration',
-    retries: opts.retries,
-  });
-  const narration = result.value.narration.trim();
-  return {
-    narration,
-    attempts: result.attempts,
-    soft: softProblems(narration, brief),
-    promptTokens: result.promptTokens,
-    completionTokens: result.completionTokens,
-    latencyMs: Date.now() - started,
-  };
-}
-
-export interface FactsCache {
-  get(key: string): FactsResult | undefined;
-  set(key: string, value: FactsResult): void;
-}
-
-export interface FactsOptions {
-  retries?: number;
-  loadImage?: (path: string) => string;
-  cache?: FactsCache;
-  modelKey?: string;
-}
-
-const FactsSchema = z.object({
-  facts: z.array(z.string().min(1).max(160)).min(1).max(6),
-  change: z.string().min(1).max(240),
-});
-
-const FACTS_SYSTEM =
-  'Answer questions about the provided images. Base every answer only on what can be seen. Answer with JSON only.';
-
-export async function observeFacts(client: LlmClient, brief: Brief, opts: FactsOptions = {}): Promise<FactsResult> {
-  if (brief.images === null) throw new Error(`scene "${brief.sceneId}" has no screenshots`);
-  const load = opts.loadImage ?? imageDataUrl;
-  const before = load(brief.images.before);
-  const after = load(brief.images.after);
-  const key = createHash('sha256')
-    .update([before, after, brief.ai?.hint ?? '', opts.modelKey ?? ''].join('\n'))
-    .digest('hex');
-  const cached = opts.cache?.get(key);
-  if (cached !== undefined) return cached;
-
-  const goal = brief.ai?.hint ? ` The goal of the scene is: ${brief.ai.hint}.` : '';
-  const result = await chatJson(client, {
-    messages: [
-      { role: 'system', content: FACTS_SYSTEM },
-      {
-        role: 'user',
-        content: [
-          { type: 'image_url', image_url: { url: before } },
-          { type: 'image_url', image_url: { url: after } },
-          {
-            type: 'text',
-            text:
-              `The first image shows an application before a scene and the second image shows it after the scene.${goal} ` +
-              'Reply with a JSON object with "facts": up to 6 short statements about visible labels, values and controls that matter for this scene, ' +
-              'and "change": one sentence describing what changed between the two images.',
-          },
-        ],
-      },
-    ],
-    schema: FactsSchema,
-    name: 'facts',
-    retries: opts.retries,
-  });
-  opts.cache?.set(key, result.value);
-  return result.value;
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 15: tests/ai-narration.test.ts
-
-**Context:** Tests with a scripted client.
-**Target File:** `tests/ai-narration.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import type { Brief } from '../src/ai/brief';
-import type { ChatRequest, ChatResponse, LlmClient } from '../src/ai/llm';
-import { generateNarration, observeFacts } from '../src/ai/narration';
-import type { FactsResult } from '../src/ai/brief';
-
-class ScriptedClient implements LlmClient {
-  requests: ChatRequest[] = [];
-  private answers: string[];
-  constructor(answers: string[]) {
-    this.answers = [...answers];
-  }
-  async chat(req: ChatRequest): Promise<ChatResponse> {
-    this.requests.push(req);
-    return { content: this.answers.shift() as string, promptTokens: 10, completionTokens: 5 };
-  }
-}
-
-const brief: Brief = {
-  sceneId: 'dates',
-  position: 'middle',
-  title: 'GSC Insight',
+  title: undefined,
   description: undefined,
   context: undefined,
   style: 'Friendly.',
   minChars: 30,
   maxChars: 220,
   steps: ['click button "Apply"'],
-  ai: { hint: 'Apply the date range' },
+  ai: null,
   textAfter: null,
   change: null,
   facts: null,
-  images: { before: '/x/before.jpg', after: '/x/after.jpg' },
+  images: null,
   previous: [],
 };
 
-const GOOD = 'We apply the date range and the report updates with the new period.';
-const answer = (narration: string): string => JSON.stringify({ narration });
-
-describe('generateNarration', () => {
-  it('returns the narration, the attempts and no soft problems for a good answer', async () => {
-    const client = new ScriptedClient([answer(GOOD)]);
-    const result = await generateNarration(client, brief, 'hint');
-    expect(result).toMatchObject({ narration: GOOD, attempts: 1, soft: [], promptTokens: 10, completionTokens: 5 });
+describe('example isolation', () => {
+  it('the system prompt says that the examples are about a different product', () => {
+    expect(systemPrompt(brief)).toContain('The examples below are about a different product.');
   });
 
-  it('sends a JSON schema with the length limits', async () => {
-    const client = new ScriptedClient([answer(GOOD)]);
-    await generateNarration(client, brief, 'hint');
-    const request = client.requests[0];
-    expect(request.jsonSchema?.name).toBe('narration');
-    expect((request.jsonSchema?.schema as any).properties.narration).toMatchObject({
-      type: 'string',
-      minLength: 30,
-      maxLength: 220,
-    });
+  it('every example turn is labelled', () => {
+    const messages = buildNarrationMessages(brief, 'steps');
+    for (const index of [1, 3]) {
+      expect(String(messages[index].content)).toMatch(/^Example \(a different product, only to show the format and the length\):\n\n/);
+    }
+    expect(String(messages[5].content)).not.toContain('Example (');
   });
 
-  it('asks again with the list of problems when a hard rule is violated', async () => {
-    const client = new ScriptedClient([answer('Too short.'), answer(GOOD)]);
-    const result = await generateNarration(client, brief, 'hint');
-    expect(result.attempts).toBe(2);
-    const repair = client.requests[1].messages[client.requests[1].messages.length - 1];
-    expect(String(repair.content)).toContain('too short');
-  });
-
-  it('reports soft problems without asking again', async () => {
-    const client = new ScriptedClient([answer('Everything here is calm and tidy, with plenty to read.')]);
-    const result = await generateNarration(client, brief, 'hint');
-    expect(result.attempts).toBe(1);
-    expect(result.soft).toContain('does not refer to anything from this scene');
-  });
-
-  it('attaches the screenshots at level images', async () => {
-    const client = new ScriptedClient([answer(GOOD)]);
-    await generateNarration(client, brief, 'images', { loadImage: (p) => `data:${p}` });
-    const messages = client.requests[0].messages;
-    const last = messages[messages.length - 1].content as { type: string }[];
-    expect(last.map((p) => p.type)).toEqual(['image_url', 'image_url', 'text']);
+  it('says so when the product is not specified', () => {
+    expect(userText(brief, 'steps')).toContain('Product: not specified; write only about what the scene information shows.');
+    expect(userText({ ...brief, title: 'GSC Insight' }, 'steps')).not.toContain('not specified');
   });
 });
 
-describe('observeFacts', () => {
-  const facts = '{"facts":["A range button","A closed picker"],"change":"The range changed."}';
-
-  it('sends both images and the goal and returns the facts', async () => {
-    const client = new ScriptedClient([facts]);
-    const result = await observeFacts(client, brief, { loadImage: (p) => `data:${p}` });
-    expect(result).toEqual({ facts: ['A range button', 'A closed picker'], change: 'The range changed.' });
-    const user = client.requests[0].messages[1].content as { type: string; text?: string }[];
-    expect(user.map((p) => p.type)).toEqual(['image_url', 'image_url', 'text']);
-    expect(user[2].text).toContain('The goal of the scene is: Apply the date range.');
-  });
-
-  it('uses the cache for the same images and goal', async () => {
-    const store = new Map<string, FactsResult>();
-    const cache = { get: (k: string) => store.get(k), set: (k: string, v: FactsResult) => void store.set(k, v) };
-    const client = new ScriptedClient([facts]);
-    const first = await observeFacts(client, brief, { loadImage: (p) => `data:${p}`, cache });
-    const second = await observeFacts(client, brief, { loadImage: (p) => `data:${p}`, cache });
-    expect(second).toEqual(first);
-    expect(client.requests).toHaveLength(1);
+describe('productWarning', () => {
+  it('warns only when neither title nor description is set', () => {
+    expect(productWarning(resolveConfig({}))).toContain('ai.title and ai.description are not set');
+    expect(productWarning(resolveConfig({ ai: { title: 'GSC' } }))).toBeNull();
+    expect(productWarning(resolveConfig({ ai: { description: 'A tool' } }))).toBeNull();
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/ai-narration.test.ts` → `7 passed`; `npx tsc --noEmit` → no output.
+**Verify:** `npx vitest run tests/ai-prompt-isolation.test.ts` → `4 passed`.
 
 ---
 
-## Prompt 16: src/ai/eval.ts
+## Prompt 5: tests/ai-checks-leakage.test.ts
 
-**Context:** The evaluation harness core.
-- `EvalFixtureSchema`: `{ name, title?, description?, context?, scenes: [{ id, steps, ai?, textBefore?, textAfter?, reference? }] }`.
-- `runEval`: for every level and run, the scenes are generated in order, each run with its own chain of previous narrations (a failed scene continues with its reference if it has one); the `facts` level calls the vision client first (cached) and needs screenshots; `images` needs screenshots. Every scene gives one `EvalRecord`.
-- `summarizeEval`: per level: scenes, `okRate` (generation succeeded within the retries), `firstTryRate`, `softRate`, averages (attempts, latency, completion tokens), average word overlap with the reference, the verdict and the three most common problems (numbers in messages are replaced by `N`).
-- `verdictFor`: GOOD when ok rate is at least 95% and first-try rate at least 60%; USABLE when ok rate is at least 80%; otherwise INADEQUATE.
-- `formatEvalSummary` prints the table; `renderEvalReport` makes the markdown report with every narration next to its reference.
-**Target File:** `src/ai/eval.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { z } from 'zod';
-import { AiSceneSchema, type Config } from '../schemas/index';
-import { assembleBrief, type Level } from './brief';
-import { contentWords, jaccard } from './checks';
-import type { LlmClient } from './llm';
-import { generateNarration, observeFacts, type FactsCache } from './narration';
-import type { EvalScene } from './scenes';
-
-export const EvalFixtureSchema = z.object({
-  name: z.string().min(1),
-  title: z.string().optional(),
-  description: z.string().optional(),
-  context: z.string().optional(),
-  scenes: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        steps: z.array(z.string()),
-        ai: AiSceneSchema.nullable().optional(),
-        textBefore: z.string().nullable().optional(),
-        textAfter: z.string().nullable().optional(),
-        reference: z.string().nullable().optional(),
-      }),
-    )
-    .min(1),
-});
-
-export type EvalFixture = z.output<typeof EvalFixtureSchema>;
-
-export interface EvalRecord {
-  level: Level;
-  run: number;
-  sceneId: string;
-  ok: boolean;
-  attempts: number;
-  latencyMs: number;
-  completionTokens: number;
-  narration: string | null;
-  soft: string[];
-  error: string | null;
-  reference: string | null;
-  overlap: number | null;
-}
-
-export interface RunEvalOptions {
-  client: LlmClient;
-  visionClient?: LlmClient;
-  config: Config;
-  scenes: EvalScene[];
-  levels: Level[];
-  runs: number;
-  retries?: number;
-  loadImage?: (path: string) => string;
-  factsCache?: FactsCache;
-  modelKey?: string;
-  onProgress?: (line: string) => void;
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
-export function wordOverlap(a: string, b: string): number {
-  return round2(jaccard(new Set(contentWords(a)), new Set(contentWords(b))));
-}
-
-export async function runEval(o: RunEvalOptions): Promise<EvalRecord[]> {
-  const records: EvalRecord[] = [];
-  for (const level of o.levels) {
-    for (let run = 1; run <= o.runs; run++) {
-      const previous: { id: string; narration: string }[] = [];
-      for (let i = 0; i < o.scenes.length; i++) {
-        const scene = o.scenes[i];
-        const brief = assembleBrief(o.config, scene, i, o.scenes.length, previous);
-        const started = Date.now();
-        const base = { level, run, sceneId: scene.id, reference: scene.reference };
-        try {
-          if ((level === 'facts' || level === 'images') && scene.images === null) {
-            throw new Error('no screenshots for this scene (run "pdg observe")');
-          }
-          if (level === 'facts') {
-            if (o.visionClient === undefined) throw new Error('no vision client configured');
-            brief.facts = await observeFacts(o.visionClient, brief, {
-              retries: o.retries,
-              loadImage: o.loadImage,
-              cache: o.factsCache,
-              modelKey: o.modelKey,
-            });
-          }
-          const result = await generateNarration(o.client, brief, level, {
-            retries: o.retries,
-            loadImage: o.loadImage,
-          });
-          previous.push({ id: scene.id, narration: result.narration });
-          records.push({
-            ...base,
-            ok: true,
-            attempts: result.attempts,
-            latencyMs: Date.now() - started,
-            completionTokens: result.completionTokens,
-            narration: result.narration,
-            soft: result.soft,
-            error: null,
-            overlap: scene.reference !== null ? wordOverlap(result.narration, scene.reference) : null,
-          });
-          o.onProgress?.(`${level} run ${run} ${scene.id}: ok`);
-        } catch (e) {
-          records.push({
-            ...base,
-            ok: false,
-            attempts: 0,
-            latencyMs: Date.now() - started,
-            completionTokens: 0,
-            narration: null,
-            soft: [],
-            error: (e as Error).message,
-            overlap: null,
-          });
-          if (scene.reference !== null) previous.push({ id: scene.id, narration: scene.reference });
-          o.onProgress?.(`${level} run ${run} ${scene.id}: failed`);
-        }
-      }
-    }
-  }
-  return records;
-}
-
-export type Verdict = 'GOOD' | 'USABLE' | 'INADEQUATE';
-
-export function verdictFor(okRate: number, firstTryRate: number): Verdict {
-  if (okRate >= 0.95 && firstTryRate >= 0.6) return 'GOOD';
-  if (okRate >= 0.8) return 'USABLE';
-  return 'INADEQUATE';
-}
-
-export interface LevelSummary {
-  level: Level;
-  scenes: number;
-  okRate: number;
-  firstTryRate: number;
-  softRate: number;
-  avgAttempts: number;
-  avgLatencyMs: number;
-  avgCompletionTokens: number;
-  avgOverlap: number | null;
-  verdict: Verdict;
-  topProblems: [string, number][];
-}
-
-function normalizeProblem(message: string): string {
-  return message.replace(/\([^)]*\)/g, '').replace(/\d+/g, 'N').trim().slice(0, 80);
-}
-
-export function summarizeEval(records: EvalRecord[]): LevelSummary[] {
-  const levels = [...new Set(records.map((r) => r.level))];
-  return levels.map((level) => {
-    const rs = records.filter((r) => r.level === level);
-    const ok = rs.filter((r) => r.ok);
-    const rate = (n: number): number => (rs.length === 0 ? 0 : n / rs.length);
-    const avg = (xs: number[]): number => (xs.length === 0 ? 0 : xs.reduce((a, b) => a + b, 0) / xs.length);
-    const overlaps = ok.map((r) => r.overlap).filter((x): x is number => x !== null);
-    const counts = new Map<string, number>();
-    for (const r of rs) {
-      for (const message of [...(r.error !== null ? [r.error] : []), ...r.soft]) {
-        const key = normalizeProblem(message);
-        counts.set(key, (counts.get(key) ?? 0) + 1);
-      }
-    }
-    const okRate = rate(ok.length);
-    const firstTryRate = rate(ok.filter((r) => r.attempts === 1).length);
-    return {
-      level,
-      scenes: rs.length,
-      okRate,
-      firstTryRate,
-      softRate: rate(ok.filter((r) => r.soft.length > 0).length),
-      avgAttempts: round2(avg(ok.map((r) => r.attempts))),
-      avgLatencyMs: Math.round(avg(rs.map((r) => r.latencyMs))),
-      avgCompletionTokens: Math.round(avg(ok.map((r) => r.completionTokens))),
-      avgOverlap: overlaps.length > 0 ? round2(avg(overlaps)) : null,
-      verdict: verdictFor(okRate, firstTryRate),
-      topProblems: [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3),
-    };
-  });
-}
-
-export function formatEvalSummary(summaries: LevelSummary[]): string {
-  const pct = (x: number): string => `${Math.round(x * 100)}%`;
-  const row = (cells: string[]): string =>
-    [8, 7, 6, 10, 6, 9, 10, 7, 8]
-      .map((width, i) => cells[i].padEnd(width))
-      .join('  ')
-      .concat('  ', cells[9]);
-  const lines = [row(['level', 'scenes', 'ok', 'first-try', 'soft', 'attempts', 'latency', 'tokens', 'overlap', 'verdict'])];
-  for (const s of summaries) {
-    lines.push(
-      row([
-        s.level,
-        String(s.scenes),
-        pct(s.okRate),
-        pct(s.firstTryRate),
-        pct(s.softRate),
-        String(s.avgAttempts),
-        `${s.avgLatencyMs} ms`,
-        String(s.avgCompletionTokens),
-        s.avgOverlap === null ? '-' : String(s.avgOverlap),
-        s.verdict,
-      ]),
-    );
-  }
-  for (const s of summaries) {
-    if (s.topProblems.length > 0) {
-      lines.push(`  ${s.level}: ${s.topProblems.map(([message, n]) => `${n}x ${message}`).join('; ')}`);
-    }
-  }
-  return lines.join('\n');
-}
-
-export interface ReportMeta {
-  name: string;
-  writer: string;
-  vision: string | null;
-  runs: number;
-  date: string;
-}
-
-export function renderEvalReport(meta: ReportMeta, records: EvalRecord[]): string {
-  const summaries = summarizeEval(records);
-  const lines: string[] = [
-    `# Narration evaluation: ${meta.name}`,
-    '',
-    `- date: ${meta.date}`,
-    `- writer model: ${meta.writer}`,
-    ...(meta.vision !== null ? [`- vision model: ${meta.vision}`] : []),
-    `- runs per level: ${meta.runs}`,
-    '',
-    '```',
-    formatEvalSummary(summaries),
-    '```',
-    '',
-    'The numbers say whether the output is usable. Read the narrations below to judge the quality.',
-  ];
-  for (const s of summaries) {
-    lines.push('', `## Level: ${s.level} (${s.verdict})`);
-    const runs = [...new Set(records.filter((r) => r.level === s.level).map((r) => r.run))];
-    for (const run of runs) {
-      lines.push('', `### Run ${run}`);
-      for (const r of records.filter((x) => x.level === s.level && x.run === run)) {
-        if (r.ok) {
-          lines.push(`- **${r.sceneId}** (attempts ${r.attempts}, ${r.latencyMs} ms): ${r.narration}`);
-          for (const soft of r.soft) lines.push(`  - soft: ${soft}`);
-        } else {
-          lines.push(`- **${r.sceneId}**: FAILED: ${r.error}`);
-        }
-        if (r.reference !== null) lines.push(`  - reference: ${r.reference}`);
-      }
-    }
-  }
-  return lines.join('\n') + '\n';
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 17: tests/ai-eval.test.ts
-
-**Context:** Tests for the harness with function-driven clients (no server).
-**Target File:** `tests/ai-eval.test.ts` (new)
+**Context:** Tests for the new soft check.
+**Target File:** `tests/ai-checks-leakage.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
 import { describe, it, expect } from 'vitest';
-import type { ChatRequest, ChatResponse, LlmClient } from '../src/ai/llm';
-import type { FactsResult } from '../src/ai/brief';
-import {
-  formatEvalSummary,
-  renderEvalReport,
-  runEval,
-  summarizeEval,
-  verdictFor,
-  wordOverlap,
-  type EvalRecord,
-} from '../src/ai/eval';
-import type { EvalScene } from '../src/ai/scenes';
-import { resolveConfig } from '../src/schemas/index';
+import type { Brief } from '../src/ai/brief';
+import { softProblems } from '../src/ai/checks';
 
-class FnClient implements LlmClient {
-  requests: ChatRequest[] = [];
-  private fn: (req: ChatRequest, n: number) => string;
-  constructor(fn: (req: ChatRequest, n: number) => string) {
-    this.fn = fn;
-  }
-  async chat(req: ChatRequest): Promise<ChatResponse> {
-    this.requests.push(req);
-    return { content: this.fn(req, this.requests.length), promptTokens: 10, completionTokens: 7 };
-  }
-}
-
-const config = resolveConfig({});
-const narrationAnswer = (n: number): string =>
-  JSON.stringify({ narration: `In part ${n} we apply the filter and watch the table update.` });
-
-const scene = (id: string, over: Partial<EvalScene> = {}): EvalScene => ({
-  id,
-  steps: [`click button "${id}"`],
-  ai: { hint: `Use ${id}` },
-  textBefore: 'Table\nOld',
-  textAfter: 'Table\nNew',
+const brief: Brief = {
+  sceneId: 'grouping',
+  position: 'middle',
+  title: undefined,
+  description: undefined,
+  context: undefined,
+  style: 'Friendly.',
+  minChars: 30,
+  maxChars: 220,
+  steps: ['click button "Day"', 'click button "Week"'],
+  ai: { hint: 'Switch the grouping between days and weeks' },
+  textAfter: null,
+  change: null,
+  facts: null,
   images: null,
-  reference: null,
-  ...over,
-});
+  previous: [],
+};
 
-const record = (over: Partial<EvalRecord>): EvalRecord => ({
-  level: 'steps',
-  run: 1,
-  sceneId: 'a',
-  ok: true,
-  attempts: 1,
-  latencyMs: 1000,
-  completionTokens: 30,
-  narration: 'text',
-  soft: [],
-  error: null,
-  reference: null,
-  overlap: null,
-  ...over,
-});
+const TEXT = 'We organize your notes by time and switch between days and weeks.';
 
-describe('runEval', () => {
-  it('produces one record per level, run and scene and carries the previous narration forward', async () => {
-    const client = new FnClient((_req, n) => narrationAnswer(n));
-    const records = await runEval({
-      client,
-      config,
-      scenes: [scene('one'), scene('two')],
-      levels: ['steps', 'hint'],
-      runs: 2,
-    });
-    expect(records).toHaveLength(8);
-    expect(records.every((r) => r.ok && r.attempts === 1)).toBe(true);
-    const secondQuestion = client.requests[1].messages[client.requests[1].messages.length - 1];
-    expect(String(secondQuestion.content)).toContain('Previous narration:');
-    expect(String(secondQuestion.content)).toContain('In part 1 we apply the filter');
-  });
-
-  it('runs the vision stage first at level facts and passes the facts to the writer', async () => {
-    const writer = new FnClient((_req, n) => narrationAnswer(n));
-    const vision = new FnClient(() => '{"facts":["A table is shown"],"change":"The table changed."}');
-    const records = await runEval({
-      client: writer,
-      visionClient: vision,
-      config,
-      scenes: [scene('one', { images: { before: '/x/a.jpg', after: '/x/b.jpg' } })],
-      levels: ['facts'],
-      runs: 1,
-      loadImage: (p) => `data:${p}`,
-    });
-    expect(records[0].ok).toBe(true);
-    expect(vision.requests).toHaveLength(1);
-    const question = writer.requests[0].messages[writer.requests[0].messages.length - 1];
-    expect(String(question.content)).toContain('Seen on the screenshots:');
-  });
-
-  it('records a failure, keeps going and uses the reference as the previous narration', async () => {
-    const client = new FnClient((_req, n) => (n === 1 ? 'nope' : narrationAnswer(n)));
-    const records = await runEval({
-      client,
-      config,
-      scenes: [scene('one', { reference: 'Reference for one is here.' }), scene('two')],
-      levels: ['steps'],
-      runs: 1,
-      retries: 0,
-    });
-    expect(records[0].ok).toBe(false);
-    expect(records[0].error).toContain('did not give a valid answer');
-    expect(records[1].ok).toBe(true);
-    const secondQuestion = client.requests[1].messages[client.requests[1].messages.length - 1];
-    expect(String(secondQuestion.content)).toContain('- one: Reference for one is here.');
-  });
-
-  it('fails a scene without screenshots at level images', async () => {
-    const client = new FnClient(() => narrationAnswer(1));
-    const records = await runEval({ client, config, scenes: [scene('one')], levels: ['images'], runs: 1 });
-    expect(records[0].ok).toBe(false);
-    expect(records[0].error).toContain('no screenshots');
-    expect(client.requests).toHaveLength(0);
-  });
-});
-
-describe('summaries', () => {
-  it('summarizes rates, averages, overlap and the most common problems per level', () => {
-    const records = [
-      record({ attempts: 1, overlap: 0.4 }),
-      record({ attempts: 1, soft: ['mentions the number 12, which is not in the scene information'] }),
-      record({ attempts: 2, overlap: 0.2 }),
-      record({ ok: false, attempts: 0, narration: null, error: 'the model did not give a valid answer after 3 attempts: x' }),
-    ];
-    const [s] = summarizeEval(records);
-    expect(s).toMatchObject({
-      level: 'steps',
-      scenes: 4,
-      okRate: 0.75,
-      firstTryRate: 0.5,
-      softRate: 0.25,
-      avgAttempts: 1.33,
-      avgOverlap: 0.3,
-      verdict: 'INADEQUATE',
-    });
-    expect(s.topProblems.map(([message]) => message)).toEqual([
-      'mentions the number N, which is not in the scene information',
-      'the model did not give a valid answer after N attempts: x',
-    ]);
-  });
-
-  it('gives the verdicts at their boundaries', () => {
-    expect(verdictFor(0.96, 0.7)).toBe('GOOD');
-    expect(verdictFor(0.96, 0.5)).toBe('USABLE');
-    expect(verdictFor(0.8, 0.1)).toBe('USABLE');
-    expect(verdictFor(0.79, 1)).toBe('INADEQUATE');
-  });
-
-  it('measures the word overlap with a reference', () => {
-    expect(wordOverlap('We apply the filter to the table', 'We apply the filter to the table')).toBe(1);
-    expect(wordOverlap('Completely different words here', 'Nothing shared whatsoever today')).toBe(0);
-  });
-
-  it('formats a table with one row per level', () => {
-    const text = formatEvalSummary(
-      summarizeEval([record({ level: 'steps' }), record({ level: 'hint', attempts: 2 })]),
+describe('words that come from the examples', () => {
+  it('are flagged when the scene information does not contain them', () => {
+    expect(softProblems(TEXT, brief)).toContain(
+      'mentions "notes", which comes from the prompt examples and not from this scene',
     );
-    const rows = text.split('\n');
-    expect(rows[0].split(/\s+/)).toEqual(['level', 'scenes', 'ok', 'first-try', 'soft', 'attempts', 'latency', 'tokens', 'overlap', 'verdict']);
-    expect(rows[1].split(/\s+/)).toEqual(['steps', '1', '100%', '100%', '0%', '1', '1000', 'ms', '30', '-', 'GOOD']);
-    expect(rows[2].split(/\s+/)[0]).toBe('hint');
   });
 
-  it('renders a report with every narration next to its reference', () => {
-    const report = renderEvalReport(
-      { name: 'demo-a', writer: 'http://x/v1 model local', vision: null, runs: 1, date: '2026-11-02' },
-      [
-        record({ sceneId: 'one', narration: 'Generated text.', reference: 'My own text.' }),
-        record({ sceneId: 'two', ok: false, narration: null, error: 'boom' }),
-      ],
-    );
-    expect(report).toContain('# Narration evaluation: demo-a');
-    expect(report).toContain('## Level: steps (');
-    expect(report).toContain('- **one** (attempts 1, 1000 ms): Generated text.');
-    expect(report).toContain('  - reference: My own text.');
-    expect(report).toContain('- **two**: FAILED: boom');
-  });
-});
-
-describe('types', () => {
-  it('keeps FactsResult usable by callers', () => {
-    const facts: FactsResult = { facts: ['a'], change: 'b' };
-    expect(facts.facts).toHaveLength(1);
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/ai-eval.test.ts` → `10 passed`; `npx tsc --noEmit` → no output. If the "formats a table" expectations fail on spacing, paste the actual rows: the exact column layout is the most fragile part of this file.
-
----
-
-## Prompt 18: evals/narration/gsc-insight.json
-
-**Context:** Fixture built from the outline of your real GSC spec (steps exactly as `pdg outline` printed them). The `ai` hints are DRAFTS written by me from the scene ids and steps: edit them to your own words (the `hint` level depends on them). There are no page texts or references in this fixture; use `--demo gsc-demo` for those.
-**Target File:** `evals/narration/gsc-insight.json` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file (and folders) with exactly this content.
-```json
-{
-  "name": "gsc-insight",
-  "title": "GSC Insight",
-  "description": "A browser tool that analyses Google Search Console exports: dates, grouping, page and query filters, and countries.",
-  "scenes": [
-    {
-      "id": "dates-intro",
-      "steps": [
-        "click button \"Last 30 Days\"",
-        "click button \"Custom Range...\"",
-        "select \"8\" in combobox",
-        "click button \"1\"",
-        "click button \"30\"",
-        "click button \"Apply\"",
-        "click button \"-09-01 → 2026-09-30\"",
-        "check checkbox \"Compare previous\""
-      ],
-      "ai": { "hint": "Pick the date range: choose a custom range for September and turn on the comparison with the previous period" }
-    },
-    {
-      "id": "grouping-intro",
-      "steps": ["click button \"Day\"", "click button \"Week\"", "click button \"Week\"", "click button \"Day\""],
-      "ai": { "hint": "Switch how the data is grouped over time, between days and weeks" }
-    },
-    {
-      "id": "pages-intro",
-      "steps": [
-        "click field \"Search Pages...\"",
-        "fill field \"Search Pages...\" with \"tool\"",
-        "press a key in field \"Search Pages...\"",
-        "fill field \"Search Pages...\" with \"\"",
-        "press a key in field \"Search Pages...\""
-      ],
-      "ai": { "hint": "Search the pages table for pages containing \"tool\", then clear the search" }
-    },
-    {
-      "id": "queries-intro",
-      "steps": [
-        "click field \"Queries Search...\"",
-        "fill field \"Queries Search...\" with \"csv\"",
-        "press a key in field \"Queries Search...\"",
-        "fill field \"Queries Search...\" with \"\"",
-        "press a key in field \"Queries Search...\""
-      ],
-      "ai": { "hint": "Search the queries table for \"csv\", then clear the search" }
-    },
-    {
-      "id": "top-queries",
-      "steps": [
-        "click button \"Queries Filters\"",
-        "click button \"+ Add condition\"",
-        "select \"LIKE\" in combobox",
-        "click textbox \"Value\"",
-        "fill textbox \"Value\" with \"csv\"",
-        "click button \"Apply\"",
-        "click button \"Queries Filters\"",
-        "click button \"Clear\"",
-        "click element \"div:nth-child(19) > .card > .flex.items-center > .btn.btn-ghost.btn-xs.btn-circle.pdf-hide.shrink-0\"",
-        "click button \"✕\""
-      ],
-      "ai": { "hint": "Filter the queries table with a condition that the query contains \"csv\", then clear the filter" }
-    },
-    {
-      "id": "countries-intro",
-      "steps": [
-        "click field \"Search Countries\"",
-        "fill field \"Search Countries\" with \"united\"",
-        "press a key in field \"Search Countries\"",
-        "fill field \"Search Countries\" with \"\"",
-        "click field \"Search Countries\"",
-        "press a key in field \"Search Countries\""
-      ],
-      "ai": { "hint": "Search the countries table for \"united\", then clear the search" }
-    }
-  ]
-}
-```
-
-**Verify:** `node -e "const f=require('./evals/narration/gsc-insight.json'); console.log(f.scenes.length)"` → `6`
-
----
-
-## Prompt 19: evals/narration/notes-app.json
-
-**Context:** A small generic fixture with page text and reference narrations (written by me), so that the `text` level and the overlap number can be tried without running `observe`.
-**Target File:** `evals/narration/notes-app.json` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```json
-{
-  "name": "notes-app",
-  "title": "Notes",
-  "description": "A simple note-taking web app.",
-  "scenes": [
-    {
-      "id": "create-note",
-      "steps": [
-        "click button \"New note\"",
-        "fill textbox \"Title\" with \"Trip plan\"",
-        "fill textbox \"Body\" with \"Book the train and the hotel\"",
-        "click button \"Save\""
-      ],
-      "ai": { "hint": "Create a first note and save it" },
-      "textBefore": "Notes\nNo notes yet",
-      "textAfter": "Notes\nTrip plan\nBook the train and the hotel\nJust now",
-      "reference": "We start by creating a note. We give it a title and a few words of text, save it, and it shows up in the list."
-    },
-    {
-      "id": "pin-note",
-      "steps": ["click button \"Pin\""],
-      "ai": { "hint": "Pin the note so that it stays at the top", "context": "Pinned notes always stay above the others." },
-      "textBefore": "Notes\nTrip plan\nBook the train and the hotel\nJust now",
-      "textAfter": "Notes\nPinned\nTrip plan\nBook the train and the hotel\nJust now",
-      "reference": "Next we pin the note. Pinned notes stay at the top of the list, so the important ones are always in reach."
-    },
-    {
-      "id": "search-notes",
-      "steps": ["click field \"Search notes\"", "fill field \"Search notes\" with \"trip\""],
-      "ai": { "hint": "Use the search box to find a note" },
-      "textBefore": "Notes\nPinned\nTrip plan\nShopping list\nIdeas",
-      "textAfter": "Notes\nPinned\nTrip plan",
-      "reference": "When the list grows, the search box helps. A few letters are enough to narrow it down to the notes that match."
-    }
-  ]
-}
-```
-
-**Verify:** `node -e "const f=require('./evals/narration/notes-app.json'); console.log(f.scenes.length)"` → `3`
-
----
-
-## Prompt 20: src/stages/eval-narration.ts
-
-**Context:** The evaluation stage.
-- `evalNarration(opts)`: one case per call. Source: `demo` (scenes from `loadDemoEvidence`; the demo's own narrations are the references; config from `loadConfig(root, demo)`) or `fixture` (a name in `evals/narration/` or a path; the fixture's title, description and context override the config's `ai` values). Levels default to `steps,hint,text`, runs to 2, writer role to `narration`. The writer client is `OpenAiChatClient(config.ai[role])`; the `facts` level also needs the vision client (`config.ai.vision`) and uses a file cache `.build/eval/facts-cache.json`. Progress lines go to `log`. The report is written to `.build/eval/narration-<name>-<timestamp>.md`.
-- `listFixtures(root)`: names of the fixtures in `evals/narration/`.
-**Target File:** `src/stages/eval-narration.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { LEVELS, type FactsResult, type Level } from '../ai/brief';
-import {
-  EvalFixtureSchema,
-  renderEvalReport,
-  runEval,
-  summarizeEval,
-  type EvalRecord,
-  type EvalFixture,
-  type LevelSummary,
-} from '../ai/eval';
-import { OpenAiChatClient, type LlmClient } from '../ai/llm';
-import type { FactsCache } from '../ai/narration';
-import { loadDemoEvidence, type EvalScene } from '../ai/scenes';
-import { loadConfig } from '../config-loader';
-import { readJson } from '../io';
-import type { Config } from '../schemas/index';
-import type { LlmRole } from './llm-check';
-
-export interface EvalNarrationOptions {
-  root?: string;
-  config?: Config;
-  demo?: string;
-  fixture?: string;
-  levels?: Level[];
-  runs?: number;
-  role?: LlmRole;
-  client?: LlmClient;
-  visionClient?: LlmClient;
-  loadImage?: (path: string) => string;
-  log?: (line: string) => void;
-}
-
-export interface EvalOutcome {
-  name: string;
-  records: EvalRecord[];
-  summaries: LevelSummary[];
-  reportFile: string;
-}
-
-export function listFixtures(root: string = process.cwd()): string[] {
-  const dir = path.join(root, 'evals', 'narration');
-  if (!fs.existsSync(dir)) return [];
-  return fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith('.json'))
-    .map((f) => f.slice(0, -'.json'.length))
-    .sort();
-}
-
-function fixturePath(nameOrPath: string, root: string): string {
-  const file =
-    nameOrPath.endsWith('.json') || nameOrPath.includes(path.sep)
-      ? path.resolve(root, nameOrPath)
-      : path.join(root, 'evals', 'narration', `${nameOrPath}.json`);
-  if (!fs.existsSync(file)) throw new Error(`fixture not found: ${file}`);
-  return file;
-}
-
-function fixtureScenes(fixture: EvalFixture): EvalScene[] {
-  return fixture.scenes.map((s) => ({
-    id: s.id,
-    steps: s.steps,
-    ai: s.ai ?? null,
-    textBefore: s.textBefore ?? null,
-    textAfter: s.textAfter ?? null,
-    images: null,
-    reference: s.reference ?? null,
-  }));
-}
-
-function withFixtureContext(config: Config, fixture: EvalFixture): Config {
-  return {
-    ...config,
-    ai: {
-      ...config.ai,
-      title: fixture.title ?? config.ai.title,
-      description: fixture.description ?? config.ai.description,
-      context: fixture.context ?? config.ai.context,
-    },
-  };
-}
-
-function fileFactsCache(file: string): FactsCache {
-  const store: Record<string, FactsResult> = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  return {
-    get: (key) => store[key],
-    set: (key, value) => {
-      store[key] = value;
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(store, null, 2));
-    },
-  };
-}
-
-export async function evalNarration(opts: EvalNarrationOptions): Promise<EvalOutcome> {
-  const root = opts.root ?? process.cwd();
-  const levels = opts.levels ?? ['steps', 'hint', 'text'];
-  const runs = opts.runs ?? 2;
-  const role = opts.role ?? 'narration';
-  for (const level of levels) {
-    if (!LEVELS.includes(level)) throw new Error(`unknown level "${level}" (use ${LEVELS.join(', ')})`);
-  }
-
-  let name: string;
-  let scenes: EvalScene[];
-  let config = opts.config ?? loadConfig(root, opts.demo);
-  if (opts.demo !== undefined) {
-    name = opts.demo;
-    scenes = loadDemoEvidence(opts.demo, root);
-  } else {
-    if (opts.fixture === undefined) throw new Error('give a fixture or a demo');
-    const fixture = readJson(fixturePath(opts.fixture, root), EvalFixtureSchema);
-    name = fixture.name;
-    scenes = fixtureScenes(fixture);
-    config = withFixtureContext(config, fixture);
-  }
-
-  const settings = config.ai[role];
-  const client = opts.client ?? new OpenAiChatClient(settings);
-  const needsVision = levels.includes('facts');
-  const visionClient = needsVision ? (opts.visionClient ?? new OpenAiChatClient(config.ai.vision)) : undefined;
-  const evalDir = path.join(root, '.build', 'eval');
-
-  const records = await runEval({
-    client,
-    visionClient,
-    config,
-    scenes,
-    levels,
-    runs,
-    retries: settings.retries,
-    loadImage: opts.loadImage,
-    factsCache: needsVision ? fileFactsCache(path.join(evalDir, 'facts-cache.json')) : undefined,
-    modelKey: `${config.ai.vision.baseURL}|${config.ai.vision.model}`,
-    onProgress: opts.log,
-  });
-
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
-  fs.mkdirSync(evalDir, { recursive: true });
-  const reportFile = path.join(evalDir, `narration-${name}-${stamp}.md`);
-  fs.writeFileSync(
-    reportFile,
-    renderEvalReport(
-      {
-        name,
-        writer: `${settings.baseURL} model ${settings.model}`,
-        vision: needsVision ? `${config.ai.vision.baseURL} model ${config.ai.vision.model}` : null,
-        runs,
-        date: new Date().toISOString(),
-      },
-      records,
-    ),
-  );
-  return { name, records, summaries: summarizeEval(records), reportFile };
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 21: tests/eval-narration-stage.test.ts
-
-**Context:** Tests for the stage with injected clients: the committed fixtures are valid; a fixture run writes a report; a demo run uses the scenes and references of a temporary demo; errors are clear.
-**Target File:** `tests/eval-narration-stage.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { EvalFixtureSchema } from '../src/ai/eval';
-import type { ChatRequest, ChatResponse, LlmClient } from '../src/ai/llm';
-import { buildDir, readJson, writeJson } from '../src/io';
-import { ObserveFileSchema, resolveConfig } from '../src/schemas/index';
-import { evalNarration, listFixtures } from '../src/stages/eval-narration';
-
-class FnClient implements LlmClient {
-  requests: ChatRequest[] = [];
-  async chat(req: ChatRequest): Promise<ChatResponse> {
-    this.requests.push(req);
-    return {
-      content: JSON.stringify({ narration: `In part ${this.requests.length} we use the table and watch it change.` }),
-      completionTokens: 9,
-    };
-  }
-}
-
-const config = resolveConfig({});
-
-function rootWithFixture(name: string): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-evalstage-'));
-  const dir = path.join(root, 'evals', 'narration');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.copyFileSync(path.join(process.cwd(), 'evals', 'narration', `${name}.json`), path.join(dir, `${name}.json`));
-  return root;
-}
-
-function rootWithDemo(): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-evalstage-'));
-  const specDir = path.join(root, 'demos', 'demo-a');
-  fs.mkdirSync(specDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(specDir, 'demo-a.spec.ts'),
-    [
-      "import { test, expect } from '../../src/demo-fixture';",
-      '',
-      "test('t', async ({ page, demo }) => {",
-      "  await demo.scene('one', 'My own narration.', { ai: 'Add an item' });",
-      "  await page.getByRole('button', { name: 'Add' }).click();",
-      '  await demo.end();',
-      '});',
-      '',
-    ].join('\n'),
-  );
-  const dir = buildDir('demo-a', root);
-  fs.mkdirSync(path.join(dir, 'observe'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'observe', '00-one.txt'), 'Shop\nAdd');
-  fs.writeFileSync(path.join(dir, 'observe', '01-end.txt'), 'Shop\nAdded to cart');
-  const state = (index: number, label: string, name: string) => ({
-    index,
-    label,
-    url: 'http://x/',
-    title: 'T',
-    screenshot: null,
-    text: `observe/${name}.txt`,
-    aria: null,
-    textChars: 5,
-    error: null,
-  });
-  writeJson(path.join(dir, 'observe.json'), ObserveFileSchema, {
-    version: 1,
-    demo: 'demo-a',
-    viewport: { width: 1280, height: 800 },
-    states: [state(0, 'one', '00-one'), state(1, 'end', '01-end')],
-    scenes: [{ id: 'one', order: 0, narration: 'My own narration.', caption: null, ai: { hint: 'Add an item' }, before: 0, after: 1 }],
-  });
-  return root;
-}
-
-describe('committed fixtures', () => {
-  it('are valid and listed', () => {
-    const names = listFixtures(process.cwd());
-    expect(names).toEqual(expect.arrayContaining(['gsc-insight', 'notes-app']));
-    for (const name of names) {
-      const fixture = readJson(path.join(process.cwd(), 'evals', 'narration', `${name}.json`), EvalFixtureSchema);
-      expect(fixture.scenes.length).toBeGreaterThanOrEqual(3);
-    }
-  });
-});
-
-describe('evalNarration', () => {
-  it('runs a fixture at several levels, writes a report and returns summaries', async () => {
-    const root = rootWithFixture('notes-app');
-    const client = new FnClient();
-    const outcome = await evalNarration({
-      root,
-      config,
-      fixture: 'notes-app',
-      levels: ['steps', 'text'],
-      runs: 2,
-      client,
-    });
-    expect(outcome.name).toBe('notes-app');
-    expect(outcome.records).toHaveLength(12);
-    expect(outcome.summaries.map((s) => s.level)).toEqual(['steps', 'text']);
-    expect(outcome.summaries[0].okRate).toBe(1);
-    expect(fs.readFileSync(outcome.reportFile, 'utf8')).toContain('# Narration evaluation: notes-app');
-    const textQuestion = client.requests[client.requests.length - 1].messages;
-    expect(JSON.stringify(textQuestion)).toContain('Page text at the end of the scene');
-    expect(JSON.stringify(client.requests[0].messages)).toContain('Product: Notes');
-  });
-
-  it('uses the scenes, steps, ai options and references of a real demo', async () => {
-    const root = rootWithDemo();
-    const outcome = await evalNarration({ root, config, demo: 'demo-a', levels: ['hint'], runs: 1, client: new FnClient() });
-    expect(outcome.records).toHaveLength(1);
-    expect(outcome.records[0].reference).toBe('My own narration.');
-    expect(outcome.records[0].overlap).not.toBeNull();
-    expect(fs.readFileSync(outcome.reportFile, 'utf8')).toContain('reference: My own narration.');
-  });
-
-  it('gives clear errors for an unknown level, a missing fixture and a missing observe run', async () => {
-    const root = rootWithFixture('notes-app');
-    await expect(
-      evalNarration({ root, config, fixture: 'notes-app', levels: ['nope' as any], client: new FnClient() }),
-    ).rejects.toThrow(/unknown level "nope"/);
-    await expect(evalNarration({ root, config, fixture: 'missing', client: new FnClient() })).rejects.toThrow(
-      /fixture not found/,
-    );
-    await expect(evalNarration({ root, config, demo: 'demo-a', client: new FnClient() })).rejects.toThrow(
-      /pdg observe demo-a/,
+  it('are fine when the product itself is about them', () => {
+    expect(softProblems(TEXT, { ...brief, title: 'Notes' })).not.toContain(
+      'mentions "notes", which comes from the prompt examples and not from this scene',
     );
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/eval-narration-stage.test.ts` → `4 passed`; `npx tsc --noEmit` → no output.
+**Verify:** `npx vitest run tests/ai-checks-leakage.test.ts` → `2 passed`.
 
 ---
 
-## Prompt 22: src/stages/brief.ts
+## Prompt 6: src/stages/brief.ts
 
-**Context:** `briefDemo` prints, for the scenes of a demo (all, or one with `scene`), the exact messages that would be sent at a level (default `text`), with an estimate of text tokens and the number of images. Previous narrations are the existing narrations of the earlier scenes. For the level `facts` a placeholder stands in for the vision model's answer; images are shown as `<image attached>`. It never calls a model.
-**Target File:** `src/stages/brief.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { assembleBrief, type Level } from '../ai/brief';
-import { buildNarrationMessages, estimateTokens, formatMessages } from '../ai/prompt';
-import { loadDemoEvidence } from '../ai/scenes';
-import { loadConfig } from '../config-loader';
-import type { Config } from '../schemas/index';
-
-export interface BriefOptions {
-  root?: string;
-  config?: Config;
-  scene?: string;
-  level?: Level;
-}
-
-export function briefDemo(demo: string, opts: BriefOptions = {}): string {
-  const root = opts.root ?? process.cwd();
-  const config = opts.config ?? loadConfig(root, demo);
-  const level = opts.level ?? 'text';
-  const scenes = loadDemoEvidence(demo, root);
-  if (opts.scene !== undefined && !scenes.some((s) => s.id === opts.scene)) {
-    throw new Error(`scene "${opts.scene}" not found (scenes: ${scenes.map((s) => s.id).join(', ')})`);
-  }
-
-  const sections: string[] = [];
-  const previous: { id: string; narration: string }[] = [];
-  scenes.forEach((scene, index) => {
-    const selected = opts.scene === undefined || opts.scene === scene.id;
-    if (selected) {
-      const brief = assembleBrief(config, scene, index, scenes.length, previous);
-      if (level === 'facts') {
-        brief.facts = { facts: ['(the vision model would list what it sees here)'], change: '(and what changed)' };
-      }
-      const messages = buildNarrationMessages(brief, level, () => 'data:image/jpeg;base64,');
-      const estimate = estimateTokens(messages);
-      sections.push(
-        [
-          `===== scene ${scene.id} (level ${level}) =====`,
-          formatMessages(messages),
-          `----- about ${estimate.textTokens} text tokens, ${estimate.images} images -----`,
-        ].join('\n'),
-      );
-    }
-    if (scene.reference !== null) previous.push({ id: scene.id, narration: scene.reference });
-  });
-  return sections.join('\n\n');
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 23: tests/brief-stage.test.ts
-
-**Context:** Tests for `briefDemo` using the same temporary demo layout as the evaluation tests (two scenes; the first has a reference narration).
-**Target File:** `tests/brief-stage.test.ts` (new)
+**Context:** `pdg brief` prints the product warning first. Two edits.
+**Target File:** `src/stages/brief.ts` (edit)
 
 **Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
+Identifier: the line `import { assembleBrief, type Level } from '../ai/brief';`
+Instruction: replace it with:
 ```ts
-import { describe, it, expect } from 'vitest';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { buildDir, writeJson } from '../src/io';
-import { ObserveFileSchema, resolveConfig } from '../src/schemas/index';
-import { briefDemo } from '../src/stages/brief';
-
-function makeRoot(): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-brief-'));
-  const specDir = path.join(root, 'demos', 'demo-a');
-  fs.mkdirSync(specDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(specDir, 'demo-a.spec.ts'),
-    [
-      "import { test, expect } from '../../src/demo-fixture';",
-      '',
-      "test('t', async ({ page, demo }) => {",
-      "  await demo.scene('one', 'We open the shop.', { ai: 'Show the shop' });",
-      "  await page.getByRole('button', { name: 'Add' }).click();",
-      "  await demo.scene('two', null, { ai: 'Add an item to the cart' });",
-      "  await page.getByRole('button', { name: 'Pay' }).click();",
-      '  await demo.end();',
-      '});',
-      '',
-    ].join('\n'),
-  );
-  const dir = buildDir('demo-a', root);
-  fs.mkdirSync(path.join(dir, 'observe'), { recursive: true });
-  const names = ['00-one', '01-two', '02-end'];
-  names.forEach((name, i) => fs.writeFileSync(path.join(dir, 'observe', `${name}.txt`), `Shop\nstate ${i}`));
-  const state = (index: number, label: string, name: string) => ({
-    index,
-    label,
-    url: 'http://x/',
-    title: 'T',
-    screenshot: null,
-    text: `observe/${name}.txt`,
-    aria: null,
-    textChars: 5,
-    error: null,
-  });
-  writeJson(path.join(dir, 'observe.json'), ObserveFileSchema, {
-    version: 1,
-    demo: 'demo-a',
-    viewport: { width: 1280, height: 800 },
-    states: [state(0, 'one', names[0]), state(1, 'two', names[1]), state(2, 'end', names[2])],
-    scenes: [
-      { id: 'one', order: 0, narration: 'We open the shop.', caption: null, ai: { hint: 'Show the shop' }, before: 0, after: 1 },
-      { id: 'two', order: 1, narration: null, caption: null, ai: { hint: 'Add an item to the cart' }, before: 1, after: 2 },
-    ],
-  });
-  return root;
-}
-
-describe('briefDemo', () => {
-  it('prints the messages of every scene with the existing narration as previous narration', () => {
-    const text = briefDemo('demo-a', { root: makeRoot(), config: resolveConfig({}), level: 'text' });
-    expect(text).toContain('===== scene one (level text) =====');
-    expect(text).toContain('===== scene two (level text) =====');
-    expect(text).toContain('- one: We open the shop.');
-    expect(text).toContain('Goal: Add an item to the cart');
-    expect(text).toContain('1. click button "Pay"');
-    expect(text).toMatch(/about \d+ text tokens, 0 images/);
-  });
-
-  it('prints only the requested scene and rejects an unknown one', () => {
-    const root = makeRoot();
-    const text = briefDemo('demo-a', { root, config: resolveConfig({}), scene: 'two', level: 'steps' });
-    expect(text).not.toContain('scene one');
-    expect(text).not.toContain('Goal:');
-    expect(() => briefDemo('demo-a', { root, config: resolveConfig({}), scene: 'nope' })).toThrow(
-      /scene "nope" not found \(scenes: one, two\)/,
-    );
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/brief-stage.test.ts` → `2 passed`; `npx tsc --noEmit` → no output.
-
----
-
-## Prompt 24: src/cli.ts
-
-**Context:** Add `pdg eval narration` and `pdg brief`. Two edits.
-**Target File:** `src/cli.ts` (edit)
-
-**Change 1:**
-Identifier: the line `import { formatObserveSummary, observeStage } from './stages/observe';`
-Instruction: add these four lines directly after it.
-```ts
-import { LEVELS, type Level } from './ai/brief';
-import { formatEvalSummary } from './ai/eval';
-import { briefDemo } from './stages/brief';
-import { evalNarration, listFixtures } from './stages/eval-narration';
+import { assembleBrief, productWarning, type Level } from '../ai/brief';
 ```
 
 **Change 2:**
-Identifier: the line `program` that directly precedes `.command('doctor')` (the start of the doctor command block)
-Instruction: insert this block immediately BEFORE that `program` line (leave a blank line between the blocks).
+Identifier: the line `  return sections.join('\n\n');`
+Instruction: replace it with these two lines.
 ```ts
-const evalCommand = program.command('eval').description('measure how well the AI steps work');
-
-evalCommand
-  .command('narration')
-  .description('generate narration for demo or fixture scenes at several evidence levels and report pass rates')
-  .option('--demo <name>', 'use a real demo (needs pdg observe; its own narrations are the references)')
-  .option('--fixture <name>', 'a fixture in evals/narration (default: all fixtures)')
-  .option('--levels <list>', 'comma separated: steps, hint, text, facts, images', 'steps,hint,text')
-  .option('--runs <n>', 'runs per level', '2')
-  .option('--role <role>', 'model role that writes: narration, implementer or vision', 'narration')
-  .action(
-    async (options: { demo?: string; fixture?: string; levels: string; runs: string; role: string }) => {
-      const levels = options.levels.split(',').map((l) => l.trim()) as Level[];
-      for (const level of levels) {
-        if (!LEVELS.includes(level)) throw new Error(`--levels: unknown level "${level}" (use ${LEVELS.join(', ')})`);
-      }
-      const runs = Number.parseInt(options.runs, 10);
-      if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
-      if (options.role !== 'narration' && options.role !== 'implementer' && options.role !== 'vision') {
-        throw new Error('--role must be narration, implementer or vision');
-      }
-      const root = process.cwd();
-      const sources = options.demo !== undefined ? [undefined] : options.fixture !== undefined ? [options.fixture] : listFixtures(root);
-      if (sources.length === 0) throw new Error('no fixtures found in evals/narration');
-      for (const fixture of sources) {
-        const outcome = await evalNarration({
-          root,
-          demo: options.demo,
-          fixture,
-          levels,
-          runs,
-          role: options.role,
-          log: (line) => console.error(`  ${line}`),
-        });
-        console.log(`\n${outcome.name}`);
-        console.log(formatEvalSummary(outcome.summaries));
-        console.log(`report: ${outcome.reportFile}`);
-      }
-    },
-  );
-
-program
-  .command('brief <demo>')
-  .description('print the exact messages the narration model would get for each scene (no model call; needs pdg observe)')
-  .option('--scene <id>', 'only this scene')
-  .option('--level <level>', 'steps, hint, text, facts or images', 'text')
-  .action((demo: string, options: { scene?: string; level: string }) => {
-    if (!LEVELS.includes(options.level as Level)) {
-      throw new Error(`--level: unknown level "${options.level}" (use ${LEVELS.join(', ')})`);
-    }
-    console.log(briefDemo(demo, { scene: options.scene, level: options.level as Level }));
-  });
+  const warning = productWarning(config);
+  return (warning === null ? '' : `warning: ${warning}\n\n`) + sections.join('\n\n');
 ```
 
-**Verify:**
-```
-npx tsc --noEmit
-node bin/pdg.js --help
-node bin/pdg.js eval narration --help
-```
-Expected: `tsc` no output; the help lists `eval` and `brief`; the `eval narration` help lists its five options.
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/brief-stage.test.ts` → `2 passed`.
 
 ---
 
-## Prompt 25: docs/ai.md
+## Prompt 7: src/stages/eval-narration.ts
 
-**Context:** Add the new commands to the AI documentation. One edit.
+**Context:** `pdg eval narration` logs the product warning before it starts (after a fixture's own title and description were applied). Two edits.
+**Target File:** `src/stages/eval-narration.ts` (edit)
+
+**Change 1:**
+Identifier: the line `import { LEVELS, type FactsResult, type Level } from '../ai/brief';`
+Instruction: replace it with:
+```ts
+import { LEVELS, productWarning, type FactsResult, type Level } from '../ai/brief';
+```
+
+**Change 2:**
+Identifier: the line `  const settings = config.ai[role];`
+Instruction: add these two lines directly after it.
+```ts
+  const warning = productWarning(config);
+  if (warning !== null) opts.log?.(`warning: ${warning}`);
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/eval-narration-stage.test.ts` → `4 passed`.
+
+---
+
+## Prompt 8: src/schemas/observe.ts
+
+**Context:** A state also records the path of the full page text (`fullText`, optional so that older `observe.json` files stay valid).
+**Target File:** `src/schemas/observe.ts` (edit)
+
+**Change 1:**
+Identifier: inside `ObserveStateSchema`, the line `  text: z.string().nullable(),`
+Instruction: add this line directly after it.
+```ts
+  fullText: z.string().nullable().optional(),
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 9: src/runtime/observe-text.ts
+
+**Context:** What the AI steps read as "page text".
+- `VISIBLE_TEXT_SCRIPT` is a plain string that runs inside the browser (it is passed to `frame.evaluate`, not compiled). It returns boxes `{ text, top, left, height }` for every text node that is visible (`checkVisibility`) and inside the viewport (`select` options are skipped), and for visible form fields: text inputs and textareas as `[name: value]` (or `[value]` when a label element explains the field; empty fields without a value are skipped), selects as `[name: selected option]`, checkboxes and radio buttons as `[x]` or `[ ]` (plus the field's name when no label element exists). Passwords, hidden fields, buttons and file inputs are skipped.
+- `rowsFromBoxes` sorts the boxes top to bottom and groups boxes whose vertical centres are close into one row, sorted left to right and joined with ` | `.
+- `FULL_TEXT_SCRIPT` returns `document.body.innerText`.
+**Target File:** `src/runtime/observe-text.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+export interface TextBox {
+  text: string;
+  top: number;
+  left: number;
+  height: number;
+}
+
+export const FULL_TEXT_SCRIPT = 'document.body ? document.body.innerText : ""';
+
+export const VISIBLE_TEXT_SCRIPT = String.raw`(() => {
+  const out = [];
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const visible = (el) => !el.checkVisibility || el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  const inView = (r) => r.width >= 1 && r.height >= 1 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+  const root = document.body || document.documentElement;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+    const el = node.parentElement;
+    if (!text || !el || !visible(el) || el.closest('select')) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const r = range.getBoundingClientRect();
+    if (inView(r)) out.push({ text: text, top: r.top, left: r.left, height: r.height });
+  }
+  for (const el of document.querySelectorAll('input, textarea, select')) {
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (type === 'password' || type === 'hidden' || type === 'button' || type === 'submit' || type === 'reset' || type === 'file') continue;
+    if (!visible(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (!inView(r)) continue;
+    const name = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+    const labelled = !!(el.labels && el.labels.length > 0);
+    let text = '';
+    if (type === 'checkbox' || type === 'radio') {
+      text = (el.checked ? '[x]' : '[ ]') + (!labelled && name ? ' ' + name : '');
+    } else {
+      let value = el.value || '';
+      if (el.tagName === 'SELECT') {
+        value = el.selectedOptions && el.selectedOptions[0] ? el.selectedOptions[0].text.trim() : '';
+      }
+      const label = labelled ? '' : name;
+      if (label) text = '[' + label + (value ? ': ' + value : '') + ']';
+      else if (value) text = '[' + value + ']';
+    }
+    if (text) out.push({ text: text, top: r.top, left: r.left, height: r.height });
+  }
+  return out;
+})()`;
+
+export function rowsFromBoxes(boxes: TextBox[]): string {
+  const sorted = [...boxes].sort((a, b) => a.top - b.top || a.left - b.left);
+  const rows: { center: number; height: number; items: TextBox[] }[] = [];
+  for (const box of sorted) {
+    const center = box.top + box.height / 2;
+    const row = rows[rows.length - 1];
+    if (row !== undefined && Math.abs(center - row.center) <= Math.max(4, Math.min(box.height, row.height) * 0.6)) {
+      row.items.push(box);
+      row.center = (row.center * (row.items.length - 1) + center) / row.items.length;
+    } else {
+      rows.push({ center, height: box.height, items: [box] });
+    }
+  }
+  return rows
+    .map((row) =>
+      [...row.items]
+        .sort((a, b) => a.left - b.left)
+        .map((item) => item.text)
+        .join(' | '),
+    )
+    .join('\n');
+}
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
+
+---
+
+## Prompt 10: tests/observe-text.test.ts
+
+**Context:** Tests for `rowsFromBoxes`.
+**Target File:** `tests/observe-text.test.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import { rowsFromBoxes } from '../src/runtime/observe-text';
+
+const box = (text: string, top: number, left: number, height: number = 20) => ({ text, top, left, height });
+
+describe('rowsFromBoxes', () => {
+  it('joins boxes of one row from left to right', () => {
+    expect(rowsFromBoxes([box('308,503', 101, 200), box('Blog', 100, 10), box('0', 102, 300)])).toBe('Blog | 308,503 | 0');
+  });
+
+  it('puts boxes of different rows on different lines, top to bottom', () => {
+    expect(rowsFromBoxes([box('Tools', 130, 10), box('Blog', 100, 10), box('Total Clicks', 60, 10)])).toBe(
+      'Total Clicks\nBlog\nTools',
+    );
+  });
+
+  it('returns an empty string for no boxes', () => {
+    expect(rowsFromBoxes([])).toBe('');
+  });
+});
+```
+
+**Verify:** `npx vitest run tests/observe-text.test.ts` → `3 passed`.
+
+---
+
+## Prompt 11: tests/observe-text-browser.test.ts
+
+**Context:** Runs the browser script in a real Chromium on a small page with a table, hidden and off-screen text, a text input, a checked checkbox with a label, and a select, and checks the rows that come out.
+**Target File:** `tests/observe-text-browser.test.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import { chromium } from 'playwright-core';
+import { VISIBLE_TEXT_SCRIPT, rowsFromBoxes, type TextBox } from '../src/runtime/observe-text';
+
+const HTML = `<body style="margin:0;font:16px sans-serif">
+<h1>Report</h1>
+<table><tr><th>Page Group</th><th>Impressions</th></tr><tr><td>Blog</td><td>308,503</td></tr><tr><td>Tools</td><td>49,388</td></tr></table>
+<div style="display:none">hidden text</div>
+<span style="visibility:hidden">invisible text</span>
+<div style="position:absolute;top:5000px">far below</div>
+<div><input aria-label="Search Pages" placeholder="Search Pages..." value="tool"></div>
+<div><label><input type="checkbox" checked> Compare previous</label></div>
+<div><select aria-label="Group by"><option>Day</option><option selected>Week</option></select></div>
+</body>`;
+
+describe('visible page text', () => {
+  it('lists what is visible in the viewport as rows and the state of the form fields', async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await page.setContent(HTML);
+      const boxes = (await page.evaluate(VISIBLE_TEXT_SCRIPT)) as TextBox[];
+      const lines = rowsFromBoxes(boxes).split('\n');
+      expect(lines).toContain('Report');
+      expect(lines).toContain('Page Group | Impressions');
+      expect(lines).toContain('Blog | 308,503');
+      expect(lines).toContain('Tools | 49,388');
+      expect(lines).toContain('[Search Pages: tool]');
+      expect(lines).toContain('[Group by: Week]');
+      expect(lines.some((line) => /\[x\].*Compare previous/.test(line))).toBe(true);
+      const all = lines.join('\n');
+      for (const absent of ['hidden text', 'invisible text', 'far below']) expect(all).not.toContain(absent);
+      expect(all).not.toContain('Day');
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+});
+```
+
+**Verify:** `npx vitest run tests/observe-text-browser.test.ts` → `1 passed`. If it fails, paste the actual `lines` (the failing assertion shows them): this test is the only check of the browser script.
+
+---
+
+## Prompt 12: src/runtime/observe-demo.ts
+
+**Context:** The observe demo with the new text capture. Everything else is as before. For every frame two scripts run: the visible-text script (rows, written to `observe/<NN>-<label>.txt`, this is what the AI steps read) and the full-text script (`innerText`, written to `observe/<NN>-<label>.full.txt`). Frames after the first one are introduced by `--- frame <url> ---`. `textChars` is the length of the visible rows text. The state gets `fullText`.
+**Target File:** `src/runtime/observe-demo.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Page } from '@playwright/test';
+import { writeJson } from '../io';
+import {
+  NarrationFileSchema,
+  ObserveFileSchema,
+  type ObserveScene,
+  type ObserveState,
+  type Run,
+} from '../schemas/index';
+import { SceneCollector, normalizeAi } from './collector';
+import { FULL_TEXT_SCRIPT, VISIBLE_TEXT_SCRIPT, rowsFromBoxes, type TextBox } from './observe-text';
+import type { DemoHandle } from './types';
+
+export function tidyText(raw: string): string {
+  return raw.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function resizeJpeg(input: string, output: string, width: number, quality: number): void {
+  const qscale = Math.round(31 - (quality / 100) * 29);
+  execFileSync(
+    'ffmpeg',
+    ['-y', '-loglevel', 'error', '-i', input, '-vf', `scale='min(${width},iw)':-2`, '-q:v', String(qscale), output],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+}
+
+async function captureState(page: Page, run: Run, index: number, label: string): Promise<ObserveState> {
+  const dir = path.join(run.outDir, 'observe');
+  fs.mkdirSync(dir, { recursive: true });
+  const stem = `${String(index).padStart(2, '0')}-${label}`;
+  const errors: string[] = [];
+  const state: ObserveState = {
+    index,
+    label,
+    url: '',
+    title: '',
+    screenshot: null,
+    text: null,
+    fullText: null,
+    aria: null,
+    textChars: 0,
+    error: null,
+  };
+
+  try {
+    state.url = page.url();
+    state.title = await page.title();
+  } catch (e) {
+    errors.push(`page: ${(e as Error).message}`);
+  }
+
+  try {
+    const full = path.join(dir, `${stem}.full.jpg`);
+    fs.writeFileSync(full, await page.screenshot({ type: 'jpeg', quality: run.config.ai.observe.imageQuality }));
+    resizeJpeg(full, path.join(dir, `${stem}.jpg`), run.config.ai.observe.imageWidth, run.config.ai.observe.imageQuality);
+    fs.rmSync(full, { force: true });
+    state.screenshot = `observe/${stem}.jpg`;
+  } catch (e) {
+    errors.push(`screenshot: ${(e as Error).message}`);
+  }
+
+  try {
+    const frames = page.frames();
+    const rowParts: string[] = [];
+    const fullParts: string[] = [];
+    for (let i = 0; i < frames.length; i++) {
+      let boxes: TextBox[];
+      let full: string;
+      try {
+        boxes = (await frames[i].evaluate(VISIBLE_TEXT_SCRIPT)) as TextBox[];
+        full = (await frames[i].evaluate(FULL_TEXT_SCRIPT)) as string;
+      } catch {
+        continue;
+      }
+      const header = i === 0 ? '' : `--- frame ${frames[i].url()} ---\n`;
+      rowParts.push(header + rowsFromBoxes(boxes));
+      fullParts.push(header + tidyText(full));
+    }
+    const rows = rowParts.join('\n\n');
+    fs.writeFileSync(path.join(dir, `${stem}.txt`), rows);
+    fs.writeFileSync(path.join(dir, `${stem}.full.txt`), fullParts.join('\n\n'));
+    state.text = `observe/${stem}.txt`;
+    state.fullText = `observe/${stem}.full.txt`;
+    state.textChars = rows.length;
+  } catch (e) {
+    errors.push(`text: ${(e as Error).message}`);
+  }
+
+  try {
+    const aria: string = await (page as any).ariaSnapshot({ mode: 'ai' });
+    fs.writeFileSync(path.join(dir, `${stem}.aria.txt`), aria);
+    state.aria = `observe/${stem}.aria.txt`;
+  } catch (e) {
+    errors.push(`aria: ${(e as Error).message}`);
+  }
+
+  state.error = errors.length > 0 ? errors.join('; ') : null;
+  return state;
+}
+
+export function createObserveDemo(run: Run, page: Page): DemoHandle {
+  const collector = new SceneCollector(run.demo);
+  const states: ObserveState[] = [];
+  const scenes: ObserveScene[] = [];
+  let ended = false;
+  let endCaptured = false;
+
+  async function captureEnd(): Promise<void> {
+    if (endCaptured) return;
+    endCaptured = true;
+    states.push(await captureState(page, run, states.length, 'end'));
+    const last = scenes[scenes.length - 1];
+    if (last !== undefined) last.after = states.length - 1;
+  }
+
+  return {
+    async start() {
+      fs.rmSync(path.join(run.outDir, 'observe'), { recursive: true, force: true });
+    },
+
+    async scene(id, narration, opts) {
+      if (ended) throw new Error('demo.scene: called after demo.end()');
+      collector.add(id, narration, opts);
+      const ai = normalizeAi(id, opts?.ai);
+      const state = await captureState(page, run, states.length, id);
+      states.push(state);
+      const previous = scenes[scenes.length - 1];
+      if (previous !== undefined) previous.after = state.index;
+      scenes.push({
+        id,
+        order: scenes.length,
+        narration: narration ?? null,
+        caption: opts?.caption ?? null,
+        ai,
+        before: state.index,
+        after: null,
+      });
+    },
+
+    async wait() {},
+
+    async end() {
+      await captureEnd();
+      ended = true;
+    },
+
+    elapsedMs: () => 0,
+
+    async finish(passed) {
+      if (!passed) return;
+      if (scenes.length > 0) await captureEnd();
+      writeJson(path.join(run.outDir, 'observe.json'), ObserveFileSchema, {
+        version: 1,
+        demo: run.demo,
+        viewport: { width: run.config.video.width, height: run.config.video.height },
+        states,
+        scenes,
+      });
+      writeJson(path.join(run.outDir, 'narration.json'), NarrationFileSchema, collector.toFile());
+    },
+  };
+}
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0 (the old `tests/observe-demo.test.ts` still compiles; Prompt 13 replaces it and its text expectations).
+
+---
+
+## Prompt 13: tests/observe-demo.test.ts
+
+**Context:** The previous tests adapted to the new capture: the fake frames return boxes for the visible-text script and a string for the full-text script (the fake tells them apart by the script text), the text expectations change, and one new test checks the separate full text file.
+**Target File:** `tests/observe-demo.test.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import { describe, it, expect, beforeAll } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { Page } from '@playwright/test';
+import { readJson } from '../src/io';
+import { createObserveDemo, tidyText } from '../src/runtime/observe-demo';
+import { NarrationFileSchema, ObserveFileSchema, resolveConfig, type Run } from '../src/schemas/index';
+
+const JPEG = path.join(os.tmpdir(), 'pdg-observe-1280x800.jpg');
+
+beforeAll(() => {
+  execFileSync(
+    'ffmpeg',
+    ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=white:s=1280x800', '-frames:v', '1', JPEG],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+});
+
+function makeRun(): Run {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-observe-'));
+  return { version: 1, mode: 'observe', demo: 'demo-a', outDir, config: resolveConfig({}) };
+}
+
+function fakeFrame(url: string, boxes: unknown[], full: string) {
+  return {
+    url: () => url,
+    evaluate: async (script: string) => (script.includes('createTreeWalker') ? boxes : full),
+  };
+}
+
+function fakePage(failScreenshot: boolean = false): Page {
+  const frames = [
+    fakeFrame(
+      'http://x/',
+      [
+        { text: 'Add', top: 50, left: 10, height: 20 },
+        { text: 'Shop', top: 10, left: 10, height: 20 },
+      ],
+      'Shop\n\n\n\nAdd',
+    ),
+    fakeFrame('http://x/frame', [{ text: 'Inside the frame', top: 10, left: 10, height: 20 }], 'Inside the frame'),
+  ];
+  return {
+    url: () => 'http://x/',
+    title: async () => 'Shop',
+    screenshot: async () => {
+      if (failScreenshot) throw new Error('boom');
+      return fs.readFileSync(JPEG);
+    },
+    frames: () => frames,
+    ariaSnapshot: async () => '- heading "Shop"',
+  } as unknown as Page;
+}
+
+const observed = (run: Run) => readJson(path.join(run.outDir, 'observe.json'), ObserveFileSchema);
+
+describe('tidyText', () => {
+  it('trims trailing spaces and collapses blank lines', () => {
+    expect(tidyText('a  \n\n\n\nb \n')).toBe('a\n\nb');
+  });
+});
+
+describe('observe demo', () => {
+  it('captures a state at every scene call and at the end and links before and after', async () => {
+    const run = makeRun();
+    const demo = createObserveDemo(run, fakePage());
+    await demo.start();
+    await demo.scene('one', 'Hello.');
+    await demo.scene('two', null, { ai: { hint: ' Add an item ' } });
+    await demo.end();
+    await demo.finish(true);
+    const file = observed(run);
+    expect(file.states.map((s) => s.label)).toEqual(['one', 'two', 'end']);
+    expect(file.scenes).toEqual([
+      { id: 'one', order: 0, narration: 'Hello.', caption: null, ai: null, before: 0, after: 1 },
+      { id: 'two', order: 1, narration: null, caption: null, ai: { hint: 'Add an item' }, before: 1, after: 2 },
+    ]);
+    for (const name of ['00-one.jpg', '00-one.txt', '00-one.full.txt', '00-one.aria.txt', '02-end.jpg']) {
+      expect(fs.existsSync(path.join(run.outDir, 'observe', name))).toBe(true);
+    }
+    expect(file.states[0]).toMatchObject({ url: 'http://x/', title: 'Shop', error: null });
+  });
+
+  it('stores the visible rows of every frame in reading order', async () => {
+    const run = makeRun();
+    const demo = createObserveDemo(run, fakePage());
+    await demo.start();
+    await demo.scene('one');
+    await demo.finish(true);
+    const text = fs.readFileSync(path.join(run.outDir, 'observe', '00-one.txt'), 'utf8');
+    expect(text).toBe('Shop\nAdd\n\n--- frame http://x/frame ---\nInside the frame');
+    expect(observed(run).states[0].textChars).toBe(text.length);
+    expect(observed(run).states[0].text).toBe('observe/00-one.txt');
+  });
+
+  it('stores the full page text separately', async () => {
+    const run = makeRun();
+    const demo = createObserveDemo(run, fakePage());
+    await demo.start();
+    await demo.scene('one');
+    await demo.finish(true);
+    const full = fs.readFileSync(path.join(run.outDir, 'observe', '00-one.full.txt'), 'utf8');
+    expect(full).toBe('Shop\n\nAdd\n\n--- frame http://x/frame ---\nInside the frame');
+    expect(observed(run).states[0].fullText).toBe('observe/00-one.full.txt');
+  });
+
+  it('downscales screenshots to the configured width and never enlarges them', async () => {
+    const run = makeRun();
+    const demo = createObserveDemo(run, fakePage());
+    await demo.start();
+    await demo.scene('one');
+    await demo.finish(true);
+    const size = execFileSync(
+      'ffprobe',
+      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', path.join(run.outDir, 'observe', '00-one.jpg')],
+      { encoding: 'utf8' },
+    ).trim();
+    expect(size).toBe('768x480');
+  });
+
+  it('captures the end state once, also when end() was not called', async () => {
+    const run = makeRun();
+    const demo = createObserveDemo(run, fakePage());
+    await demo.start();
+    await demo.scene('one');
+    await demo.finish(true);
+    expect(observed(run).states.map((s) => s.label)).toEqual(['one', 'end']);
+    expect(observed(run).scenes[0].after).toBe(1);
+  });
+
+  it('writes nothing when the test failed', async () => {
+    const run = makeRun();
+    const demo = createObserveDemo(run, fakePage());
+    await demo.start();
+    await demo.scene('one');
+    await demo.finish(false);
+    expect(fs.existsSync(path.join(run.outDir, 'observe.json'))).toBe(false);
+  });
+
+  it('keeps going when a capture fails and records the problem', async () => {
+    const run = makeRun();
+    const demo = createObserveDemo(run, fakePage(true));
+    await demo.start();
+    await demo.scene('one');
+    await demo.finish(true);
+    const state = observed(run).states[0];
+    expect(state.screenshot).toBeNull();
+    expect(state.error).toContain('screenshot: boom');
+    expect(state.text).not.toBeNull();
+  });
+
+  it('rejects an invalid ai option', async () => {
+    const demo = createObserveDemo(makeRun(), fakePage());
+    await demo.start();
+    await expect(demo.scene('one', null, { ai: {} })).rejects.toThrow(/ai needs at least one/);
+  });
+
+  it('also writes narration.json like collect', async () => {
+    const run = makeRun();
+    const demo = createObserveDemo(run, fakePage());
+    await demo.start();
+    await demo.scene('one', 'Hello.');
+    await demo.scene('two');
+    await demo.finish(true);
+    const narration = readJson(path.join(run.outDir, 'narration.json'), NarrationFileSchema);
+    expect(narration.scenes.map((s) => s.id)).toEqual(['one', 'two']);
+  });
+});
+```
+
+**Verify:** `npx vitest run tests/observe-demo.test.ts tests/e2e-observe.test.ts` → `11 passed` (10 + 1).
+
+---
+
+## Prompt 14: docs/ai.md
+
+**Context:** Describe the new page text. One edit.
 **Target File:** `docs/ai.md` (edit)
 
 **Change 1:**
-Identifier: the last paragraph of the file (the one that starts `A model that thinks before answering needs`)
-Instruction: add this block directly after it (leave a blank line between).
-````markdown
-## Seeing what the model is told
-
+Identifier: the line ``- `observe/NN-<scene>.txt`: the text of the page and of every iframe (`innerText`);``
+Instruction: replace that line with these two lines.
 ```
-node bin/pdg.js brief <demo> [--scene <id>] [--level steps|hint|text|facts|images]
+- `observe/NN-<scene>.txt`: what is visible in the viewport as text, in reading order, one row per line with table cells joined by ` | `, plus the state of form fields (`[Search Pages: tool]`, `[x] Compare previous`, `[Group by: Week]`); iframes follow after a `--- frame <url> ---` line. This is what the AI steps read;
+- `observe/NN-<scene>.full.txt`: the full text of the page and of every iframe (`innerText`), including closed menus and everything below the viewport;
 ```
 
-Prints the exact messages for each scene (system rules, two generic examples, the scene information) and an estimate of the tokens. No model is called. Needs `pdg observe <demo>` first.
-
-Levels of evidence: `steps` (title, description, previous narration, the steps), `hint` (plus background and the scene's `ai` hint, notes, instructions), `text` (plus the page text at the end of the scene and the lines that were added or removed), `facts` (plus facts from the vision model's look at the before and after screenshots), `images` (plus both screenshots attached to the writer's message).
-
-## Measuring quality
-
-```
-node bin/pdg.js eval narration --demo gsc-demo --levels steps,hint,text --runs 3
-node bin/pdg.js eval narration --fixture notes-app
-node bin/pdg.js eval narration --demo gsc-demo --levels facts,images --role vision   # needs a vision-capable model
-```
-
-For every scene, run and level the model writes a narration; the tool checks it mechanically and prints one row per level:
-
-| Column | Meaning |
-|---|---|
-| ok | a valid narration was produced within the retries |
-| first-try | valid on the first attempt |
-| soft | valid, but with a soft warning (not about the scene, invented number, repeats the previous narration) |
-| overlap | word overlap with your own narration of the scene (0 to 1; a rough indicator only) |
-| verdict | GOOD (ok 95% and first-try 60%), USABLE (ok 80%), INADEQUATE |
-
-The report `.build/eval/narration-<name>-<time>.md` lists every generated narration next to yours. The numbers say whether the output is usable; your reading decides whether it is good.
-
-Hard rules (the model is asked again): length limits, one paragraph, plain text, no emoji, no quotation marks around it, no placeholders, no selectors or code talk. Settings: `ai.style`, `ai.minChars`, `ai.maxChars`, `ai.brief.*`.
-````
-
-**Verify:** none.
+**Verify:** `grep -n "full.txt" docs/ai.md` shows the new line.
 
 ---
 
-## Review gate AI-3 (human)
+## Review gate (human)
 
-1. `npm run check`: all tests pass. If AI-1-fixes-1 and AI-2 are applied, the totals are 66 test files and 384 tests (333 + 6 + 4 + 3 + 9 + 6 + 7 + 10 + 4 + 2 = 51 new).
-2. Look at the prompts: `node bin/pdg.js brief gsc-demo --scene dates-intro --level text` (needs `pdg observe gsc-demo`; if you have not run observe yet, run it first). Read the messages as if you were the model: is anything misleading or missing? Paste the output of one scene.
-3. Run the evaluation on the generic fixture first (fast, no observe needed):
+1. `npm run check`: all tests pass. If AI-3 is applied, the totals are 70 test files and 395 tests (384 + 4 + 2 + 3 + 1 + 1 new, the replaced observe-demo tests count one more than before).
+2. **Describe your product** in `demos/gsc-demo/demo.config.ts` (or `pdg.config.ts`):
+```ts
+ai: {
+  title: 'GSC Insight',
+  description: 'A browser tool that analyses Google Search Console exports: dates, grouping, page and query filters, and countries.',
+},
 ```
-node bin/pdg.js eval narration --fixture notes-app --levels steps,hint,text --runs 3
-```
-   and then on your demo:
-```
-node bin/pdg.js eval narration --demo gsc-demo --levels steps,hint,text --runs 3
-```
-   Paste both summary tables and open the report of the GSC run: put 3 or 4 of the generated narrations next to your own and tell me what is wrong with them (too generic, reads selectors, invents things, too long, wrong tone, ...). That is the most useful input I can get.
-4. When the vision model is ready: `node bin/pdg.js eval narration --demo gsc-demo --levels hint,text,facts --runs 2` (facts use `ai.vision`), and `--levels images --role vision` if the omni model should also write. The facts are cached in `.build/eval/facts-cache.json`, so repeated runs are cheap.
-5. Send me the AI-2 gate results with it (observe summary, a screenshot and a page-text sample, the vision `llm-check`).
+   `pdg brief` and `pdg eval narration` now print a warning when both are missing.
+3. Capture again: `node bin/pdg.js observe gsc-demo`, then look at `.build/gsc-demo/observe/01-grouping-intro.txt` (the visible rows) next to the screenshot. Paste one file.
+4. `node bin/pdg.js brief gsc-demo --scene dates-intro --level text`: the scene information must now be short and readable, the examples labelled `Example (a different product, ...)`, and the product line present. Paste the last 40 lines.
+5. Re-run the evaluation: `node bin/pdg.js eval narration --demo gsc-demo --levels hint,text --runs 2` and paste the table plus 3 or 4 narrations of the new report.
 
-If anything fails, send me the failing prompt number and the full output. After this gate I will tune the prompt from your findings and then write AI-4 (`pdg narrate`, which writes the narrations into the spec), and decide with you whether the scene-proposal step (A4) is worth building.
+**A question I need answered for the next step (style):** your own narrations are very short ("search pages", "gsc analysis by dates", "group data by weeks/months to remove seasonal variations"), while the generated ones are two full sentences. Which do you want from the AI: (a) short, caption-like lines in your style, one short sentence of at most about 12 words; (b) one fuller sentence of up to about 25 words; or (c) two sentences as now? Setting it is just configuration, for example for (a): `ai: { style: 'One short sentence of at most 12 words, in the present tense.', minChars: 10, maxChars: 90 }`.

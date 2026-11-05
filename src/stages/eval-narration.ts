@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { LEVELS, type FactsResult, type Level } from '../ai/brief';
+import { LEVELS, productWarning, type FactsResult, type Level } from '../ai/brief';
 import {
   EvalFixtureSchema,
   renderEvalReport,
@@ -118,6 +118,8 @@ export async function evalNarration(opts: EvalNarrationOptions): Promise<EvalOut
   }
 
   const settings = config.ai[role];
+  const warning = productWarning(config);
+  if (warning !== null) opts.log?.(`warning: ${warning}`);
   const client = opts.client ?? new OpenAiChatClient(settings);
   const needsVision = levels.includes('facts');
   const visionClient = needsVision ? (opts.visionClient ?? new OpenAiChatClient(config.ai.vision)) : undefined;

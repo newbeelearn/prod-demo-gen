@@ -14,6 +14,7 @@ export const ObserveStateSchema = z.object({
   title: z.string(),
   screenshot: z.string().nullable(),
   text: z.string().nullable(),
+  fullText: z.string().nullable().optional(),
   aria: z.string().nullable(),
   textChars: z.number().int().min(0),
   error: z.string().nullable(),

@@ -2,6 +2,8 @@ import { imageDataUrl } from '../stages/llm-check';
 import type { Brief, Level, Position } from './brief';
 import type { ChatMessage, ContentPart } from './llm';
 
+export const EXAMPLE_TOPIC_WORDS = ['notes', 'note', 'groceries', 'grocery', 'milk', 'eggs', 'bread', 'meeting'];
+
 interface Includes {
   context: boolean;
   hint: boolean;
@@ -30,6 +32,7 @@ export function systemPrompt(b: Brief): string {
     '- Say what the viewer sees and why it matters. Do not read button labels out one by one and never mention selectors, code or element names.',
     '- Use only what the scene information shows. Do not invent features, numbers or results.',
     '- Continue naturally from the previous narration; do not repeat it and do not greet again unless this is the first scene.',
+    '- The examples below are about a different product. Never reuse their topic, product name or wording.',
     'Answer with a JSON object: {"narration": "<text>"}',
   ].join('\n');
 }
@@ -46,6 +49,7 @@ export function userText(b: Brief, level: Level): string {
   const lines: string[] = [];
   if (b.title) lines.push(`Product: ${b.title}`);
   if (b.description) lines.push(`About: ${b.description}`);
+  if (!b.title && !b.description) lines.push('Product: not specified; write only about what the scene information shows.');
   if (inc.context && b.context) lines.push(`Background: ${b.context}`);
   if (b.previous.length > 0) {
     lines.push('', 'Previous narration:');
@@ -141,7 +145,11 @@ export function buildNarrationMessages(
   const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(brief) }];
   for (const example of exampleBriefs(brief)) {
     messages.push(
-      { role: 'user', content: userText(example.brief, exampleLevel) },
+      {
+        role: 'user',
+        content: `Example (a different product, only to show the format and the length):
+\n${userText(example.brief, exampleLevel)}`,
+      },
       { role: 'assistant', content: JSON.stringify({ narration: example.narration }) },
     );
   }

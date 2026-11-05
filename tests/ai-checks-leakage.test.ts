@@ -1,0 +1,37 @@
+import { describe, it, expect } from 'vitest';
+import type { Brief } from '../src/ai/brief';
+import { softProblems } from '../src/ai/checks';
+
+const brief: Brief = {
+  sceneId: 'grouping',
+  position: 'middle',
+  title: undefined,
+  description: undefined,
+  context: undefined,
+  style: 'Friendly.',
+  minChars: 30,
+  maxChars: 220,
+  steps: ['click button "Day"', 'click button "Week"'],
+  ai: { hint: 'Switch the grouping between days and weeks' },
+  textAfter: null,
+  change: null,
+  facts: null,
+  images: null,
+  previous: [],
+};
+
+const TEXT = 'We organize your notes by time and switch between days and weeks.';
+
+describe('words that come from the examples', () => {
+  it('are flagged when the scene information does not contain them', () => {
+    expect(softProblems(TEXT, brief)).toContain(
+      'mentions "notes", which comes from the prompt examples and not from this scene',
+    );
+  });
+
+  it('are fine when the product itself is about them', () => {
+    expect(softProblems(TEXT, { ...brief, title: 'Notes' })).not.toContain(
+      'mentions "notes", which comes from the prompt examples and not from this scene',
+    );
+  });
+});

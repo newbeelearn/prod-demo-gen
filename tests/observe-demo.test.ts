@@ -23,10 +23,24 @@ function makeRun(): Run {
   return { version: 1, mode: 'observe', demo: 'demo-a', outDir, config: resolveConfig({}) };
 }
 
+function fakeFrame(url: string, boxes: unknown[], full: string) {
+  return {
+    url: () => url,
+    evaluate: async (script: string) => (script.includes('createTreeWalker') ? boxes : full),
+  };
+}
+
 function fakePage(failScreenshot: boolean = false): Page {
   const frames = [
-    { url: () => 'http://x/', evaluate: async () => 'Shop\n\n\n\nAdd' },
-    { url: () => 'http://x/frame', evaluate: async () => 'Inside the frame' },
+    fakeFrame(
+      'http://x/',
+      [
+        { text: 'Add', top: 50, left: 10, height: 20 },
+        { text: 'Shop', top: 10, left: 10, height: 20 },
+      ],
+      'Shop\n\n\n\nAdd',
+    ),
+    fakeFrame('http://x/frame', [{ text: 'Inside the frame', top: 10, left: 10, height: 20 }], 'Inside the frame'),
   ];
   return {
     url: () => 'http://x/',
@@ -63,21 +77,33 @@ describe('observe demo', () => {
       { id: 'one', order: 0, narration: 'Hello.', caption: null, ai: null, before: 0, after: 1 },
       { id: 'two', order: 1, narration: null, caption: null, ai: { hint: 'Add an item' }, before: 1, after: 2 },
     ]);
-    for (const name of ['00-one.jpg', '00-one.txt', '00-one.aria.txt', '02-end.jpg']) {
+    for (const name of ['00-one.jpg', '00-one.txt', '00-one.full.txt', '00-one.aria.txt', '02-end.jpg']) {
       expect(fs.existsSync(path.join(run.outDir, 'observe', name))).toBe(true);
     }
     expect(file.states[0]).toMatchObject({ url: 'http://x/', title: 'Shop', error: null });
   });
 
-  it('stores the text of every frame', async () => {
+  it('stores the visible rows of every frame in reading order', async () => {
     const run = makeRun();
     const demo = createObserveDemo(run, fakePage());
     await demo.start();
     await demo.scene('one');
     await demo.finish(true);
     const text = fs.readFileSync(path.join(run.outDir, 'observe', '00-one.txt'), 'utf8');
-    expect(text).toBe('Shop\n\nAdd\n\n--- frame http://x/frame ---\nInside the frame');
+    expect(text).toBe('Shop\nAdd\n\n--- frame http://x/frame ---\nInside the frame');
     expect(observed(run).states[0].textChars).toBe(text.length);
+    expect(observed(run).states[0].text).toBe('observe/00-one.txt');
+  });
+
+  it('stores the full page text separately', async () => {
+    const run = makeRun();
+    const demo = createObserveDemo(run, fakePage());
+    await demo.start();
+    await demo.scene('one');
+    await demo.finish(true);
+    const full = fs.readFileSync(path.join(run.outDir, 'observe', '00-one.full.txt'), 'utf8');
+    expect(full).toBe('Shop\n\nAdd\n\n--- frame http://x/frame ---\nInside the frame');
+    expect(observed(run).states[0].fullText).toBe('observe/00-one.full.txt');
   });
 
   it('downscales screenshots to the configured width and never enlarges them', async () => {

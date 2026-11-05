@@ -11,6 +11,7 @@ import {
   type Run,
 } from '../schemas/index';
 import { SceneCollector, normalizeAi } from './collector';
+import { FULL_TEXT_SCRIPT, VISIBLE_TEXT_SCRIPT, rowsFromBoxes, type TextBox } from './observe-text';
 import type { DemoHandle } from './types';
 
 export function tidyText(raw: string): string {
@@ -38,6 +39,7 @@ async function captureState(page: Page, run: Run, index: number, label: string):
     title: '',
     screenshot: null,
     text: null,
+    fullText: null,
     aria: null,
     textChars: 0,
     error: null,
@@ -62,21 +64,27 @@ async function captureState(page: Page, run: Run, index: number, label: string):
 
   try {
     const frames = page.frames();
-    const texts: string[] = [];
+    const rowParts: string[] = [];
+    const fullParts: string[] = [];
     for (let i = 0; i < frames.length; i++) {
-      let text: string;
+      let boxes: TextBox[];
+      let full: string;
       try {
-        text = await frames[i].evaluate(() => (document.body ? document.body.innerText : ''));
+        boxes = (await frames[i].evaluate(VISIBLE_TEXT_SCRIPT)) as TextBox[];
+        full = (await frames[i].evaluate(FULL_TEXT_SCRIPT)) as string;
       } catch {
         continue;
       }
-      const tidy = tidyText(text);
-      texts.push(i === 0 ? tidy : `--- frame ${frames[i].url()} ---\n${tidy}`);
+      const header = i === 0 ? '' : `--- frame ${frames[i].url()} ---\n`;
+      rowParts.push(header + rowsFromBoxes(boxes));
+      fullParts.push(header + tidyText(full));
     }
-    const joined = texts.join('\n\n');
-    fs.writeFileSync(path.join(dir, `${stem}.txt`), joined);
+    const rows = rowParts.join('\n\n');
+    fs.writeFileSync(path.join(dir, `${stem}.txt`), rows);
+    fs.writeFileSync(path.join(dir, `${stem}.full.txt`), fullParts.join('\n\n'));
     state.text = `observe/${stem}.txt`;
-    state.textChars = joined.length;
+    state.fullText = `observe/${stem}.full.txt`;
+    state.textChars = rows.length;
   } catch (e) {
     errors.push(`text: ${(e as Error).message}`);
   }

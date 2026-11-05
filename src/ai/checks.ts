@@ -1,4 +1,5 @@
 import type { Brief } from './brief';
+import { EXAMPLE_TOPIC_WORDS } from './prompt';
 
 const STOP = new Set([
   'the', 'and', 'for', 'that', 'with', 'this', 'from', 'are', 'you', 'your', 'have', 'was', 'will', 'what', 'when',
@@ -50,13 +51,13 @@ function numbersIn(text: string): string[] {
   return (text.match(/\d[\d,.]*\d|\d/g) ?? []).map((n) => n.replace(/,/g, ''));
 }
 
-function allowedNumbers(b: Brief): Set<string> {
+function sceneTexts(b: Brief): string[] {
   const texts: string[] = [...b.steps, b.title ?? '', b.description ?? '', b.context ?? '', b.textAfter ?? ''];
   if (b.ai) texts.push(b.ai.hint ?? '', b.ai.context ?? '', b.ai.instructions ?? '');
   if (b.change) texts.push(...b.change.added, ...b.change.removed);
   if (b.facts) texts.push(...b.facts.facts, b.facts.change);
   for (const p of b.previous) texts.push(p.narration);
-  return new Set(texts.flatMap(numbersIn));
+  return texts;
 }
 
 export function softProblems(text: string, b: Brief): string[] {
@@ -68,9 +69,17 @@ export function softProblems(text: string, b: Brief): string[] {
     problems.push('does not refer to anything from this scene');
   }
 
-  const allowed = allowedNumbers(b);
+  const texts = sceneTexts(b);
+  const allowed = new Set<string>(texts.flatMap(numbersIn));
   for (const n of new Set(numbersIn(text))) {
     if (!allowed.has(n)) problems.push(`mentions the number ${n}, which is not in the scene information`);
+  }
+
+  const vocabulary = new Set(texts.flatMap(contentWords));
+  for (const word of EXAMPLE_TOPIC_WORDS) {
+    if (narrationWords.has(word) && !vocabulary.has(word)) {
+      problems.push(`mentions "${word}", which comes from the prompt examples and not from this scene`);
+    }
   }
 
   const previous = b.previous[b.previous.length - 1];

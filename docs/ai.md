@@ -28,7 +28,8 @@ node bin/pdg.js observe <demo>
 Runs the test fast (no video, no `slowMo`) and writes, in `.build/<demo>/`:
 
 - `observe/NN-<scene>.jpg`: screenshot of the viewport when scene `<scene>` starts (the last one, `end`, when the test ends), downscaled to `ai.observe.imageWidth` pixels;
-- `observe/NN-<scene>.txt`: the text of the page and of every iframe (`innerText`);
+- `observe/NN-<scene>.txt`: what is visible in the viewport as text, in reading order, one row per line with table cells joined by ` | `, plus the state of form fields (`[Search Pages: tool]`, `[x] Compare previous`, `[Group by: Week]`); iframes follow after a `--- frame <url> ---` line. This is what the AI steps read;
+- `observe/NN-<scene>.full.txt`: the full text of the page and of every iframe (`innerText`), including closed menus and everything below the viewport;
 - `observe/NN-<scene>.aria.txt`: accessibility snapshot of the page including iframes (long, for later use);
 - `observe.json`: the list of states and scenes. A scene's `before` is the state when it starts and its `after` the state when the next scene starts, so the AI sees what the scene changed;
 - `narration.json`: the same file `collect` writes.
