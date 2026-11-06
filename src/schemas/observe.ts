@@ -31,6 +31,7 @@ export const ObserveSceneSchema = z.object({
 });
 
 export const ObserveFileSchema = z.object({
+  specHash: z.string().optional(),
   version: z.literal(1),
   demo: z.string().regex(SCENE_ID_PATTERN),
   viewport: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }),

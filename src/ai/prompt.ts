@@ -1,8 +1,10 @@
+import { resolveConfig } from '../schemas/index';
 import { imageDataUrl } from '../stages/llm-check';
-import type { Brief, Level, Position } from './brief';
+import type { Brief, Level, Position, PromptSettings } from './brief';
 import type { ChatMessage, ContentPart } from './llm';
+import { renderTemplate } from './template';
 
-export const EXAMPLE_TOPIC_WORDS = ['notes', 'note', 'groceries', 'grocery', 'milk', 'eggs', 'bread', 'meeting'];
+export const DEFAULT_PROMPT: PromptSettings = resolveConfig({}).ai.prompt;
 
 interface Includes {
   context: boolean;
@@ -22,21 +24,6 @@ export function includesFor(level: Level): Includes {
   };
 }
 
-export function systemPrompt(b: Brief): string {
-  return [
-    'You write the spoken narration for a product demo video, one scene at a time.',
-    'Rules:',
-    `- Style: ${b.style}`,
-    `- Between ${b.minChars} and ${b.maxChars} characters.`,
-    '- Plain text in one paragraph: no markdown, no lists, no emoji, no quotation marks around the text.',
-    '- Say what the viewer sees and why it matters. Do not read button labels out one by one and never mention selectors, code or element names.',
-    '- Use only what the scene information shows. Do not invent features, numbers or results.',
-    '- Continue naturally from the previous narration; do not repeat it and do not greet again unless this is the first scene.',
-    '- The examples below are about a different product. Never reuse their topic, product name or wording.',
-    'Answer with a JSON object: {"narration": "<text>"}',
-  ].join('\n');
-}
-
 function positionSentence(position: Position): string {
   if (position === 'only') return 'This is the only scene of the demo.';
   if (position === 'first') return 'This is the first scene of the demo.';
@@ -44,46 +31,83 @@ function positionSentence(position: Position): string {
   return '';
 }
 
-export function userText(b: Brief, level: Level): string {
-  const inc = includesFor(level);
-  const lines: string[] = [];
-  if (b.title) lines.push(`Product: ${b.title}`);
-  if (b.description) lines.push(`About: ${b.description}`);
-  if (!b.title && !b.description) lines.push('Product: not specified; write only about what the scene information shows.');
-  if (inc.context && b.context) lines.push(`Background: ${b.context}`);
-  if (b.previous.length > 0) {
-    lines.push('', 'Previous narration:');
-    for (const p of b.previous) lines.push(`- ${p.id}: ${p.narration}`);
-  }
-  const sentence = positionSentence(b.position);
-  lines.push('', `Scene "${b.sceneId}".${sentence === '' ? '' : ' ' + sentence}`);
-  if (inc.hint && b.ai?.hint) lines.push(`Goal: ${b.ai.hint}`);
-  if (inc.hint && b.ai?.context) lines.push(`Notes: ${b.ai.context}`);
-  if (inc.hint && b.ai?.instructions) lines.push(`Extra instructions: ${b.ai.instructions}`);
-
-  lines.push('', 'What the person does in this scene:');
-  if (b.steps.length === 0) lines.push('(no steps)');
-  else b.steps.forEach((step, i) => lines.push(`${i + 1}. ${step}`));
-
-  if (inc.text && b.textAfter !== null) lines.push('', 'Page text at the end of the scene:', b.textAfter);
-  if (inc.text && b.change !== null && (b.change.added.length > 0 || b.change.removed.length > 0)) {
-    lines.push('', 'What changed on the page during the scene:');
-    if (b.change.added.length > 0) lines.push('Added:', ...b.change.added.map((l) => `+ ${l}`));
-    if (b.change.removed.length > 0) lines.push('Removed:', ...b.change.removed.map((l) => `- ${l}`));
-    if (b.change.truncated) lines.push('(more changes not shown)');
-  }
-  if (inc.facts && b.facts !== null) {
-    lines.push('', 'Seen on the screenshots:', ...b.facts.facts.map((f) => `- ${f}`), `Change: ${b.facts.change}`);
-  }
-  if (inc.images && b.images !== null) {
-    lines.push('', 'The first image shows the page before the scene and the second image shows it after the scene.');
-  }
-  lines.push('', `Write the narration for scene "${b.sceneId}".`);
-  return lines.join('\n');
+export function systemPrompt(b: Brief, prompt: PromptSettings = b.prompt ?? DEFAULT_PROMPT): string {
+  return renderTemplate(
+    prompt.system,
+    {
+      style: b.style,
+      minChars: String(b.minChars),
+      maxChars: String(b.maxChars),
+      examplesNote:
+        prompt.examples.length > 0
+          ? 'The examples below are about a different product. Never reuse their topic, product name or wording.'
+          : '',
+    },
+    'ai.prompt.system',
+  );
 }
 
-function userMessage(b: Brief, level: Level, loadImage: (path: string) => string): ChatMessage {
-  const text = userText(b, level);
+export function userVars(b: Brief, level: Level): Record<string, string> {
+  const inc = includesFor(level);
+  const product = [
+    ...(b.title ? [`Product: ${b.title}`] : []),
+    ...(b.description ? [`About: ${b.description}`] : []),
+  ];
+  if (product.length === 0) product.push('Product: not specified; write only about what the scene information shows.');
+
+  const change = b.change;
+  const changes =
+    inc.text && change !== null && (change.added.length > 0 || change.removed.length > 0)
+      ? [
+          'What changed on the page during the scene:',
+          ...(change.added.length > 0 ? ['Added:', ...change.added.map((l) => `+ ${l}`)] : []),
+          ...(change.removed.length > 0 ? ['Removed:', ...change.removed.map((l) => `- ${l}`)] : []),
+          ...(change.truncated ? ['(more changes not shown)'] : []),
+        ].join('\n')
+      : '';
+  const sentence = positionSentence(b.position);
+
+  return {
+    product: product.join('\n'),
+    background: inc.context && b.context ? `Background: ${b.context}` : '',
+    previous:
+      b.previous.length > 0
+        ? ['Previous narration:', ...b.previous.map((p) => `- ${p.id}: ${p.narration}`)].join('\n')
+        : '',
+    scene: `Scene "${b.sceneId}".${sentence === '' ? '' : ' ' + sentence}`,
+    goal: inc.hint && b.ai?.hint ? `Goal: ${b.ai.hint}` : '',
+    notes: inc.hint && b.ai?.context ? `Notes: ${b.ai.context}` : '',
+    instructions: inc.hint && b.ai?.instructions ? `Extra instructions: ${b.ai.instructions}` : '',
+    steps: [
+      'What the person does in this scene:',
+      ...(b.steps.length === 0 ? ['(no steps)'] : b.steps.map((step, i) => `${i + 1}. ${step}`)),
+    ].join('\n'),
+    pageText: inc.text && b.textAfter !== null ? `Page text at the end of the scene:\n${b.textAfter}` : '',
+    changes,
+    facts:
+      inc.facts && b.facts !== null
+        ? ['Seen on the screenshots:', ...b.facts.facts.map((f) => `- ${f}`), `Change: ${b.facts.change}`].join('\n')
+        : '',
+    imagesNote:
+      inc.images && b.images !== null
+        ? 'The first image shows the page before the scene and the second image shows it after the scene.'
+        : '',
+    sceneId: b.sceneId,
+    position: sentence,
+  };
+}
+
+export function userText(b: Brief, level: Level, prompt: PromptSettings = b.prompt ?? DEFAULT_PROMPT): string {
+  return renderTemplate(prompt.user, userVars(b, level), 'ai.prompt.user');
+}
+
+function userMessage(
+  b: Brief,
+  level: Level,
+  prompt: PromptSettings,
+  loadImage: (path: string) => string,
+): ChatMessage {
+  const text = userText(b, level, prompt);
   if (includesFor(level).images && b.images !== null) {
     const parts: ContentPart[] = [
       { type: 'image_url', image_url: { url: loadImage(b.images.before) } },
@@ -95,65 +119,20 @@ function userMessage(b: Brief, level: Level, loadImage: (path: string) => string
   return { role: 'user', content: text };
 }
 
-function exampleBriefs(b: Brief): { brief: Brief; narration: string }[] {
-  const base = {
-    title: 'Notes',
-    description: 'A simple note-taking web app.',
-    context: undefined,
-    style: b.style,
-    minChars: b.minChars,
-    maxChars: b.maxChars,
-    facts: null,
-    images: null,
-  };
-  const first: Brief = {
-    ...base,
-    sceneId: 'create-note',
-    position: 'first',
-    steps: ['click button "New note"', 'fill textbox "Title" with "Groceries"', 'click button "Save"'],
-    ai: { hint: 'Create a first note and save it' },
-    textAfter: 'Notes\nGroceries\nMilk, eggs, bread\nJust now',
-    change: { added: ['Groceries', 'Milk, eggs, bread', 'Just now'], removed: ['No notes yet'], truncated: false },
-    previous: [],
-  };
-  const firstNarration =
-    'Let us start by creating a note. We give it a title and some text, save it, and it appears in the list straight away.';
-  const last: Brief = {
-    ...base,
-    sceneId: 'search',
-    position: 'last',
-    steps: ['click field "Search notes"', 'fill field "Search notes" with "Gro"'],
-    ai: { hint: 'Use the search box to find a note' },
-    textAfter: 'Notes\nGroceries',
-    change: { added: [], removed: ['Meeting notes', 'Reading list'], truncated: false },
-    previous: [{ id: 'create-note', narration: firstNarration }],
-  };
-  const lastNarration =
-    'Once the list grows, search helps. Typing a few letters filters the list down to the matching notes.';
-  return [
-    { brief: first, narration: firstNarration },
-    { brief: last, narration: lastNarration },
-  ];
-}
-
 export function buildNarrationMessages(
   brief: Brief,
   level: Level,
   loadImage: (path: string) => string = imageDataUrl,
 ): ChatMessage[] {
-  const exampleLevel: Level = level === 'images' ? 'text' : level;
-  const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(brief) }];
-  for (const example of exampleBriefs(brief)) {
+  const prompt = brief.prompt ?? DEFAULT_PROMPT;
+  const messages: ChatMessage[] = [{ role: 'system', content: systemPrompt(brief, prompt) }];
+  for (const example of prompt.examples) {
     messages.push(
-      {
-        role: 'user',
-        content: `Example (a different product, only to show the format and the length):
-\n${userText(example.brief, exampleLevel)}`,
-      },
+      { role: 'user', content: example.user },
       { role: 'assistant', content: JSON.stringify({ narration: example.narration }) },
     );
   }
-  messages.push(userMessage(brief, level, loadImage));
+  messages.push(userMessage(brief, level, prompt, loadImage));
   return messages;
 }
 

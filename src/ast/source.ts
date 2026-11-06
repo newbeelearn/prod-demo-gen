@@ -56,6 +56,33 @@ export function markerIdOf(statement: AstNode): string | null {
   return first !== undefined && first.type === 'StringLiteral' ? first.value : null;
 }
 
+export interface MarkerDetails {
+  id: string;
+  idEnd: number;
+  kind: 'missing' | 'null' | 'string' | 'other';
+  value: string | null;
+  range: [number, number] | null;
+}
+
+export function markerDetails(statement: AstNode): MarkerDetails | null {
+  const id = markerIdOf(statement);
+  if (id === null) return null;
+  const call = statement.expression.argument;
+  const first = call.arguments[0];
+  const second = call.arguments[1];
+  const base = { id, idEnd: first.end as number };
+  if (second === undefined) return { ...base, kind: 'missing', value: null, range: null };
+  const range: [number, number] = [second.start, second.end];
+  if (second.type === 'NullLiteral' || (second.type === 'Identifier' && second.name === 'undefined')) {
+    return { ...base, kind: 'null', value: null, range };
+  }
+  if (second.type === 'StringLiteral') return { ...base, kind: 'string', value: second.value, range };
+  if (second.type === 'TemplateLiteral' && second.expressions.length === 0) {
+    return { ...base, kind: 'string', value: second.quasis[0].value.cooked ?? '', range };
+  }
+  return { ...base, kind: 'other', value: null, range: null };
+}
+
 export function unawaitedDemoCall(statement: AstNode): string | null {
   if (statement.type !== 'ExpressionStatement') return null;
   const call = statement.expression;

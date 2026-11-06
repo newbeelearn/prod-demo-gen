@@ -1,5 +1,4 @@
 import type { Brief } from './brief';
-import { EXAMPLE_TOPIC_WORDS } from './prompt';
 
 const STOP = new Set([
   'the', 'and', 'for', 'that', 'with', 'this', 'from', 'are', 'you', 'your', 'have', 'was', 'will', 'what', 'when',
@@ -60,7 +59,17 @@ function sceneTexts(b: Brief): string[] {
   return texts;
 }
 
-export function softProblems(text: string, b: Brief): string[] {
+export function exampleVocabulary(examples: { user: string }[]): string[] {
+  const out = new Set<string>();
+  for (const example of examples) {
+    for (const match of example.user.matchAll(/^Product:\s*(.+)$/gm)) {
+      for (const word of contentWords(match[1])) out.add(word);
+    }
+  }
+  return [...out];
+}
+
+export function softProblems(text: string, b: Brief, foreignWords: string[] = []): string[] {
   const problems: string[] = [];
 
   const tokens = groundingTokens(b);
@@ -76,7 +85,7 @@ export function softProblems(text: string, b: Brief): string[] {
   }
 
   const vocabulary = new Set(texts.flatMap(contentWords));
-  for (const word of EXAMPLE_TOPIC_WORDS) {
+  for (const word of foreignWords) {
     if (narrationWords.has(word) && !vocabulary.has(word)) {
       problems.push(`mentions "${word}", which comes from the prompt examples and not from this scene`);
     }

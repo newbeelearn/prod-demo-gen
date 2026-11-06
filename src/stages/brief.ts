@@ -1,4 +1,4 @@
-import { assembleBrief, productWarning, type Level } from '../ai/brief';
+import { assembleBrief, configWarnings, type Level } from '../ai/brief';
 import { buildNarrationMessages, estimateTokens, formatMessages } from '../ai/prompt';
 import { loadDemoEvidence } from '../ai/scenes';
 import { loadConfig } from '../config-loader';
@@ -41,6 +41,8 @@ export function briefDemo(demo: string, opts: BriefOptions = {}): string {
     }
     if (scene.reference !== null) previous.push({ id: scene.id, narration: scene.reference });
   });
-  const warning = productWarning(config);
-  return (warning === null ? '' : `warning: ${warning}\n\n`) + sections.join('\n\n');
+  const warnings = configWarnings(config)
+    .map((w) => `warning: ${w}\n\n`)
+    .join('');
+  return warnings + sections.join('\n\n');
 }

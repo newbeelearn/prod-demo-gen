@@ -1,8 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { buildDir, readJson } from '../io';
+import { buildDir, readJson, writeJson } from '../io';
 import { loadConfig } from '../config-loader';
 import { specFile } from '../project';
+import { specHashOf } from '../spec-hash';
 import { runPlaywright, writeRunFile } from '../runner';
 import { ObserveFileSchema, type Config, type ObserveFile } from '../schemas/index';
 
@@ -26,7 +27,9 @@ export function observeStage(demo: string, opts: ObserveOptions = {}): ObserveFi
   if (!fs.existsSync(out)) {
     throw new Error('the test passed but observe.json was not written (does the test use the "demo" fixture?)');
   }
-  const file = readJson(out, ObserveFileSchema);
+  const observed = readJson(out, ObserveFileSchema);
+  const file = { ...observed, specHash: specHashOf(spec) };
+  writeJson(out, ObserveFileSchema, file);
   if (file.scenes.length === 0) throw new Error('no demo.scene() calls found in the test');
   return file;
 }

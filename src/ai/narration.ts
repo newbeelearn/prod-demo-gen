@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { imageDataUrl } from '../stages/llm-check';
 import type { Brief, FactsResult, Level } from './brief';
-import { hardProblems, softProblems } from './checks';
+import { exampleVocabulary, hardProblems, softProblems } from './checks';
 import { chatJson, toJsonSchema, type LlmClient } from './llm';
-import { buildNarrationMessages } from './prompt';
+import { DEFAULT_PROMPT, buildNarrationMessages } from './prompt';
+import { renderTemplate } from './template';
 
 export interface GenerateOptions {
   retries?: number;
@@ -42,10 +43,11 @@ export async function generateNarration(
     retries: opts.retries,
   });
   const narration = result.value.narration.trim();
+  const prompt = brief.prompt ?? DEFAULT_PROMPT;
   return {
     narration,
     attempts: result.attempts,
-    soft: softProblems(narration, brief),
+    soft: softProblems(narration, brief, exampleVocabulary(prompt.examples)),
     promptTokens: result.promptTokens,
     completionTokens: result.completionTokens,
     latencyMs: Date.now() - started,
@@ -69,36 +71,32 @@ const FactsSchema = z.object({
   change: z.string().min(1).max(240),
 });
 
-const FACTS_SYSTEM =
-  'Answer questions about the provided images. Base every answer only on what can be seen. Answer with JSON only.';
-
 export async function observeFacts(client: LlmClient, brief: Brief, opts: FactsOptions = {}): Promise<FactsResult> {
   if (brief.images === null) throw new Error(`scene "${brief.sceneId}" has no screenshots`);
+  const prompt = brief.prompt ?? DEFAULT_PROMPT;
   const load = opts.loadImage ?? imageDataUrl;
   const before = load(brief.images.before);
   const after = load(brief.images.after);
+
+  const goal = brief.ai?.hint ? ` The goal of the scene is: ${brief.ai.hint}.` : '';
+  const system = renderTemplate(prompt.factsSystem, {}, 'ai.prompt.factsSystem');
+  const question = renderTemplate(prompt.facts, { goal }, 'ai.prompt.facts');
+
   const key = createHash('sha256')
-    .update([before, after, brief.ai?.hint ?? '', opts.modelKey ?? ''].join('\n'))
+    .update([before, after, system, question, opts.modelKey ?? ''].join('\n'))
     .digest('hex');
   const cached = opts.cache?.get(key);
   if (cached !== undefined) return cached;
 
-  const goal = brief.ai?.hint ? ` The goal of the scene is: ${brief.ai.hint}.` : '';
   const result = await chatJson(client, {
     messages: [
-      { role: 'system', content: FACTS_SYSTEM },
+      { role: 'system', content: system },
       {
         role: 'user',
         content: [
           { type: 'image_url', image_url: { url: before } },
           { type: 'image_url', image_url: { url: after } },
-          {
-            type: 'text',
-            text:
-              `The first image shows an application before a scene and the second image shows it after the scene.${goal} ` +
-              'Reply with a JSON object with "facts": up to 6 short statements about visible labels, values and controls that matter for this scene, ' +
-              'and "change": one sentence describing what changed between the two images.',
-          },
+          { type: 'text', text: question },
         ],
       },
     ],

@@ -1,3 +1,10 @@
+import {
+  DEFAULT_FACTS_PROMPT,
+  DEFAULT_FACTS_SYSTEM,
+  DEFAULT_STYLES,
+  DEFAULT_SYSTEM_PROMPT,
+  DEFAULT_USER_PROMPT,
+} from './prompt-defaults';
 import { z } from 'zod';
 
 const TtsSchema = z.object({
@@ -63,6 +70,23 @@ const BriefSchema = z.object({
   previousScenes: z.number().int().min(0).default(2),
 });
 
+const StyleSchema = z.union([
+  z.string().min(1),
+  z.object({
+    text: z.string().min(1),
+    minChars: z.number().int().positive().optional(),
+    maxChars: z.number().int().positive().optional(),
+  }),
+]);
+
+const PromptSchema = z.object({
+  system: z.array(z.string()).default(DEFAULT_SYSTEM_PROMPT),
+  user: z.array(z.string()).default(DEFAULT_USER_PROMPT),
+  examples: z.array(z.object({ user: z.string().min(1), narration: z.string().min(1) })).default([]),
+  factsSystem: z.array(z.string()).default(DEFAULT_FACTS_SYSTEM),
+  facts: z.array(z.string()).default(DEFAULT_FACTS_PROMPT),
+});
+
 const AiSchema = z.object({
   narration: LlmSchema.prefault({}),
   implementer: LlmSchema.prefault({}),
@@ -70,7 +94,13 @@ const AiSchema = z.object({
   title: z.string().optional(),
   description: z.string().optional(),
   context: z.string().optional(),
-  style: z.string().min(1).default('Friendly and concise, in the present tense, one or two short sentences.'),
+  style: z.string().min(1).default('concise'),
+  styles: z
+    .record(z.string(), StyleSchema)
+    .transform((user) => ({ ...DEFAULT_STYLES, ...user }))
+    .prefault({}),
+  level: z.enum(['steps', 'hint', 'text', 'facts', 'images']).default('text'),
+  prompt: PromptSchema.prefault({}),
   minChars: z.number().int().positive().default(30),
   maxChars: z.number().int().positive().default(220),
   observe: ObserveSchema.prefault({}),

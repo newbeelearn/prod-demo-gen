@@ -27,6 +27,7 @@ import { formatLlmCheck, llmCheck } from './stages/llm-check';
 import { LEVELS, type Level } from './ai/brief';
 import { formatEvalSummary } from './ai/eval';
 import { briefDemo } from './stages/brief';
+import { formatNarrate, narrateDemo } from './stages/narrate';
 import { evalNarration, listFixtures } from './stages/eval-narration';
 
 const program = new Command();
@@ -301,6 +302,34 @@ program
     }
     console.log(briefDemo(demo, { scene: options.scene, level: options.level as Level }));
   });
+
+program
+  .command('narrate <demo>')
+  .description('write narration for scenes that have an ai option and no narration yet (observes the demo first when needed)')
+  .option('--level <level>', 'steps, hint, text, facts or images (default: ai.level)')
+  .option('--dry-run', 'print the narrations without writing the spec')
+  .option('--samples <n>', 'print n alternative narrations per scene and write nothing', '1')
+  .option('--regenerate <ids>', 'also (re)write these scenes, comma separated')
+  .action(
+    async (
+      demo: string,
+      options: { level?: string; dryRun?: boolean; samples: string; regenerate?: string },
+    ) => {
+      if (options.level !== undefined && !LEVELS.includes(options.level as Level)) {
+        throw new Error(`--level: unknown level "${options.level}" (use ${LEVELS.join(', ')})`);
+      }
+      const samples = Number.parseInt(options.samples, 10);
+      if (!Number.isInteger(samples) || samples < 1) throw new Error('--samples must be a positive integer');
+      const result = await narrateDemo(demo, {
+        level: options.level as Level | undefined,
+        dryRun: options.dryRun,
+        samples,
+        regenerate: options.regenerate === undefined ? [] : options.regenerate.split(',').map((s) => s.trim()),
+        log: (line) => console.error(line),
+      });
+      console.log(formatNarrate(result));
+    },
+  );
 
 program
   .command('doctor')

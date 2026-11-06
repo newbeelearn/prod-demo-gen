@@ -75,5 +75,46 @@ For every scene, run and level the model writes a narration; the tool checks it 
 
 The report `.build/eval/narration-<name>-<time>.md` lists every generated narration next to yours. The numbers say whether the output is usable; your reading decides whether it is good.
 
-Hard rules (the model is asked again): length limits, one paragraph, plain text, no emoji, no quotation marks around it, no placeholders, no selectors or code talk. Settings: `ai.style`, `ai.minChars`, `ai.maxChars`, `ai.brief.*`.
+Hard rules (the model is asked again): length limits, one paragraph, plain text, no emoji, no quotation marks around it, no placeholders, no selectors or code talk. Settings: `ai.style`, `ai.minChars`, `ai.maxChars`, `ai.brief.*`
+
+## Tuning prompts and styles (no code changes)
+
+Everything the model is told is a setting, in `pdg.config.ts` or in `demos/<name>/demo.config.ts`. `node bin/pdg.js config-docs --template` shows all of them with their defaults, ready to copy.
+
+```ts
+export default defineConfig({
+  ai: {
+    title: 'GSC Insight',
+    description: 'A browser tool that analyses Google Search Console exports.',
+    style: 'caption',                                   // a name from ai.styles, or the style text itself
+    styles: {
+      mine: { text: 'Calm, second person, two sentences.', maxChars: 260 },   // your own style (text or { text, minChars, maxChars })
+    },
+    level: 'text',                                      // evidence used by pdg narrate
+    prompt: {
+      system: ['You write ...', '- Style: {{style}}', '{{examplesNote}}', 'Answer with a JSON object: {"narration": "<text>"}]},
+      examples: [],                                     // optional: { user: 'the scene message', narration: 'the answer' }
+    },
+  },
+});
+```
+
+- `ai.prompt.system` placeholders: `{{style}}`, `{{minChars}}`, `{{maxChars}}`, `{{examplesNote}}`.
+- `ai.prompt.user` placeholders: `{{product}}`, `{{background}}`, `{{previous}}`, `{{scene}}`, `{{goal}}`, `{{notes}}`, `{{instructions}}`, `{{steps}}`, `{{pageText}}`, `{{changes}}`, `{{facts}}`, `{{imagesNote}}`, `{{sceneId}}`, `{{position}}`. A line that holds only a placeholder disappears when that block is empty at the chosen level. An unknown placeholder is an error that lists the valid ones.
+- Examples are empty by default because small models are easily confused by them; add them only when you need them.
+- Styles you define are added to the shipped ones (`concise`, `caption`, `explainer`, `tutorial`). A one-word `ai.style` that is not a known style is reported as a warning.
+
+The loop: edit the config, run `pdg brief <demo> --scene <id>` to see the exact messages, run `pdg narrate <demo> --samples 3` to compare alternatives without writing anything, then run `pdg narrate <demo>`.
+
+## pdg narrate
+
+```bash
+node bin/pdg.js narrate <demo>                       # write narration for scenes with an ai option and no narration
+node bin/pdg.js narrate <demo> --dry-run             # print only
+node bin/pdg.js narrate <demo> --samples 3           # three alternatives per scene, writes nothing
+node bin/pdg.js narrate <demo> --regenerate a,b      # also (re)write these scenes
+node bin/pdg.js narrate <demo> --level hint          # evidence level (default: ai.level)
+```
+
+A scene is filled in when it has an `ai` option and its narration is missing, `null` or starts with `TODO`. The demo is observed first when `observe.json` is missing or older than the spec. Only the narration argument of the marker is replaced (or inserted after the id); caption, `tts`, `padMs`, the `ai` option and all other statements stay untouched. Scenes are processed in order and see the previous narrations. A scene that fails the checks is left unchanged and reported. Every generation is appended to `.build/<demo>/ai-history.jsonl`. Review the result with `git diff`, then run `pdg run <demo>`.
 

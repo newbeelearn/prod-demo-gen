@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Brief } from '../src/ai/brief';
 import { buildNarrationMessages, estimateTokens, formatMessages, systemPrompt, userText } from '../src/ai/prompt';
+import { resolveConfig } from '../src/schemas/index';
 
 const brief: Brief = {
   sceneId: 'dates',
@@ -21,11 +22,13 @@ const brief: Brief = {
 };
 
 describe('systemPrompt', () => {
-  it('contains the style, the limits and the answer format', () => {
+  it('contains the style, the limits and the answer format, and no note about examples by default', () => {
     const text = systemPrompt(brief);
     expect(text).toContain('Style: Friendly and concise.');
     expect(text).toContain('Between 30 and 220 characters.');
     expect(text).toContain('{"narration": "<text>"}');
+    expect(text).not.toContain('The examples below');
+    expect(text).not.toContain('\n\n');
   });
 });
 
@@ -59,36 +62,55 @@ describe('userText by level', () => {
   });
 
   it('facts: adds what the vision model saw', () => {
-    const text = userText(brief, 'facts');
-    expect(text).toContain('Seen on the screenshots:\n- A date picker is closed\n- The range button shows September\nChange: The range changed.');
+    expect(userText(brief, 'facts')).toContain(
+      'Seen on the screenshots:\n- A date picker is closed\n- The range button shows September\nChange: The range changed.',
+    );
   });
 
-  it('names the position of the scene', () => {
+  it('names the position of the scene and says when the product is not specified', () => {
     expect(userText({ ...brief, position: 'first' }, 'steps')).toContain('Scene "dates". This is the first scene of the demo.');
     expect(userText({ ...brief, position: 'last' }, 'steps')).toContain('This is the last scene of the demo.');
     expect(userText({ ...brief, position: 'only' }, 'steps')).toContain('This is the only scene of the demo.');
     expect(userText(brief, 'steps')).toContain('Scene "dates".\n');
+    expect(userText({ ...brief, title: undefined, description: undefined }, 'steps')).toContain(
+      'Product: not specified; write only about what the scene information shows.',
+    );
   });
 });
 
 describe('buildNarrationMessages', () => {
-  it('has the system message, two example exchanges with JSON answers, and the real question', () => {
+  it('has only the system message and the real question by default', () => {
     const messages = buildNarrationMessages(brief, 'text');
-    expect(messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user', 'assistant', 'user']);
-    for (const index of [2, 4]) {
-      const answer = JSON.parse(messages[index].content as string);
-      expect(typeof answer.narration).toBe('string');
-    }
-    expect(messages[5].content).toBe(userText(brief, 'text'));
+    expect(messages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(messages[1].content).toBe(userText(brief, 'text'));
   });
 
-  it('attaches both screenshots at level images and keeps the examples text-only', () => {
+  it('turns configured examples into chat turns and adds the note about them', () => {
+    const prompt = resolveConfig({
+      ai: { prompt: { examples: [{ user: 'Product: Notes\nScene "a".', narration: 'We create a note and save it right away.' }] } },
+    }).ai.prompt;
+    const messages = buildNarrationMessages({ ...brief, prompt }, 'steps');
+    expect(messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    expect(messages[1].content).toBe('Product: Notes\nScene "a".');
+    expect(JSON.parse(messages[2].content as string)).toEqual({ narration: 'We create a note and save it right away.' });
+    expect(String(messages[0].content)).toContain('The examples below are about a different product.');
+  });
+
+  it('follows a template from the config and rejects an unknown placeholder', () => {
+    const custom = resolveConfig({ ai: { prompt: { user: ['Scene {{sceneId}}', '{{steps}}'] } } }).ai.prompt;
+    expect(userText(brief, 'steps', custom)).toBe(
+      'Scene dates\nWhat the person does in this scene:\n1. click button "Custom Range..."\n2. click button "Apply"',
+    );
+    const broken = resolveConfig({ ai: { prompt: { user: ['{{nope}}'] } } }).ai.prompt;
+    expect(() => userText(brief, 'steps', broken)).toThrow(/unknown placeholder \{\{nope\}\}/);
+  });
+
+  it('attaches both screenshots at level images', () => {
     const messages = buildNarrationMessages(brief, 'images', (p) => `data:image/jpeg;base64,${p}`);
-    const last = messages[5].content as { type: string; image_url?: { url: string }; text?: string }[];
+    const last = messages[messages.length - 1].content as { type: string; image_url?: { url: string }; text?: string }[];
     expect(last.map((p) => p.type)).toEqual(['image_url', 'image_url', 'text']);
     expect(last[0].image_url?.url).toBe('data:image/jpeg;base64,/x/before.jpg');
     expect(last[2].text).toContain('The first image shows the page before the scene');
-    expect(typeof messages[1].content).toBe('string');
   });
 });
 
