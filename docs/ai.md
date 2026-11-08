@@ -116,5 +116,13 @@ node bin/pdg.js narrate <demo> --regenerate a,b      # also (re)write these scen
 node bin/pdg.js narrate <demo> --level hint          # evidence level (default: ai.level)
 ```
 
-A scene is filled in when it has an `ai` option and its narration is missing, `null` or starts with `TODO`. The demo is observed first when `observe.json` is missing or older than the spec. Only the narration argument of the marker is replaced (or inserted after the id); caption, `tts`, `padMs`, the `ai` option and all other statements stay untouched. Scenes are processed in order and see the previous narrations. A scene that fails the checks is left unchanged and reported. Every generation is appended to `.build/<demo>/ai-history.jsonl`. Review the result with `git diff`, then run `pdg run <demo>`.
+A scene is filled in when it has an `ai` option and its narration is missing, `null` or starts with `TODO`. The demo is observed first when `observe.json` is missing or older than the spec. Only the narration argument of the marker is replaced (or inserted after the id); caption, `tts`, `padMs`, the `ai` option and all other statements stay untouched. Scenes are processed in order and see the previous narrations. A scene that fails the checks is left unchanged and reported.
+
+More options: `--rewrite` also rewrites scenes that already have a narration, using it as the hint (scenes with an `ai` option keep their hint), so short manual narrations can be upgraded without annotating every scene. `pdg run <demo> --narrate` runs `narrate` first and then the whole pipeline.
+
+## Troubleshooting
+
+- `node bin/pdg.js config-show ai.narration --demo <demo>` prints the settings the AI steps really use (the global config merged with the demo config, API keys masked). Check `extra` and `maxTokens` there.
+- "the model probably spent its tokens thinking": the model thinks before it answers and the answer limit ran out. Set `ai.narration.extra` to `{ chat_template_kwargs: { enable_thinking: false } }` and keep `ai.narration.maxTokens` large (for example 2048). `maxTokens` is the limit of the model's answer in tokens; `ai.maxChars` is only the longest allowed narration in characters and should stay small (a few hundred).
+- A warning that names `ai.title` and `ai.description`: the model does not know what the product is; set them. Every generation is appended to `.build/<demo>/ai-history.jsonl`. Review the result with `git diff`, then run `pdg run <demo>`.
 

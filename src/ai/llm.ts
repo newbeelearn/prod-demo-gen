@@ -188,6 +188,7 @@ export interface ChatJsonOptions<T> {
   schema: z.ZodType<T>;
   jsonSchema?: Record<string, unknown>;
   name?: string;
+  settingsPath?: string;
   retries?: number;
   temperature?: number;
   maxTokens?: number;
@@ -263,7 +264,7 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
   let hint = '';
   if (answer === '' && (lastFinish === 'length' || reasoningChars > 0)) {
     hint =
-      " Hint: the model probably spent its tokens thinking; set the role's extra to { chat_template_kwargs: { enable_thinking: false } } and/or raise maxTokens.";
+      ` Hint: the model probably spent its tokens thinking; set extra to { chat_template_kwargs: { enable_thinking: false } } and/or raise maxTokens in ${opts.settingsPath ?? "the role's settings"} (maxTokens is the model's answer limit, not ai.maxChars).`;
   } else if (answer === '') {
     hint = ' Hint: the server returned no text; check the server log and try jsonMode "none".';
   }

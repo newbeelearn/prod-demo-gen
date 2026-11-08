@@ -74,8 +74,14 @@ export function productWarning(config: Config): string | null {
   return 'ai.title and ai.description are not set: the model does not know what the product is. Set them in pdg.config.ts or demos/<name>/demo.config.ts (ai: { title, description }).';
 }
 
+export function limitWarning(config: Config): string | null {
+  const limit = resolveStyle(config).maxChars;
+  if (limit <= 1000) return null;
+  return `the longest narration is set to ${limit} characters (ai.maxChars or the style's maxChars); this is not the model's token limit, which is ai.narration.maxTokens`;
+}
+
 export function configWarnings(config: Config): string[] {
-  return [productWarning(config), styleWarning(config)].filter((w): w is string => w !== null);
+  return [productWarning(config), styleWarning(config), limitWarning(config)].filter((w): w is string => w !== null);
 }
 
 export function assembleBrief(

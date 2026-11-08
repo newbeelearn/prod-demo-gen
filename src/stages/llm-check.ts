@@ -83,7 +83,12 @@ export async function llmCheck(opts: LlmCheckOptions = {}): Promise<LlmCheckResu
         ];
 
   const started = Date.now();
-  const result = await chatJson(client, { messages, schema: AnswerSchema, retries: settings.retries });
+  const result = await chatJson(client, {
+    messages,
+    schema: AnswerSchema,
+    retries: settings.retries,
+    settingsPath: `ai.${role}`,
+  });
   const latencyMs = Date.now() - started;
 
   return {

@@ -21,6 +21,7 @@ export interface NarrateOptions {
   dryRun?: boolean;
   samples?: number;
   regenerate?: string[];
+  rewrite?: boolean;
   client?: LlmClient;
   visionClient?: LlmClient;
   loadImage?: (path: string) => string;
@@ -101,7 +102,8 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
     const existing = scene.reference;
     const empty = existing === null || /^todo\b/i.test(existing);
     const forced = regenerate.has(scene.id);
-    if (!forced && !(scene.ai !== null && empty)) {
+    const rewrite = opts.rewrite === true && !empty;
+    if (!forced && !rewrite && !(scene.ai !== null && empty)) {
       if (!empty && existing !== null) previous.push({ id: scene.id, narration: existing });
       rows.push({
         id: scene.id,
@@ -114,9 +116,12 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
       });
       continue;
     }
+    const reason = forced ? 'regenerate' : rewrite ? 'rewrite' : 'no narration yet';
 
     try {
-      const brief = assembleBrief(config, scene, i, scenes.length, previous);
+      const evidence =
+        rewrite && scene.ai === null && existing !== null ? { ...scene, ai: { hint: existing } } : scene;
+      const brief = assembleBrief(config, evidence, i, scenes.length, previous);
       if (level === 'images' && scene.images === null) throw new Error('no screenshots for this scene');
       if (level === 'facts') {
         if (scene.images === null) throw new Error('no screenshots for this scene');
@@ -129,7 +134,11 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
       const results = [];
       for (let k = 0; k < samples; k++) {
         results.push(
-          await generateNarration(client, brief, level, { retries: settings.retries, loadImage: opts.loadImage }),
+          await generateNarration(client, brief, level, {
+            retries: settings.retries,
+            loadImage: opts.loadImage,
+            settingsPath: 'ai.narration',
+          }),
         );
       }
       const first = results[0];
@@ -160,7 +169,7 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
       rows.push({
         id: scene.id,
         status: samples > 1 ? 'sampled' : dryRun ? 'dry-run' : 'written',
-        reason: forced ? 'regenerate' : 'no narration yet',
+        reason,
         samples: results.map((r) => r.narration),
         attempts: first.attempts,
         soft: first.soft,
@@ -170,7 +179,7 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
       rows.push({
         id: scene.id,
         status: 'failed',
-        reason: forced ? 'regenerate' : 'no narration yet',
+        reason,
         samples: [],
         attempts: 0,
         soft: [],

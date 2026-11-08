@@ -10,6 +10,7 @@ import { renderTemplate } from './template';
 export interface GenerateOptions {
   retries?: number;
   loadImage?: (path: string) => string;
+  settingsPath?: string;
 }
 
 export interface GeneratedNarration {
@@ -41,6 +42,7 @@ export async function generateNarration(
     jsonSchema: toJsonSchema(forServer),
     name: 'narration',
     retries: opts.retries,
+    settingsPath: opts.settingsPath,
   });
   const narration = result.value.narration.trim();
   const prompt = brief.prompt ?? DEFAULT_PROMPT;
@@ -64,6 +66,7 @@ export interface FactsOptions {
   loadImage?: (path: string) => string;
   cache?: FactsCache;
   modelKey?: string;
+  settingsPath?: string;
 }
 
 const FactsSchema = z.object({
@@ -103,6 +106,7 @@ export async function observeFacts(client: LlmClient, brief: Brief, opts: FactsO
     schema: FactsSchema,
     name: 'facts',
     retries: opts.retries,
+    settingsPath: 'ai.vision',
   });
   opts.cache?.set(key, result.value);
   return result.value;

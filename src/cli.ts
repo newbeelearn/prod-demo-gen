@@ -27,6 +27,7 @@ import { formatLlmCheck, llmCheck } from './stages/llm-check';
 import { LEVELS, type Level } from './ai/brief';
 import { formatEvalSummary } from './ai/eval';
 import { briefDemo } from './stages/brief';
+import { showConfig } from './stages/config-show';
 import { formatNarrate, narrateDemo } from './stages/narrate';
 import { evalNarration, listFixtures } from './stages/eval-narration';
 
@@ -57,7 +58,15 @@ program
   .action(
     async (
       demo: string,
-      options: { from?: string; to?: string; force?: boolean; mock?: boolean; draft?: boolean; headed?: boolean },
+      options: {
+        from?: string;
+        to?: string;
+        force?: boolean;
+        mock?: boolean;
+        draft?: boolean;
+        headed?: boolean;
+        narrate?: boolean;
+      },
     ) => {
       const stageName = (value: string | undefined, flag: string): StageName | undefined => {
         if (value === undefined) return undefined;
@@ -77,6 +86,7 @@ program
         appendLog(dir, line);
       };
       appendLog(dir, `--- run ${new Date().toISOString()} ---`);
+      if (options.narrate) log(formatNarrate(await narrateDemo(demo, { log })));
       const stages = buildStages(demo, {
         root,
         config,
@@ -133,6 +143,7 @@ program
   .command('record <demo>')
   .description('record video.webm and timeline.json (needs collected narration and synthesized audio)')
   .option('--headed', 'show the browser window')
+  .option('--narrate', 'write narration for scenes with an ai option first (pdg narrate), then run the pipeline')
   .action((demo: string, options: { headed?: boolean }) => {
     const timeline = recordStage(demo, { headed: options.headed });
     console.log(formatRecordSummary(timeline));
@@ -310,10 +321,11 @@ program
   .option('--dry-run', 'print the narrations without writing the spec')
   .option('--samples <n>', 'print n alternative narrations per scene and write nothing', '1')
   .option('--regenerate <ids>', 'also (re)write these scenes, comma separated')
+  .option('--rewrite', 'also rewrite scenes that already have a narration, using it as the hint')
   .action(
     async (
       demo: string,
-      options: { level?: string; dryRun?: boolean; samples: string; regenerate?: string },
+      options: { level?: string; dryRun?: boolean; samples: string; regenerate?: string; rewrite?: boolean },
     ) => {
       if (options.level !== undefined && !LEVELS.includes(options.level as Level)) {
         throw new Error(`--level: unknown level "${options.level}" (use ${LEVELS.join(', ')})`);
@@ -325,11 +337,20 @@ program
         dryRun: options.dryRun,
         samples,
         regenerate: options.regenerate === undefined ? [] : options.regenerate.split(',').map((s) => s.trim()),
+	rewrite: options.rewrite,
         log: (line) => console.error(line),
       });
       console.log(formatNarrate(result));
     },
   );
+
+program
+  .command('config-show [section]')
+  .description('print the effective settings of a demo (global config merged with its demo config), API keys masked')
+  .option('--demo <name>', 'merge demos/<name>/demo.config.ts')
+  .action((section: string | undefined, options: { demo?: string }) => {
+    console.log(showConfig({ demo: options.demo, section }));
+  });
 
 program
   .command('doctor')
