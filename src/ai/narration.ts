@@ -20,6 +20,7 @@ export interface GeneratedNarration {
   promptTokens: number;
   completionTokens: number;
   latencyMs: number;
+  reasoning: string;
 }
 
 export async function generateNarration(
@@ -28,7 +29,7 @@ export async function generateNarration(
   level: Level,
   opts: GenerateOptions = {},
 ): Promise<GeneratedNarration> {
-  const forServer = z.object({ narration: z.string().min(brief.minChars).max(brief.maxChars) });
+  const forServer = z.object({ narration: z.string().min(brief.minChars).max(brief.maxChars * 2) });
   const validating = z.object({ narration: z.string() }).superRefine((value, ctx) => {
     for (const problem of hardProblems(value.narration, brief)) {
       ctx.addIssue({ code: 'custom', message: problem, path: ['narration'] });
@@ -53,6 +54,7 @@ export async function generateNarration(
     promptTokens: result.promptTokens,
     completionTokens: result.completionTokens,
     latencyMs: Date.now() - started,
+    reasoning: result.reasoning,
   };
 }
 
@@ -66,7 +68,6 @@ export interface FactsOptions {
   loadImage?: (path: string) => string;
   cache?: FactsCache;
   modelKey?: string;
-  settingsPath?: string;
 }
 
 const FactsSchema = z.object({

@@ -1,18 +1,15 @@
-# prd-demo-gen — AI-4-fixes-1
+# prd-demo-gen — AI-4-fixes-2
 
-**Why:** `pdg narrate gsc-demo` failed with `finish_reason=length, the answer was empty, 5904 chars of reasoning outside the answer`: the model was still thinking and ran out of tokens. Two things made this hard to fix: nothing shows which settings a command really uses (global config merged with the demo config), and the hint did not name the exact setting. `ai.maxChars` (the longest allowed narration, in characters) was raised to 16384 in the attempt to fix it, but the setting that limits the model's answer is `ai.narration.maxTokens`.
-
-**What this plan adds**
-1. `pdg config-show [section] [--demo <name>]`: prints the effective settings (global config merged with the demo config), API keys masked. Example: `pdg config-show ai.narration --demo gsc-demo`.
-2. The thinking hint names the exact setting: `ai.narration` (for `llm-check`: `ai.<role>`), and says that `maxTokens` is not `ai.maxChars`.
-3. A warning when `ai.maxChars` (or a style's `maxChars`) is above 1000: it is the longest narration in characters, not the model's token limit. It is shown by `brief`, `eval narration` and `narrate`.
-4. `pdg narrate <demo> --rewrite`: also rewrites scenes that already have a narration, using the existing narration as the hint (scenes that have an `ai` option keep that hint). This is how your short manual narrations ("search pages", "top queries") become AI narrations without annotating every scene first. Review with `git diff`.
-5. `pdg run <demo> --narrate`: runs `narrate` first (it writes the spec), then the normal pipeline: one command from annotated spec to video.
+**What your `narrate --rewrite --samples 3` output showed (besides "it works now")**
+1. **Sentences are cut in the middle** ("... for your 8", "... without scrolling through every单一"). Cause: the tool sent the length limit to the server as a JSON schema `maxLength: 220`; the server turns it into a grammar that forbids a 221st character, so the string is cut where it happens to be. Nothing flagged it. Fix: the server-side limit is now twice `maxChars` (only a safety net against runaway text); the real limit is checked by the tool, and an answer that is too long is sent back to the model together with the length it had ("too long (270 characters, at most 220)"), so the model learns to shorten it.
+2. **A stray Chinese word** (`单一`) in an English narration. New hard rule: a narration that mixes English with characters of another script (CJK, Hangul, Cyrillic, Arabic, Devanagari, Thai) is rejected and sent back.
+3. New hard rule: a narration has to end with `.`, `!` or `?` (a closing quote or bracket may follow), which catches any cut-off text.
+4. **You cannot see what the model is thinking.** The tool only counted the reasoning characters. Now the reasoning text is kept (from the server's `reasoning_content`/`reasoning` field and from `<think>` blocks), shown by `pdg narrate --show-reasoning` and `pdg llm-check`, shown in the error message when an answer fails (the last 200 characters), and saved in `ai-history.jsonl`. `pdg narrate --thinking [tokens]` switches thinking ON for one run (answer limit 8192 tokens unless you give a number, timeout at least 10 minutes) and shows the reasoning, so that you can see why the model understood a scene the way it did. It is slow (at about 14 tokens per second a long reasoning takes minutes), so use it on one scene: `pdg narrate gsc-demo --regenerate pages-intro --thinking --dry-run`.
 
 ## Rules for the implementing model (read before every prompt)
 
 1. Do exactly what the prompt says. Create or edit only the Target File.
-2. Copy content exactly. Do not rename, reformat or "improve".
+2. Copy content exactly. Do not rename, reformat or "improve". Keep strings that are built from two pieces (`'<' + 'think>'`) exactly as written.
 3. Do not change any other file.
 4. Run the Verify commands. If the output differs from "Expected", STOP and paste the full output.
 5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, zod 4.
@@ -21,122 +18,447 @@ Prompts must be run in order.
 
 ---
 
-## Prompt 1: src/stages/config-show.ts
+## Prompt 1: src/ai/llm.ts
 
-**Context:** `showConfig` returns the effective settings as JSON text; every value whose key contains `apikey` (any case) is replaced by `***`. With `section` (a dotted path such as `ai.narration`) only that part is printed; an unknown path is an error. The config can be injected (tests); otherwise it is loaded like every stage does: global config merged with `demos/<demo>/demo.config.ts`.
-**Target File:** `src/stages/config-show.ts` (new)
+**Context:** Same client and helpers as before (including `settingsPath` of the previous fix), with the reasoning text:
+- `ChatResponse.reasoning`: the text of `message.reasoning_content` or `message.reasoning` when the server sends one.
+- `splitThinking(text)` returns `{ answer, thinking }` (all think blocks, also an unterminated last one); `stripThinking` is `splitThinking(text).answer`.
+- `chatJson` collects the reasoning of every attempt (server field plus think blocks) and returns it as `reasoning` (`''` when there is none; with more than one attempt each part starts with `--- attempt N ---`); `reasoningChars` now also counts think blocks inside the answer; a failure message adds `the last reasoning ends with "..."` (last 200 characters); `LlmAnswerError` carries `reasoning`.
+This replaces the whole file.
+**Target File:** `src/ai/llm.ts` (replace whole file)
 
 **Change 1:**
 Identifier: whole file
-Instruction: create the file with exactly this content.
+Instruction: replace the entire content with exactly this.
 ```ts
-import { loadConfig } from '../config-loader';
+import { z } from 'zod';
 import type { Config } from '../schemas/index';
 
-export function maskSecrets(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(maskSecrets);
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, v]) => [key, /apikey/i.test(key) && typeof v === 'string' ? '***' : maskSecrets(v)]),
-    );
+export type LlmSettings = Config['ai']['narration'];
+export type JsonMode = LlmSettings['jsonMode'];
+
+export type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+  | { type: 'input_audio'; input_audio: { data: string; format: string } };
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string | ContentPart[];
+}
+
+export interface ChatRequest {
+  messages: ChatMessage[];
+  jsonSchema?: { name: string; schema: Record<string, unknown> };
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface ChatResponse {
+  content: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  finishReason?: string;
+  reasoningChars?: number;
+  reasoning?: string;
+}
+
+export interface LlmClient {
+  chat(req: ChatRequest): Promise<ChatResponse>;
+}
+
+function parseChatResponse(text: string, url: string): ChatResponse {
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error(`LLM response from ${url} is not JSON: ${text.slice(0, 200)}`);
   }
-  return value;
+  const choice = json?.choices?.[0];
+  const raw = choice?.message?.content;
+  const content =
+    typeof raw === 'string'
+      ? raw
+      : Array.isArray(raw)
+        ? raw.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('')
+        : '';
+  const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning;
+  return {
+    content,
+    promptTokens: json?.usage?.prompt_tokens,
+    completionTokens: json?.usage?.completion_tokens,
+    finishReason: choice?.finish_reason,
+    reasoningChars: typeof reasoning === 'string' ? reasoning.length : undefined,
+    reasoning: typeof reasoning === 'string' ? reasoning : undefined,
+  };
 }
 
-export interface ShowConfigOptions {
-  root?: string;
-  demo?: string;
-  config?: Config;
-  section?: string;
-}
+export class OpenAiChatClient implements LlmClient {
+  private readonly settings: LlmSettings;
+  private readonly baseURL: string;
+  private readonly backoffMs: number;
+  private mode: JsonMode;
 
-export function showConfig(opts: ShowConfigOptions = {}): string {
-  const config = opts.config ?? loadConfig(opts.root ?? process.cwd(), opts.demo);
-  let value: unknown = maskSecrets(config);
-  if (opts.section !== undefined) {
-    for (const part of opts.section.split('.')) {
-      if (typeof value !== 'object' || value === null || !(part in value)) {
-        throw new Error(`no such setting: ${opts.section}`);
+  constructor(settings: LlmSettings, backoffMs: number = 500) {
+    this.settings = settings;
+    this.baseURL = settings.baseURL.replace(/\/+$/, '');
+    this.backoffMs = backoffMs;
+    this.mode = settings.jsonMode;
+  }
+
+  currentMode(): JsonMode {
+    return this.mode;
+  }
+
+  async chat(req: ChatRequest): Promise<ChatResponse> {
+    const url = `${this.baseURL}/chat/completions`;
+    for (;;) {
+      const res = await this.post(url, this.body(req));
+      if (res.status === 400 && req.jsonSchema !== undefined && this.mode !== 'none') {
+        this.mode = this.mode === 'json_schema' ? 'json_object' : 'none';
+        continue;
       }
-      value = (value as Record<string, unknown>)[part];
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`LLM request to ${url} failed: HTTP ${res.status} ${res.text.slice(0, 200)}`);
+      }
+      return parseChatResponse(res.text, url);
     }
   }
-  return JSON.stringify(value, null, 2);
+
+  private body(req: ChatRequest): Record<string, unknown> {
+    const body: Record<string, unknown> = {
+      model: this.settings.model,
+      messages: req.messages,
+      temperature: req.temperature ?? this.settings.temperature,
+      max_tokens: req.maxTokens ?? this.settings.maxTokens,
+      stream: false,
+    };
+    if (req.jsonSchema !== undefined) {
+      if (this.mode === 'json_schema') {
+        body.response_format = {
+          type: 'json_schema',
+          json_schema: { name: req.jsonSchema.name, strict: true, schema: req.jsonSchema.schema },
+        };
+      } else if (this.mode === 'json_object') {
+        body.response_format = { type: 'json_object' };
+      }
+    }
+    return { ...body, ...this.settings.extra };
+  }
+
+  private async post(url: string, body: Record<string, unknown>): Promise<{ status: number; text: string }> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.settings.apiKey) headers['Authorization'] = `Bearer ${this.settings.apiKey}`;
+    let lastError = new Error('LLM request failed');
+    for (let attempt = 0; attempt <= 2; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.backoffMs * 2 ** (attempt - 1)));
+      }
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(this.settings.timeoutMs),
+        });
+        const text = await res.text();
+        if (res.status >= 500) {
+          lastError = new Error(`LLM request to ${url} failed: HTTP ${res.status} ${text.slice(0, 200)}`);
+          continue;
+        }
+        return { status: res.status, text };
+      } catch (e) {
+        lastError = new Error(`LLM request to ${url} failed: ${(e as Error).message}`);
+      }
+    }
+    throw lastError;
+  }
+}
+
+const THINK_OPEN = '<' + 'think>';
+const THINK_CLOSE = '<' + '/think>';
+
+export function splitThinking(text: string): { answer: string; thinking: string } {
+  let answer = text;
+  const thoughts: string[] = [];
+  for (;;) {
+    const start = answer.indexOf(THINK_OPEN);
+    if (start < 0) break;
+    const end = answer.indexOf(THINK_CLOSE, start + THINK_OPEN.length);
+    if (end < 0) {
+      thoughts.push(answer.slice(start + THINK_OPEN.length).trim());
+      answer = answer.slice(0, start);
+      break;
+    }
+    thoughts.push(answer.slice(start + THINK_OPEN.length, end).trim());
+    answer = answer.slice(0, start) + answer.slice(end + THINK_CLOSE.length);
+  }
+  return { answer: answer.trim(), thinking: thoughts.filter((t) => t !== '').join('\n\n') };
+}
+
+export function stripThinking(text: string): string {
+  return splitThinking(text).answer;
+}
+
+export function extractJson(text: string): unknown {
+  let candidate = text.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(candidate);
+  if (fenced) candidate = fenced[1];
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    // fall through to the brace search
+  }
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start >= 0 && end > start) return JSON.parse(candidate.slice(start, end + 1));
+  throw new Error('no JSON object found in the answer');
+}
+
+export function toJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  const { $schema: _unused, ...rest } = z.toJSONSchema(schema) as Record<string, unknown>;
+  return rest;
+}
+
+export class LlmAnswerError extends Error {
+  readonly raw: string;
+  readonly reasoning: string;
+  constructor(message: string, raw: string, reasoning: string = '') {
+    super(message);
+    this.name = 'LlmAnswerError';
+    this.raw = raw;
+    this.reasoning = reasoning;
+  }
+}
+
+export interface ChatJsonOptions<T> {
+  messages: ChatMessage[];
+  schema: z.ZodType<T>;
+  jsonSchema?: Record<string, unknown>;
+  name?: string;
+  retries?: number;
+  settingsPath?: string;
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface ChatJsonResult<T> {
+  value: T;
+  attempts: number;
+  raw: string;
+  promptTokens: number;
+  completionTokens: number;
+  reasoningChars: number;
+  reasoning: string;
+}
+
+function joinReasoning(parts: string[]): string {
+  if (parts.length === 1) return parts[0];
+  return parts
+    .map((part, i) => ({ part, i }))
+    .filter((x) => x.part !== '')
+    .map((x) => `--- attempt ${x.i + 1} ---\n${x.part}`)
+    .join('\n\n');
+}
+
+export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): Promise<ChatJsonResult<T>> {
+  const retries = opts.retries ?? 2;
+  const messages: ChatMessage[] = [...opts.messages];
+  const jsonSchema = opts.jsonSchema ?? toJsonSchema(opts.schema);
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let reasoningChars = 0;
+  let lastProblem = '';
+  let lastRaw = '';
+  let lastFinish: string | undefined;
+  let lastReasoning = '';
+  const reasoningByAttempt: string[] = [];
+
+  for (let attempt = 1; attempt <= retries + 1; attempt++) {
+    const res = await client.chat({
+      messages: [...messages],
+      jsonSchema: { name: opts.name ?? 'result', schema: jsonSchema },
+      temperature: opts.temperature,
+      maxTokens: opts.maxTokens,
+    });
+    promptTokens += res.promptTokens ?? 0;
+    completionTokens += res.completionTokens ?? 0;
+    lastRaw = res.content;
+    lastFinish = res.finishReason;
+    const split = splitThinking(res.content);
+    lastReasoning = [res.reasoning ?? '', split.thinking].filter((p) => p !== '').join('\n\n');
+    reasoningByAttempt.push(lastReasoning);
+    reasoningChars += (res.reasoningChars ?? 0) + split.thinking.length;
+    const text = split.answer;
+
+    let problem: string;
+    try {
+      const parsed = opts.schema.safeParse(extractJson(text));
+      if (parsed.success) {
+        return {
+          value: parsed.data,
+          attempts: attempt,
+          raw: res.content,
+          promptTokens,
+          completionTokens,
+          reasoningChars,
+          reasoning: joinReasoning(reasoningByAttempt),
+        };
+      }
+      problem = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
+    } catch (e) {
+      problem = (e as Error).message;
+    }
+    lastProblem = problem;
+    messages.push(
+      { role: 'assistant', content: text === '' ? '(empty answer)' : text },
+      {
+        role: 'user',
+        content: `Your answer was not valid: ${problem}. Answer again with only a JSON object that matches the schema.`,
+      },
+    );
+  }
+
+  const answer = stripThinking(lastRaw);
+  const diagnostics = [
+    `finish_reason=${lastFinish ?? 'unknown'}`,
+    answer === '' ? 'the answer was empty' : `answer starts with ${JSON.stringify(answer.slice(0, 100))}`,
+  ];
+  if (reasoningChars > 0) diagnostics.push(`${reasoningChars} chars of reasoning outside the answer`);
+  if (lastReasoning !== '') diagnostics.push(`the last reasoning ends with ${JSON.stringify(lastReasoning.slice(-200))}`);
+  let hint = '';
+  if (answer === '' && (lastFinish === 'length' || reasoningChars > 0)) {
+    hint = ` Hint: the model probably spent its tokens thinking; set extra to { chat_template_kwargs: { enable_thinking: false } } and/or raise maxTokens in ${opts.settingsPath ?? "the role's settings"} (maxTokens is the model's answer limit, not ai.maxChars).`;
+  } else if (answer === '') {
+    hint = ' Hint: the server returned no text; check the server log and try jsonMode "none".';
+  }
+  throw new LlmAnswerError(
+    `the model did not give a valid answer after ${retries + 1} attempts: ${lastProblem} (${diagnostics.join(', ')}).${hint}`,
+    lastRaw,
+    joinReasoning(reasoningByAttempt),
+  );
 }
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-llm-client.test.ts tests/ai-llm-json.test.ts tests/ai-llm-diagnostics.test.ts` → `18 passed`.
 
 ---
 
-## Prompt 2: tests/config-show.test.ts
+## Prompt 2: tests/ai-llm-reasoning.test.ts
 
-**Context:** Tests for `showConfig`.
-**Target File:** `tests/config-show.test.ts` (new)
+**Context:** Tests for the reasoning text.
+**Target File:** `tests/ai-llm-reasoning.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
-import { describe, it, expect } from 'vitest';
-import { maskSecrets, showConfig } from '../src/stages/config-show';
+import { describe, it, expect, afterEach } from 'vitest';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { z } from 'zod';
+import {
+  OpenAiChatClient,
+  chatJson,
+  splitThinking,
+  type ChatRequest,
+  type ChatResponse,
+  type LlmClient,
+} from '../src/ai/llm';
 import { resolveConfig } from '../src/schemas/index';
 
-describe('showConfig', () => {
-  it('masks API keys at every depth', () => {
-    const config = resolveConfig({ tts: { apiKey: 'secret-1' }, ai: { narration: { apiKey: 'secret-2' } } });
-    const text = showConfig({ config });
-    expect(text).not.toContain('secret-1');
-    expect(text).not.toContain('secret-2');
-    expect(JSON.parse(text).ai.narration.apiKey).toBe('***');
-    expect(JSON.parse(text).tts.apiKey).toBe('***');
-    expect(maskSecrets({ a: [{ apiKey: 'x', other: 'y' }] })).toEqual({ a: [{ apiKey: '***', other: 'y' }] });
+const OPEN = '<' + 'think>';
+const CLOSE = '<' + '/think>';
+
+class ScriptedClient implements LlmClient {
+  private answers: ChatResponse[];
+  constructor(answers: ChatResponse[]) {
+    this.answers = [...answers];
+  }
+  async chat(_req: ChatRequest): Promise<ChatResponse> {
+    return this.answers.shift() as ChatResponse;
+  }
+}
+
+const servers: http.Server[] = [];
+afterEach(() => {
+  for (const s of servers.splice(0)) s.close();
+});
+
+async function startServer(message: Record<string, unknown>): Promise<string> {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message, finish_reason: 'stop' }], usage: {} }));
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+}
+
+const schema = z.object({ n: z.number() });
+const messages = [{ role: 'user' as const, content: 'give n' }];
+
+describe('splitThinking', () => {
+  it('separates the answer from every think block, also an unterminated last one', () => {
+    expect(splitThinking(`${OPEN}first${CLOSE}{"n":1}${OPEN}second${CLOSE}`)).toEqual({
+      answer: '{"n":1}',
+      thinking: 'first\n\nsecond',
+    });
+    expect(splitThinking(`{"n":1}${OPEN}never finished`)).toEqual({ answer: '{"n":1}', thinking: 'never finished' });
+    expect(splitThinking('  plain  ')).toEqual({ answer: 'plain', thinking: '' });
+  });
+});
+
+describe('reasoning text', () => {
+  it('the client returns the text of reasoning_content and of reasoning', async () => {
+    for (const field of ['reasoning_content', 'reasoning']) {
+      const baseURL = await startServer({ content: '{"n":1}', [field]: 'because of the goal' });
+      const settings = resolveConfig({ ai: { narration: { baseURL } } }).ai.narration;
+      const answer = await new OpenAiChatClient(settings, 1).chat({ messages });
+      expect(answer.reasoning).toBe('because of the goal');
+      expect(answer.reasoningChars).toBe(19);
+    }
   });
 
-  it('prints only the requested section', () => {
-    const config = resolveConfig({ ai: { narration: { maxTokens: 2048, extra: { chat_template_kwargs: { enable_thinking: false } } } } });
-    const section = JSON.parse(showConfig({ config, section: 'ai.narration' }));
-    expect(section.maxTokens).toBe(2048);
-    expect(section.extra).toEqual({ chat_template_kwargs: { enable_thinking: false } });
-    expect(JSON.parse(showConfig({ config, section: 'ai.narration.maxTokens' }))).toBe(2048);
+  it('chatJson returns the reasoning, labelled by attempt when there was more than one', async () => {
+    const single = await chatJson(new ScriptedClient([{ content: '{"n":1}', reasoning: 'only' }]), { messages, schema });
+    expect(single.reasoning).toBe('only');
+    const twice = await chatJson(
+      new ScriptedClient([{ content: `${OPEN}first${CLOSE}nope` }, { content: '{"n":1}', reasoning: 'second' }]),
+      { messages, schema },
+    );
+    expect(twice.attempts).toBe(2);
+    expect(twice.reasoning).toBe('--- attempt 1 ---\nfirst\n\n--- attempt 2 ---\nsecond');
+    const none = await chatJson(new ScriptedClient([{ content: '{"n":1}' }]), { messages, schema });
+    expect(none.reasoning).toBe('');
   });
 
-  it('rejects an unknown section', () => {
-    expect(() => showConfig({ config: resolveConfig({}), section: 'ai.nope' })).toThrow(/no such setting: ai\.nope/);
+  it('a failure shows the end of the last reasoning', async () => {
+    const stuck: ChatResponse = {
+      content: '',
+      finishReason: 'length',
+      reasoningChars: 44,
+      reasoning: 'I should write about the date range and then',
+    };
+    const error = await chatJson(new ScriptedClient([stuck, stuck, stuck]), {
+      messages,
+      schema,
+      settingsPath: 'ai.narration',
+    }).catch((e) => e);
+    expect(error.message).toContain('the last reasoning ends with "I should write about the date range and then"');
+    expect(error.message).toContain('in ai.narration');
+    expect(error.reasoning).toContain('--- attempt 3 ---');
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/config-show.test.ts` → `3 passed`.
+**Verify:** `npx vitest run tests/ai-llm-reasoning.test.ts` → `4 passed`.
 
 ---
 
-## Prompt 3: src/ai/llm.ts
+## Prompt 3: src/ai/narration.ts
 
-**Context:** The thinking hint names the setting. `ChatJsonOptions` gets `settingsPath` (for example `ai.narration`); the hint becomes: `Hint: the model probably spent its tokens thinking; set extra to { chat_template_kwargs: { enable_thinking: false } } and/or raise maxTokens in <settingsPath> (maxTokens is the model's answer limit, not ai.maxChars).` Without `settingsPath` it says `the role's settings`. Two edits.
-**Target File:** `src/ai/llm.ts` (edit)
-
-**Change 1:**
-Identifier: inside `interface ChatJsonOptions<T>`, the line `  retries?: number;`
-Instruction: add this line directly after it.
-```ts
-  settingsPath?: string;
-```
-
-**Change 2:**
-Identifier: the string line that starts `      " Hint: the model probably spent its tokens thinking;` (the line after `hint =`, ending with `raise maxTokens.";`)
-Instruction: replace that line with:
-```ts
-      ` Hint: the model probably spent its tokens thinking; set extra to { chat_template_kwargs: { enable_thinking: false } } and/or raise maxTokens in ${opts.settingsPath ?? "the role's settings"} (maxTokens is the model's answer limit, not ai.maxChars).`;
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-llm-diagnostics.test.ts` → `4 passed`.
-
----
-
-## Prompt 4: src/ai/narration.ts
-
-**Context:** `generateNarration` accepts `settingsPath` and passes it on to `chatJson`. Everything else is as before. This replaces the whole file.
+**Context:** (1) The schema sent to the server limits the narration to `2 * maxChars` characters (a safety net) instead of `maxChars`, so that text is not cut in the middle of a sentence; the tool's own hard rule still enforces `maxChars` and asks again. (2) `GeneratedNarration` has `reasoning` (text, `''` when none). Everything else is as before. This replaces the whole file.
 **Target File:** `src/ai/narration.ts` (replace whole file)
 
 **Change 1:**
@@ -165,6 +487,7 @@ export interface GeneratedNarration {
   promptTokens: number;
   completionTokens: number;
   latencyMs: number;
+  reasoning: string;
 }
 
 export async function generateNarration(
@@ -173,7 +496,7 @@ export async function generateNarration(
   level: Level,
   opts: GenerateOptions = {},
 ): Promise<GeneratedNarration> {
-  const forServer = z.object({ narration: z.string().min(brief.minChars).max(brief.maxChars) });
+  const forServer = z.object({ narration: z.string().min(brief.minChars).max(brief.maxChars * 2) });
   const validating = z.object({ narration: z.string() }).superRefine((value, ctx) => {
     for (const problem of hardProblems(value.narration, brief)) {
       ctx.addIssue({ code: 'custom', message: problem, path: ['narration'] });
@@ -198,6 +521,7 @@ export async function generateNarration(
     promptTokens: result.promptTokens,
     completionTokens: result.completionTokens,
     latencyMs: Date.now() - started,
+    reasoning: result.reasoning,
   };
 }
 
@@ -257,91 +581,108 @@ export async function observeFacts(client: LlmClient, brief: Brief, opts: FactsO
 }
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-narration.test.ts` → `7 passed`.
+**Verify:** `npx tsc --noEmit` → no output, exit 0.
 
 ---
 
-## Prompt 5: src/stages/llm-check.ts
+## Prompt 4: tests/ai-narration.test.ts
 
-**Context:** `llm-check` names its role in the hint. One edit.
-**Target File:** `src/stages/llm-check.ts` (edit)
+**Context:** The test "sends a JSON schema with the length limits" now expects `maxLength` 440 (twice `maxChars` 220).
+**Target File:** `tests/ai-narration.test.ts` (edit)
 
 **Change 1:**
-Identifier: the line `  const result = await chatJson(client, { messages, schema: AnswerSchema, retries: settings.retries });`
+Identifier: the line `      maxLength: 220,`
 Instruction: replace it with:
 ```ts
-  const result = await chatJson(client, {
-    messages,
-    schema: AnswerSchema,
-    retries: settings.retries,
-    settingsPath: `ai.${role}`,
-  });
+      maxLength: 440,
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/llm-check.test.ts` → `7 passed`.
+**Verify:** `npx vitest run tests/ai-narration.test.ts` → `7 passed`.
 
 ---
 
-## Prompt 6: src/ai/brief.ts
+## Prompt 5: src/ai/checks.ts
 
-**Context:** A warning when the character limit is very high. `limitWarning(config)` looks at the resolved style limit (`resolveStyle(config).maxChars`) and warns above 1000; `configWarnings` includes it. Two edits.
-**Target File:** `src/ai/brief.ts` (edit)
+**Context:** Two new hard rules in `hardProblems`, inserted right after the placeholders rule: the narration must end with `.`, `!` or `?` (optionally followed by a closing quote or bracket), and it must not mix Latin letters with characters of another script (Cyrillic, Arabic/Hebrew, Devanagari, Thai, Hangul, kana, CJK).
+**Target File:** `src/ai/checks.ts` (edit)
 
 **Change 1:**
-Identifier: the line `export function configWarnings(config: Config): string[] {`
-Instruction: insert this block directly BEFORE that line (leave a blank line between the blocks).
+Identifier: the line `  if (/todo|lorem ipsum|\.\.\./i.test(t)) problems.push('must not contain placeholders');`
+Instruction: add these lines directly after it.
 ```ts
-export function limitWarning(config: Config): string | null {
-  const limit = resolveStyle(config).maxChars;
-  if (limit <= 1000) return null;
-  return `the longest narration is set to ${limit} characters (ai.maxChars or the style's maxChars); this is not the model's token limit, which is ai.narration.maxTokens`;
-}
+  if (!/[.!?]["')\u201D\u2019]?$/.test(t)) problems.push('must end with a complete sentence (it ends without . ! or ?)');
+  if (
+    /[A-Za-z]/.test(t) &&
+    /[\u0400-\u04FF\u0590-\u06FF\u0900-\u097F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]/.test(t)
+  ) {
+    problems.push('mixes English with characters of another script');
+  }
 ```
 
-**Change 2:**
-Identifier: the line `  return [productWarning(config), styleWarning(config)].filter((w): w is string => w !== null);`
-Instruction: replace it with:
-```ts
-  return [productWarning(config), styleWarning(config), limitWarning(config)].filter((w): w is string => w !== null);
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-prompt-isolation.test.ts tests/ai-style.test.ts` → `8 passed`.
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-checks.test.ts tests/ai-narration.test.ts tests/ai-eval.test.ts tests/narrate.test.ts` → all pass (the test narrations all end with a period).
 
 ---
 
-## Prompt 7: tests/ai-limit-warning.test.ts
+## Prompt 6: tests/ai-checks-rules.test.ts
 
-**Context:** Test for the new warning.
-**Target File:** `tests/ai-limit-warning.test.ts` (new)
+**Context:** Tests for the two new hard rules.
+**Target File:** `tests/ai-checks-rules.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
 import { describe, it, expect } from 'vitest';
-import { configWarnings, limitWarning } from '../src/ai/brief';
-import { resolveConfig } from '../src/schemas/index';
+import { hardProblems } from '../src/ai/checks';
 
-describe('limitWarning', () => {
-  it('warns when the narration limit is above 1000 characters, from ai.maxChars or from the style', () => {
-    expect(limitWarning(resolveConfig({}))).toBeNull();
-    expect(limitWarning(resolveConfig({ ai: { maxChars: 1000 } }))).toBeNull();
-    expect(limitWarning(resolveConfig({ ai: { maxChars: 16384 } }))).toContain('16384 characters');
-    expect(limitWarning(resolveConfig({ ai: { maxChars: 16384 } }))).toContain('ai.narration.maxTokens');
-    const viaStyle = resolveConfig({ ai: { style: 'long', styles: { long: { text: 'Long.', maxChars: 5000 } } } });
-    expect(limitWarning(viaStyle)).toContain('5000 characters');
-    expect(configWarnings(resolveConfig({ ai: { title: 'GSC', maxChars: 16384 } }))).toHaveLength(1);
+const rules = { minChars: 30, maxChars: 220 };
+
+describe('end of the narration', () => {
+  it('flags text that stops in the middle of a sentence', () => {
+    const cut = 'You see the data grouped by weeks, which helps you compare it with the noise of daily spikes. It';
+    expect(hardProblems(cut, rules)).toContain('must end with a complete sentence (it ends without . ! or ?)');
+  });
+
+  it('accepts a sentence that ends with . ! ? or a closing quote', () => {
+    for (const ok of [
+      'We open the report and look at the numbers.',
+      'We open the report and look at the numbers!',
+      'Why does the number change when we group by week?',
+      'We call this view "the weekly report."',
+    ]) {
+      expect(hardProblems(ok, rules)).toEqual([]);
+    }
+  });
+});
+
+describe('scripts', () => {
+  it('flags English mixed with characters of another script', () => {
+    const mixed = 'You see the filter appear, giving you a new way to sort by every\u5355\u4e00 region.';
+    expect(hardProblems(mixed, rules)).toContain('mixes English with characters of another script');
+    const cyrillic = 'You see the filter appear and the \u0444\u0438\u043b\u044c\u0442\u0440 narrows the table.';
+    expect(hardProblems(cyrillic, rules)).toContain('mixes English with characters of another script');
+  });
+
+  it('does not flag English or text without any Latin letters', () => {
+    expect(hardProblems('We open the report and look at the numbers.', rules).join(' ')).not.toContain('mixes');
+    expect(hardProblems('\u6211\u4eec\u770b\u5230\u65e5\u671f\u8303\u56f4\u5df2\u7ecf\u66f4\u65b0\u3002', rules).join(' ')).not.toContain('mixes');
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/ai-limit-warning.test.ts` → `1 passed`.
+**Verify:** `npx vitest run tests/ai-checks-rules.test.ts` → `4 passed`.
 
 ---
 
-## Prompt 8: src/stages/narrate.ts
+## Prompt 7: src/stages/narrate.ts
 
-**Context:** Two changes to the narrate stage: (1) `rewrite`: scenes that already have a real narration (not missing, not `null`, not `TODO`) are rewritten too; their existing narration is the hint unless the scene has an `ai` option (then that hint is used); the row reason is `rewrite`; (2) the generator is told its settings path (`ai.narration`) for the thinking hint. Everything else is as before. This replaces the whole file.
+**Context:** Reasoning and the thinking switch. Changes:
+- `NarrateRow.reasoning` (optional array, one entry per sample).
+- `thinkingSettings(settings, tokens)` returns the narration settings for a thinking run: `maxTokens` = tokens, `timeoutMs` at least 600000, and `extra.chat_template_kwargs.enable_thinking = true` while every other `extra` key is kept.
+- `NarrateOptions.thinking` (tokens): the client of the run uses those settings.
+- The history file also stores `reasoning` (first 4000 characters) and `thinking` (true when `--thinking` was used).
+- `formatNarrate(result, { showReasoning })` prints `thinking:` lines after each narration when asked.
+Everything else is as before (including `--rewrite`). This replaces the whole file.
 **Target File:** `src/stages/narrate.ts` (replace whole file)
 
 **Change 1:**
@@ -372,6 +713,7 @@ export interface NarrateOptions {
   samples?: number;
   regenerate?: string[];
   rewrite?: boolean;
+  thinking?: number;
   client?: LlmClient;
   visionClient?: LlmClient;
   loadImage?: (path: string) => string;
@@ -387,12 +729,26 @@ export interface NarrateRow {
   attempts: number;
   soft: string[];
   error: string | null;
+  reasoning?: string[];
 }
 
 export interface NarrateResult {
   rows: NarrateRow[];
   observed: boolean;
   warnings: string[];
+}
+
+export function thinkingSettings(settings: Config['ai']['narration'], tokens: number): Config['ai']['narration'] {
+  const extra = settings.extra as Record<string, unknown>;
+  const kwargs = (
+    typeof extra.chat_template_kwargs === 'object' && extra.chat_template_kwargs !== null ? extra.chat_template_kwargs : {}
+  ) as Record<string, unknown>;
+  return {
+    ...settings,
+    maxTokens: tokens,
+    timeoutMs: Math.max(settings.timeoutMs, 600_000),
+    extra: { ...extra, chat_template_kwargs: { ...kwargs, enable_thinking: true } },
+  };
 }
 
 function observationIsCurrent(dir: string, spec: string): boolean {
@@ -437,7 +793,7 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
     }
   }
 
-  const settings = config.ai.narration;
+  const settings = opts.thinking !== undefined ? thinkingSettings(config.ai.narration, opts.thinking) : config.ai.narration;
   const client = opts.client ?? new OpenAiChatClient(settings);
   const visionClient = level === 'facts' ? (opts.visionClient ?? new OpenAiChatClient(config.ai.vision)) : undefined;
   fs.mkdirSync(dir, { recursive: true });
@@ -510,6 +866,8 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
             narration: r.narration,
             attempts: r.attempts,
             soft: r.soft,
+            thinking: opts.thinking !== undefined,
+            reasoning: r.reasoning.slice(0, 4000),
             written: !dryRun && k === 0,
           }) + '\n',
         );
@@ -524,6 +882,7 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
         attempts: first.attempts,
         soft: first.soft,
         error: null,
+        reasoning: results.map((r) => r.reasoning),
       });
     } catch (e) {
       rows.push({
@@ -542,7 +901,7 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
   return { rows, observed, warnings: configWarnings(config) };
 }
 
-export function formatNarrate(result: NarrateResult): string {
+export function formatNarrate(result: NarrateResult, opts: { showReasoning?: boolean } = {}): string {
   const lines: string[] = result.warnings.map((w) => `warning: ${w}`);
   if (result.observed) lines.push('(the demo was observed first)');
   const width = Math.max(5, ...result.rows.map((r) => r.id.length));
@@ -559,6 +918,13 @@ export function formatNarrate(result: NarrateResult): string {
       lines.push(`${head}  ${r.samples[0]}`);
     }
     for (const soft of r.soft) lines.push(`    soft: ${soft}`);
+    if (opts.showReasoning === true && r.reasoning !== undefined) {
+      r.reasoning.forEach((text, i) => {
+        if (text === '') return;
+        const label = r.reasoning !== undefined && r.reasoning.length > 1 ? `thinking ${i + 1}` : 'thinking';
+        lines.push(`    ${label}: ${text.split('\n').join('\n      ')}`);
+      });
+    }
   }
   const written = result.rows.filter((r) => r.status === 'written').length;
   if (written > 0) {
@@ -568,14 +934,14 @@ export function formatNarrate(result: NarrateResult): string {
 }
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/narrate.test.ts` → `10 passed`.
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/narrate.test.ts tests/narrate-rewrite.test.ts` → `13 passed`.
 
 ---
 
-## Prompt 9: tests/narrate-rewrite.test.ts
+## Prompt 8: tests/narrate-reasoning.test.ts
 
-**Context:** Tests for `rewrite`, with a spec of short manual narrations (`one` has no `ai` option, `two` has an `ai` option and a narration, `three` has a TODO narration and no `ai`).
-**Target File:** `tests/narrate-rewrite.test.ts` (new)
+**Context:** Tests for the reasoning rows, the printed reasoning, `thinkingSettings` and the history.
+**Target File:** `tests/narrate-reasoning.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
@@ -589,52 +955,46 @@ import type { ChatRequest, ChatResponse, LlmClient } from '../src/ai/llm';
 import { buildDir, writeJson } from '../src/io';
 import { ObserveFileSchema, resolveConfig } from '../src/schemas/index';
 import { specHashOf } from '../src/spec-hash';
-import { narrateDemo } from '../src/stages/narrate';
+import { formatNarrate, narrateDemo, thinkingSettings } from '../src/stages/narrate';
 
 const SPEC = [
   "import { test, expect } from '../../src/demo-fixture';",
   '',
   "test('t', async ({ page, demo }) => {",
-  "  await demo.scene('one', 'search pages');",
+  "  await demo.scene('one', null, { ai: 'Show the shop' });",
   "  await page.getByRole('button', { name: 'Add' }).click();",
-  "  await demo.scene('two', 'top queries', { ai: 'Show the most clicked queries' });",
-  "  await page.getByRole('button', { name: 'Pay' }).click();",
-  "  await demo.scene('three', 'TODO: later');",
-  "  await page.getByRole('button', { name: 'Done' }).click();",
   '  await demo.end();',
   '});',
   '',
 ].join('\n');
 
-class FnClient implements LlmClient {
-  requests: ChatRequest[] = [];
-  async chat(req: ChatRequest): Promise<ChatResponse> {
-    this.requests.push(req);
+class ReasoningClient implements LlmClient {
+  async chat(_req: ChatRequest): Promise<ChatResponse> {
     return {
-      content: JSON.stringify({ narration: `In part ${this.requests.length} we use the shop and watch it change.` }),
+      content: JSON.stringify({ narration: 'We open the shop and look around.' }),
+      reasoning: 'The goal is to show the shop, so I describe the shop.',
       completionTokens: 9,
     };
   }
 }
 
-function makeRoot(): { root: string; spec: string } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-rewrite-'));
+function makeRoot(): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-reason-'));
   const specDir = path.join(root, 'demos', 'demo-a');
   fs.mkdirSync(specDir, { recursive: true });
   const spec = path.join(specDir, 'demo-a.spec.ts');
   fs.writeFileSync(spec, SPEC);
-
   const dir = buildDir('demo-a', root);
   fs.mkdirSync(path.join(dir, 'observe'), { recursive: true });
-  const labels = ['one', 'two', 'three', 'end'];
-  labels.forEach((label, i) => fs.writeFileSync(path.join(dir, 'observe', `0${i}-${label}.txt`), `Shop\nstate ${i}`));
-  const state = (index: number) => ({
+  fs.writeFileSync(path.join(dir, 'observe', '00-one.txt'), 'Shop\nAdd');
+  fs.writeFileSync(path.join(dir, 'observe', '01-end.txt'), 'Shop\nAdded');
+  const state = (index: number, label: string, name: string) => ({
     index,
-    label: labels[index],
+    label,
     url: 'http://x/',
     title: 'T',
     screenshot: null,
-    text: `observe/0${index}-${labels[index]}.txt`,
+    text: `observe/${name}.txt`,
     aria: null,
     textChars: 5,
     error: null,
@@ -644,185 +1004,186 @@ function makeRoot(): { root: string; spec: string } {
     specHash: specHashOf(spec),
     demo: 'demo-a',
     viewport: { width: 1280, height: 800 },
-    states: [0, 1, 2, 3].map(state),
-    scenes: [
-      { id: 'one', order: 0, narration: 'search pages', caption: null, ai: null, before: 0, after: 1 },
-      { id: 'two', order: 1, narration: 'top queries', caption: null, ai: { hint: 'Show the most clicked queries' }, before: 1, after: 2 },
-      { id: 'three', order: 2, narration: 'TODO: later', caption: null, ai: null, before: 2, after: 3 },
-    ],
+    states: [state(0, 'one', '00-one'), state(1, 'end', '01-end')],
+    scenes: [{ id: 'one', order: 0, narration: null, caption: null, ai: { hint: 'Show the shop' }, before: 0, after: 1 }],
   });
-  return { root, spec };
+  return root;
 }
 
 const config = resolveConfig({});
-const lastMessage = (req: ChatRequest): string => String(req.messages[req.messages.length - 1].content);
 
-describe('narrate --rewrite', () => {
-  it('without rewrite nothing is touched', async () => {
-    const { root, spec } = makeRoot();
-    const result = await narrateDemo('demo-a', { root, config, client: new FnClient() });
-    expect(result.rows.map((r) => r.status)).toEqual(['skipped', 'skipped', 'skipped']);
-    expect(fs.readFileSync(spec, 'utf8')).toBe(SPEC);
-  });
-
-  it('uses the existing narration as the hint, keeps an ai hint, and leaves a TODO scene without ai alone', async () => {
-    const { root, spec } = makeRoot();
-    const client = new FnClient();
-    const result = await narrateDemo('demo-a', { root, config, rewrite: true, client });
-    expect(result.rows.map((r) => [r.id, r.status, r.reason])).toEqual([
-      ['one', 'written', 'rewrite'],
-      ['two', 'written', 'rewrite'],
-      ['three', 'skipped', 'no ai option'],
+describe('reasoning in narrate', () => {
+  it('the rows carry the reasoning of every sample', async () => {
+    const result = await narrateDemo('demo-a', { root: makeRoot(), config, samples: 2, client: new ReasoningClient() });
+    expect(result.rows[0].reasoning).toEqual([
+      'The goal is to show the shop, so I describe the shop.',
+      'The goal is to show the shop, so I describe the shop.',
     ]);
-    expect(lastMessage(client.requests[0])).toContain('Goal: search pages');
-    expect(lastMessage(client.requests[1])).toContain('Goal: Show the most clicked queries');
-    const lines = fs.readFileSync(spec, 'utf8').split('\n');
-    expect(lines.find((l) => l.includes("scene('one'"))).toBe(
-      "  await demo.scene('one', 'In part 1 we use the shop and watch it change.');",
-    );
-    expect(lines.find((l) => l.includes("scene('two'"))).toBe(
-      "  await demo.scene('two', 'In part 2 we use the shop and watch it change.', { ai: 'Show the most clicked queries' });",
-    );
-    expect(lines.find((l) => l.includes("scene('three'"))).toBe("  await demo.scene('three', 'TODO: later');");
   });
 
-  it('a rewrite dry run writes nothing', async () => {
-    const { root, spec } = makeRoot();
-    const result = await narrateDemo('demo-a', { root, config, rewrite: true, dryRun: true, client: new FnClient() });
-    expect(result.rows.slice(0, 2).map((r) => r.status)).toEqual(['dry-run', 'dry-run']);
-    expect(fs.readFileSync(spec, 'utf8')).toBe(SPEC);
+  it('prints the reasoning only when asked', async () => {
+    const result = await narrateDemo('demo-a', { root: makeRoot(), config, dryRun: true, client: new ReasoningClient() });
+    expect(formatNarrate(result)).not.toContain('thinking');
+    expect(formatNarrate(result, { showReasoning: true })).toContain(
+      '    thinking: The goal is to show the shop, so I describe the shop.',
+    );
+  });
+
+  it('the history file keeps the reasoning', async () => {
+    const root = makeRoot();
+    await narrateDemo('demo-a', { root, config, dryRun: true, client: new ReasoningClient() });
+    const line = JSON.parse(
+      fs.readFileSync(path.join(buildDir('demo-a', root), 'ai-history.jsonl'), 'utf8').trim().split('\n')[0],
+    );
+    expect(line.reasoning).toBe('The goal is to show the shop, so I describe the shop.');
+    expect(line.thinking).toBe(false);
+  });
+});
+
+describe('thinkingSettings', () => {
+  it('turns thinking on with a bigger answer limit and a longer timeout and keeps the other extra fields', () => {
+    const base = resolveConfig({
+      ai: { narration: { maxTokens: 1024, extra: { top_k: 20, chat_template_kwargs: { enable_thinking: false, other: 1 } } } },
+    }).ai.narration;
+    const settings = thinkingSettings(base, 8192);
+    expect(settings.maxTokens).toBe(8192);
+    expect(settings.timeoutMs).toBe(600000);
+    expect(settings.extra).toEqual({ top_k: 20, chat_template_kwargs: { enable_thinking: true, other: 1 } });
+    expect(base.extra).toEqual({ top_k: 20, chat_template_kwargs: { enable_thinking: false, other: 1 } });
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/narrate-rewrite.test.ts` → `3 passed`; `npx tsc --noEmit` → no output.
+**Verify:** `npx vitest run tests/narrate-reasoning.test.ts` → `4 passed`; `npx tsc --noEmit` → no output.
+
+---
+
+## Prompt 9: src/stages/llm-check.ts
+
+**Context:** `llm-check` also shows the reasoning (first 300 characters). Three edits.
+**Target File:** `src/stages/llm-check.ts` (edit)
+
+**Change 1:**
+Identifier: inside `interface LlmCheckResult`, the line `  reasoningChars?: number;`
+Instruction: add this line directly after it.
+```ts
+  reasoning?: string;
+```
+
+**Change 2:**
+Identifier: the line `    reasoningChars: result.reasoningChars,`
+Instruction: add this line directly after it.
+```ts
+    reasoning: result.reasoning === '' ? undefined : result.reasoning,
+```
+
+**Change 3:**
+Identifier: the line ``    `  thinking:    ${thinking}`,`` (inside `formatLlmCheck`)
+Instruction: replace it with these two lines.
+```ts
+    `  thinking:    ${thinking}`,
+    ...(r.reasoning ? [`  reasoning:   ${JSON.stringify(r.reasoning.slice(0, 300))}${r.reasoning.length > 300 ? ' ...' : ''}`] : []),
+```
+
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/llm-check.test.ts` → `7 passed`.
 
 ---
 
 ## Prompt 10: src/cli.ts
 
-**Context:** Add `config-show`, `narrate --rewrite` and `run --narrate`. Seven edits in the same file.
+**Context:** `narrate --show-reasoning` and `narrate --thinking [tokens]`. Five edits.
 **Target File:** `src/cli.ts` (edit)
 
 **Change 1:**
-Identifier: the line `import { formatNarrate, narrateDemo } from './stages/narrate';`
-Instruction: add this line directly after it.
+Identifier: the line `  .option('--rewrite', 'also rewrite scenes that already have a narration, using it as the hint')`
+Instruction: add these two lines directly after it.
 ```ts
-import { showConfig } from './stages/config-show';
+  .option('--show-reasoning', 'print the reasoning of the model (only when it thinks)')
+  .option('--thinking [tokens]', 'let the model think in this run (answer limit in tokens, default 8192) and show its reasoning; slow')
 ```
 
 **Change 2:**
-Identifier: the line `  .option('--regenerate <ids>', 'also (re)write these scenes, comma separated')`
-Instruction: add this line directly after it.
-```ts
-  .option('--rewrite', 'also rewrite scenes that already have a narration, using it as the hint')
-```
-
-**Change 3:**
-Identifier: the line `      options: { level?: string; dryRun?: boolean; samples: string; regenerate?: string },`
-Instruction: replace it with:
-```ts
-      options: { level?: string; dryRun?: boolean; samples: string; regenerate?: string; rewrite?: boolean },
-```
-
-**Change 4:**
-Identifier: the line `        regenerate: options.regenerate === undefined ? [] : options.regenerate.split(',').map((s) => s.trim()),`
-Instruction: add this line directly after it.
-```ts
-        rewrite: options.rewrite,
-```
-
-**Change 5:**
-Identifier: the line `  .option('--headed', 'show the browser while recording')`
-Instruction: add this line directly after it.
-```ts
-  .option('--narrate', 'write narration for scenes with an ai option first (pdg narrate), then run the pipeline')
-```
-
-**Change 6:**
-Identifier: the line `      options: { from?: string; to?: string; force?: boolean; mock?: boolean; draft?: boolean; headed?: boolean },`
+Identifier: the line `      options: { level?: string; dryRun?: boolean; samples: string; regenerate?: string; rewrite?: boolean },`
 Instruction: replace it with:
 ```ts
       options: {
-        from?: string;
-        to?: string;
-        force?: boolean;
-        mock?: boolean;
-        draft?: boolean;
-        headed?: boolean;
-        narrate?: boolean;
+        level?: string;
+        dryRun?: boolean;
+        samples: string;
+        regenerate?: string;
+        rewrite?: boolean;
+        showReasoning?: boolean;
+        thinking?: string | boolean;
       },
 ```
 
-**Change 7:**
-Identifier: the line ``      appendLog(dir, `--- run ${new Date().toISOString()} ---`);``
-Instruction: add this line directly after it.
+**Change 3:**
+Identifier: the line `      if (!Number.isInteger(samples) || samples < 1) throw new Error('--samples must be a positive integer');`
+Instruction: add these three lines directly after it.
 ```ts
-      if (options.narrate) log(formatNarrate(await narrateDemo(demo, { log })));
+      const thinkingTokens =
+        options.thinking === undefined ? undefined : options.thinking === true ? 8192 : Number.parseInt(options.thinking, 10);
+      if (thinkingTokens !== undefined && !(thinkingTokens > 0)) throw new Error('--thinking must be a number of tokens');
 ```
 
-**Change 8:**
-Identifier: the line `program` that directly precedes `.command('doctor')` (the start of the doctor command block)
-Instruction: insert this block immediately BEFORE that `program` line (leave a blank line between the blocks).
+**Change 4:**
+Identifier: the line `        rewrite: options.rewrite,`
+Instruction: add this line directly after it.
 ```ts
-program
-  .command('config-show [section]')
-  .description('print the effective settings of a demo (global config merged with its demo config), API keys masked')
-  .option('--demo <name>', 'merge demos/<name>/demo.config.ts')
-  .action((section: string | undefined, options: { demo?: string }) => {
-    console.log(showConfig({ demo: options.demo, section }));
-  });
+        thinking: thinkingTokens,
+```
+
+**Change 5:**
+Identifier: the line `      console.log(formatNarrate(result));`
+Instruction: replace it with:
+```ts
+      console.log(formatNarrate(result, { showReasoning: options.showReasoning === true || thinkingTokens !== undefined }));
 ```
 
 **Verify:**
 ```
 npx tsc --noEmit
-node bin/pdg.js config-show ai.narration --demo gsc-demo
-node bin/pdg.js run --help
+node bin/pdg.js narrate --help
 ```
-Expected: `tsc` no output; `config-show` prints the effective `ai.narration` settings as JSON (with `extra` and `maxTokens`); the `run` help lists `--narrate`.
+Expected: `tsc` no output; the help lists `--show-reasoning` and `--thinking [tokens]`.
 
 ---
 
 ## Prompt 11: docs/ai.md
 
-**Context:** Troubleshooting and the new options. One edit.
+**Context:** Document how to see what the model thinks. One edit.
 **Target File:** `docs/ai.md` (edit)
 
 **Change 1:**
-Identifier: the paragraph that starts `A scene is filled in when it has an` (the last paragraph of the `pdg narrate` section)
-Instruction: add this block directly after that paragraph (leave a blank line between).
+Identifier: the bullet line that starts `- A warning that names` (the last line of the Troubleshooting section)
+Instruction: add this block directly after it (leave a blank line between).
 ````markdown
-More options: `--rewrite` also rewrites scenes that already have a narration, using it as the hint (scenes with an `ai` option keep their hint), so short manual narrations can be upgraded without annotating every scene. `pdg run <demo> --narrate` runs `narrate` first and then the whole pipeline.
+## Seeing what the model thinks
 
-## Troubleshooting
+```
+node bin/pdg.js narrate <demo> --regenerate <scene> --thinking --dry-run   # thinking ON for this run (slow), prints the reasoning
+node bin/pdg.js narrate <demo> --show-reasoning --dry-run                  # prints the reasoning when your settings let the model think
+node bin/pdg.js brief <demo> --scene <scene>                               # the exact messages the model gets
+```
 
-- `node bin/pdg.js config-show ai.narration --demo <demo>` prints the settings the AI steps really use (the global config merged with the demo config, API keys masked). Check `extra` and `maxTokens` there.
-- "the model probably spent its tokens thinking": the model thinks before it answers and the answer limit ran out. Set `ai.narration.extra` to `{ chat_template_kwargs: { enable_thinking: false } }` and keep `ai.narration.maxTokens` large (for example 2048). `maxTokens` is the limit of the model's answer in tokens; `ai.maxChars` is only the longest allowed narration in characters and should stay small (a few hundred).
-- A warning that names `ai.title` and `ai.description`: the model does not know what the product is; set them.
+`--thinking [tokens]` switches thinking on for one run (answer limit 8192 tokens unless you give a number, timeout at least ten minutes) and prints the reasoning: it shows how the model understood the scene, which is usually the fastest way to find what is missing or misleading in the prompt. On a CPU it takes minutes for one scene, so use it on one scene. The reasoning is also saved in `.build/<demo>/ai-history.jsonl`, and `pdg llm-check` prints the start of it. When an answer fails, the error shows the end of the reasoning.
+
+The tool rejects (and asks the model again about) narrations that are too long or too short, are not one plain paragraph, do not end with `.`, `!` or `?`, mix English with characters of another script, or mention selectors and code. The limit sent to the server is twice `maxChars`, so text is never cut in the middle of a sentence.
 ````
 
-**Verify:** `grep -n "Troubleshooting" docs/ai.md` shows the heading.
+**Verify:** `grep -n "Seeing what the model thinks" docs/ai.md` shows the heading.
 
 ---
 
 ## Review gate (human)
 
-1. `npm run check`: all tests pass. If AI-4 is applied, the totals are 77 test files and 431 tests (424 + 3 + 1 + 3).
-2. First fix your settings (this is what failed). In `pdg.config.ts` (or the demo config) make sure this exists, and remove `maxChars: 16384` from the demo config:
-```ts
-ai: {
-  narration: { maxTokens: 2048, extra: { chat_template_kwargs: { enable_thinking: false } } },
-},
+1. `npm run check`: all tests pass. If AI-4-fixes-1 is applied, the totals are 80 test files and 442 tests (431 + 4 + 3 + 4).
+2. `node bin/pdg.js narrate gsc-demo --rewrite --samples 3`: the narrations must no longer be cut in the middle, and no stray foreign characters. Some scenes may now take more attempts (the first answer too long); that is the tool asking again.
+3. One scene with thinking: `node bin/pdg.js narrate gsc-demo --regenerate pages-intro --thinking --dry-run`. Paste the output (the reasoning shows how the model reads the scene).
+4. Prompt tuning in the config, using what the samples showed. Your narrations all start with "You see", the model invents things (a URL box, a CSV upload), and it does not hold on to the goal. Things to try in `demos/gsc-demo/demo.config.ts` (copy the default `prompt.system` from `node bin/pdg.js config-docs --template` and add lines like these before the "Answer with a JSON object" line):
 ```
-3. `node bin/pdg.js config-show ai.narration --demo gsc-demo`: paste it. It must show `maxTokens` 2048 and the `enable_thinking: false` extra.
-4. Narrate your demo end to end (from your short manual narrations):
+'- Start each narration with a different word than the previous one. Never start with "You see".',
+'- The Goal line says what this scene is about. Write about the goal, using only the steps and the page text. If something is not in them, do not mention it.',
 ```
-node bin/pdg.js narrate gsc-demo --rewrite --dry-run
-node bin/pdg.js narrate gsc-demo --rewrite --samples 3
-git diff --stat
-node bin/pdg.js narrate gsc-demo --rewrite
-node bin/pdg.js run gsc-demo --draft
-```
-   or in one go once the dry run looks right: `node bin/pdg.js run gsc-demo --narrate --draft`.
-5. Paste the `--samples 3` output and tell me what you think of the narrations.
+   and try `temperature: 0.1` in `ai.narration`, and `--level hint` (without the page text) to compare: `node bin/pdg.js narrate gsc-demo --rewrite --samples 3 --level hint`.
+5. Tell me what the reasoning showed; if the model misreads the steps themselves (it said "type in a URL" for a search box), the step summaries may need to be clearer for that kind of statement, and I will improve them.

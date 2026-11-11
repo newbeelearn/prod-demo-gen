@@ -53,6 +53,7 @@ export interface LlmCheckResult {
   tokensPerSecond: number;
   sawThinking: boolean;
   reasoningChars?: number;
+  reasoning?: string;
   image: string | null;
   imageKb: number | null;
 }
@@ -107,6 +108,7 @@ export async function llmCheck(opts: LlmCheckOptions = {}): Promise<LlmCheckResu
       result.completionTokens > 0 ? Math.round((result.completionTokens / (latencyMs / 1000)) * 10) / 10 : 0,
     sawThinking: result.raw.includes('<' + 'think>') || result.reasoningChars > 0,
     reasoningChars: result.reasoningChars,
+    reasoning: result.reasoning === '' ? undefined : result.reasoning,
     image: opts.imagePath ?? null,
     imageKb: opts.imagePath !== undefined ? Math.round(fs.statSync(opts.imagePath).size / 1024) : null,
   };
@@ -127,6 +129,7 @@ export function formatLlmCheck(r: LlmCheckResult): string {
     `  latency:     ${r.latencyMs} ms`,
     `  tokens:      prompt ${r.promptTokens}, completion ${r.completionTokens} (${r.tokensPerSecond} tokens/s)`,
     `  thinking:    ${thinking}`,
+    ...(r.reasoning ? [`  reasoning:   ${JSON.stringify(r.reasoning.slice(0, 300))}${r.reasoning.length > 300 ? ' ...' : ''}`] : []),
     `  reply:       "${r.reply}" (the model counted ${r.words} words)`,
   );
   return lines.join('\n');

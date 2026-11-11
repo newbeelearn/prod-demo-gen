@@ -126,3 +126,15 @@ More options: `--rewrite` also rewrites scenes that already have a narration, us
 - "the model probably spent its tokens thinking": the model thinks before it answers and the answer limit ran out. Set `ai.narration.extra` to `{ chat_template_kwargs: { enable_thinking: false } }` and keep `ai.narration.maxTokens` large (for example 2048). `maxTokens` is the limit of the model's answer in tokens; `ai.maxChars` is only the longest allowed narration in characters and should stay small (a few hundred).
 - A warning that names `ai.title` and `ai.description`: the model does not know what the product is; set them. Every generation is appended to `.build/<demo>/ai-history.jsonl`. Review the result with `git diff`, then run `pdg run <demo>`.
 
+## Seeing what the model thinks
+
+```
+node bin/pdg.js narrate <demo> --regenerate <scene> --thinking --dry-run   # thinking ON for this run (slow), prints the reasoning
+node bin/pdg.js narrate <demo> --show-reasoning --dry-run                  # prints the reasoning when your settings let the model think
+node bin/pdg.js brief <demo> --scene <scene>                               # the exact messages the model gets
+```
+
+`--thinking [tokens]` switches thinking on for one run (answer limit 8192 tokens unless you give a number, timeout at least ten minutes) and prints the reasoning: it shows how the model understood the scene, which is usually the fastest way to find what is missing or misleading in the prompt. On a CPU it takes minutes for one scene, so use it on one scene. The reasoning is also saved in `.build/<demo>/ai-history.jsonl`, and `pdg llm-check` prints the start of it. When an answer fails, the error shows the end of the reasoning.
+
+The tool rejects (and asks the model again about) narrations that are too long or too short, are not one plain paragraph, do not end with `.`, `!` or `?`, mix English with characters of another script, or mention selectors and code. The limit sent to the server is twice `maxChars`, so text is never cut in the middle of a sentence.
+

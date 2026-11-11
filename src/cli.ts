@@ -322,25 +322,39 @@ program
   .option('--samples <n>', 'print n alternative narrations per scene and write nothing', '1')
   .option('--regenerate <ids>', 'also (re)write these scenes, comma separated')
   .option('--rewrite', 'also rewrite scenes that already have a narration, using it as the hint')
+  .option('--show-reasoning', 'print the reasoning of the model (only when it thinks)')
+  .option('--thinking [tokens]', 'let the model think in this run (answer limit in tokens, default 8192) and show its reasoning; slow')
   .action(
     async (
       demo: string,
-      options: { level?: string; dryRun?: boolean; samples: string; regenerate?: string; rewrite?: boolean },
+      options: {
+        level?: string;
+        dryRun?: boolean;
+        samples: string;
+        regenerate?: string;
+        rewrite?: boolean;
+        showReasoning?: boolean;
+        thinking?: string | boolean;
+      },
     ) => {
       if (options.level !== undefined && !LEVELS.includes(options.level as Level)) {
         throw new Error(`--level: unknown level "${options.level}" (use ${LEVELS.join(', ')})`);
       }
       const samples = Number.parseInt(options.samples, 10);
       if (!Number.isInteger(samples) || samples < 1) throw new Error('--samples must be a positive integer');
+      const thinkingTokens =
+        options.thinking === undefined ? undefined : options.thinking === true ? 8192 : Number.parseInt(options.thinking as string, 10);
+      if (thinkingTokens !== undefined && !(thinkingTokens > 0)) throw new Error('--thinking must be a number of tokens');
       const result = await narrateDemo(demo, {
         level: options.level as Level | undefined,
         dryRun: options.dryRun,
         samples,
         regenerate: options.regenerate === undefined ? [] : options.regenerate.split(',').map((s) => s.trim()),
 	rewrite: options.rewrite,
+        thinking: thinkingTokens,
         log: (line) => console.error(line),
       });
-      console.log(formatNarrate(result));
+      console.log(formatNarrate(result, { showReasoning: options.showReasoning === true || thinkingTokens !== undefined }));
     },
   );
 

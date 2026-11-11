@@ -52,7 +52,7 @@ describe('generateNarration', () => {
     expect((request.jsonSchema?.schema as any).properties.narration).toMatchObject({
       type: 'string',
       minLength: 30,
-      maxLength: 220,
+      maxLength: 440,
     });
   });
 

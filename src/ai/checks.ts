@@ -31,6 +31,13 @@ export function hardProblems(text: string, rules: { minChars: number; maxChars: 
   if (/\p{Extended_Pictographic}/u.test(t)) problems.push('must not contain emoji');
   if (/^["\u201C'\u2018].*["\u201D'\u2019]$/.test(t)) problems.push('must not be wrapped in quotation marks');
   if (/todo|lorem ipsum|\.\.\./i.test(t)) problems.push('must not contain placeholders');
+  if (!/[.!?]["')\u201D\u2019]?$/ .test(t)) problems.push('must end with a complete sentence (it ends without . ! or ?)');
+  if (
+    /[A-Za-z]/.test(t) &&
+    /[\u0400-\u04FF\u0590-\u06FF\u0900-\u097F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]/.test(t)
+  ) {
+    problems.push('mixes English with characters of another script');
+  }
   if (/[{}<>]|=>|::|nth-child|locator|selector|\bdiv\b|\.[a-z]+-[a-z]+/i.test(t)) {
     problems.push('must not mention code, selectors or element names');
   }

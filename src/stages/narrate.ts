@@ -22,6 +22,7 @@ export interface NarrateOptions {
   samples?: number;
   regenerate?: string[];
   rewrite?: boolean;
+  thinking?: number;
   client?: LlmClient;
   visionClient?: LlmClient;
   loadImage?: (path: string) => string;
@@ -37,12 +38,26 @@ export interface NarrateRow {
   attempts: number;
   soft: string[];
   error: string | null;
+  reasoning?: string[];
 }
 
 export interface NarrateResult {
   rows: NarrateRow[];
   observed: boolean;
   warnings: string[];
+}
+
+export function thinkingSettings(settings: Config['ai']['narration'], tokens: number): Config['ai']['narration'] {
+  const extra = settings.extra as Record<string, unknown>;
+  const kwargs = (
+    typeof extra.chat_template_kwargs === 'object' && extra.chat_template_kwargs !== null ? extra.chat_template_kwargs : {}
+  ) as Record<string, unknown>;
+  return {
+    ...settings,
+    maxTokens: tokens,
+    timeoutMs: Math.max(settings.timeoutMs, 600_000),
+    extra: { ...extra, chat_template_kwargs: { ...kwargs, enable_thinking: true } },
+  };
 }
 
 function observationIsCurrent(dir: string, spec: string): boolean {
@@ -87,7 +102,7 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
     }
   }
 
-  const settings = config.ai.narration;
+  const settings = opts.thinking !== undefined ? thinkingSettings(config.ai.narration, opts.thinking) : config.ai.narration;
   const client = opts.client ?? new OpenAiChatClient(settings);
   const visionClient = level === 'facts' ? (opts.visionClient ?? new OpenAiChatClient(config.ai.vision)) : undefined;
   fs.mkdirSync(dir, { recursive: true });
@@ -160,6 +175,8 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
             narration: r.narration,
             attempts: r.attempts,
             soft: r.soft,
+            thinking: opts.thinking !== undefined,
+            reasoning: r.reasoning.slice(0, 4000),
             written: !dryRun && k === 0,
           }) + '\n',
         );
@@ -174,6 +191,7 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
         attempts: first.attempts,
         soft: first.soft,
         error: null,
+        reasoning: results.map((r) => r.reasoning),
       });
     } catch (e) {
       rows.push({
@@ -192,7 +210,7 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
   return { rows, observed, warnings: configWarnings(config) };
 }
 
-export function formatNarrate(result: NarrateResult): string {
+export function formatNarrate(result: NarrateResult, opts: { showReasoning?: boolean } = {}): string {
   const lines: string[] = result.warnings.map((w) => `warning: ${w}`);
   if (result.observed) lines.push('(the demo was observed first)');
   const width = Math.max(5, ...result.rows.map((r) => r.id.length));
@@ -209,6 +227,13 @@ export function formatNarrate(result: NarrateResult): string {
       lines.push(`${head}  ${r.samples[0]}`);
     }
     for (const soft of r.soft) lines.push(`    soft: ${soft}`);
+    if (opts.showReasoning === true && r.reasoning !== undefined) {
+      r.reasoning.forEach((text, i) => {
+        if (text === '') return;
+        const label = r.reasoning !== undefined && r.reasoning.length > 1 ? `thinking ${i + 1}` : 'thinking';
+        lines.push(`    ${label}: ${text.split('\n').join('\n      ')}`);
+      });
+    }
   }
   const written = result.rows.filter((r) => r.status === 'written').length;
   if (written > 0) {

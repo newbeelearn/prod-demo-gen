@@ -27,6 +27,7 @@ export interface ChatResponse {
   completionTokens?: number;
   finishReason?: string;
   reasoningChars?: number;
+  reasoning?: string;
 }
 
 export interface LlmClient {
@@ -55,6 +56,7 @@ function parseChatResponse(text: string, url: string): ChatResponse {
     completionTokens: json?.usage?.completion_tokens,
     finishReason: choice?.finish_reason,
     reasoningChars: typeof reasoning === 'string' ? reasoning.length : undefined,
+    reasoning: typeof reasoning === 'string' ? reasoning : undefined,
   };
 }
 
@@ -143,15 +145,26 @@ export class OpenAiChatClient implements LlmClient {
 const THINK_OPEN = '<' + 'think>';
 const THINK_CLOSE = '<' + '/think>';
 
-export function stripThinking(text: string): string {
-  let out = text;
+export function splitThinking(text: string): { answer: string; thinking: string } {
+  let answer = text;
+  const thoughts: string[] = [];
   for (;;) {
-    const start = out.indexOf(THINK_OPEN);
+    const start = answer.indexOf(THINK_OPEN);
     if (start < 0) break;
-    const end = out.indexOf(THINK_CLOSE, start + THINK_OPEN.length);
-    out = end < 0 ? out.slice(0, start) : out.slice(0, start) + out.slice(end + THINK_CLOSE.length);
+    const end = answer.indexOf(THINK_CLOSE, start + THINK_OPEN.length);
+    if (end < 0) {
+      thoughts.push(answer.slice(start + THINK_OPEN.length).trim());
+      answer = answer.slice(0, start);
+      break;
+    }
+    thoughts.push(answer.slice(start + THINK_OPEN.length, end).trim());
+    answer = answer.slice(0, start) + answer.slice(end + THINK_CLOSE.length);
   }
-  return out.trim();
+  return { answer: answer.trim(), thinking: thoughts.filter((t) => t !== '').join('\n\n') };
+}
+
+export function stripThinking(text: string): string {
+  return splitThinking(text).answer;
 }
 
 export function extractJson(text: string): unknown {
@@ -176,10 +189,12 @@ export function toJsonSchema(schema: z.ZodType): Record<string, unknown> {
 
 export class LlmAnswerError extends Error {
   readonly raw: string;
-  constructor(message: string, raw: string) {
+  readonly reasoning: string;
+  constructor(message: string, raw: string, reasoning: string = '') {
     super(message);
     this.name = 'LlmAnswerError';
     this.raw = raw;
+    this.reasoning = reasoning;
   }
 }
 
@@ -188,8 +203,8 @@ export interface ChatJsonOptions<T> {
   schema: z.ZodType<T>;
   jsonSchema?: Record<string, unknown>;
   name?: string;
-  settingsPath?: string;
   retries?: number;
+  settingsPath?: string;
   temperature?: number;
   maxTokens?: number;
 }
@@ -201,6 +216,16 @@ export interface ChatJsonResult<T> {
   promptTokens: number;
   completionTokens: number;
   reasoningChars: number;
+  reasoning: string;
+}
+
+function joinReasoning(parts: string[]): string {
+  if (parts.length === 1) return parts[0];
+  return parts
+    .map((part, i) => ({ part, i }))
+    .filter((x) => x.part !== '')
+    .map((x) => `--- attempt ${x.i + 1} ---\n${x.part}`)
+    .join('\n\n');
 }
 
 export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): Promise<ChatJsonResult<T>> {
@@ -213,6 +238,8 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
   let lastProblem = '';
   let lastRaw = '';
   let lastFinish: string | undefined;
+  let lastReasoning = '';
+  const reasoningByAttempt: string[] = [];
 
   for (let attempt = 1; attempt <= retries + 1; attempt++) {
     const res = await client.chat({
@@ -223,10 +250,13 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
     });
     promptTokens += res.promptTokens ?? 0;
     completionTokens += res.completionTokens ?? 0;
-    reasoningChars += res.reasoningChars ?? 0;
     lastRaw = res.content;
     lastFinish = res.finishReason;
-    const text = stripThinking(res.content);
+    const split = splitThinking(res.content);
+    lastReasoning = [res.reasoning ?? '', split.thinking].filter((p) => p !== '').join('\n\n');
+    reasoningByAttempt.push(lastReasoning);
+    reasoningChars += (res.reasoningChars ?? 0) + split.thinking.length;
+    const text = split.answer;
 
     let problem: string;
     try {
@@ -239,6 +269,7 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
           promptTokens,
           completionTokens,
           reasoningChars,
+          reasoning: joinReasoning(reasoningByAttempt),
         };
       }
       problem = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
@@ -261,15 +292,16 @@ export async function chatJson<T>(client: LlmClient, opts: ChatJsonOptions<T>): 
     answer === '' ? 'the answer was empty' : `answer starts with ${JSON.stringify(answer.slice(0, 100))}`,
   ];
   if (reasoningChars > 0) diagnostics.push(`${reasoningChars} chars of reasoning outside the answer`);
+  if (lastReasoning !== '') diagnostics.push(`the last reasoning ends with ${JSON.stringify(lastReasoning.slice(-200))}`);
   let hint = '';
   if (answer === '' && (lastFinish === 'length' || reasoningChars > 0)) {
-    hint =
-      ` Hint: the model probably spent its tokens thinking; set extra to { chat_template_kwargs: { enable_thinking: false } } and/or raise maxTokens in ${opts.settingsPath ?? "the role's settings"} (maxTokens is the model's answer limit, not ai.maxChars).`;
+    hint = ` Hint: the model probably spent its tokens thinking; set extra to { chat_template_kwargs: { enable_thinking: false } } and/or raise maxTokens in ${opts.settingsPath ?? "the role's settings"} (maxTokens is the model's answer limit, not ai.maxChars).`;
   } else if (answer === '') {
     hint = ' Hint: the server returned no text; check the server log and try jsonMode "none".';
   }
   throw new LlmAnswerError(
     `the model did not give a valid answer after ${retries + 1} attempts: ${lastProblem} (${diagnostics.join(', ')}).${hint}`,
     lastRaw,
+    joinReasoning(reasoningByAttempt),
   );
 }
