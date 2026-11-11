@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import * as http from 'node:http';
+import * as https from 'node:https';
 import type { Config } from '../schemas/index';
 
 export type LlmSettings = Config['ai']['narration'];
@@ -60,6 +62,56 @@ function parseChatResponse(text: string, url: string): ChatResponse {
   };
 }
 
+export function describeNetworkError(e: unknown): { message: string; timeout: boolean } {
+  const error = e as {
+    name?: string;
+    message?: string;
+    code?: string;
+    errors?: { code?: string; message?: string }[];
+  };
+  const inner = error.errors?.[0];
+  const code = error.code ?? inner?.code;
+  const text = error.message || inner?.message || String(e);
+  const message = code !== undefined && !text.includes(code) ? `${code}: ${text}` : text;
+  return { message, timeout: error.name === 'TimeoutError' };
+}
+
+function httpPost(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  timeoutMs: number,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const transport = target.protocol === 'https:' ? https : http;
+    const req = transport.request(
+      target,
+      { method: 'POST', headers: { ...headers, 'Content-Length': Buffer.byteLength(body) } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          clearTimeout(timer);
+          resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') });
+        });
+        res.on('error', (e) => {
+          clearTimeout(timer);
+          reject(e);
+        });
+      },
+    );
+    const timer = setTimeout(() => {
+      req.destroy(Object.assign(new Error('timeout'), { name: 'TimeoutError' }));
+    }, timeoutMs);
+    req.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    req.end(body);
+  });
+}
+
 export class OpenAiChatClient implements LlmClient {
   private readonly settings: LlmSettings;
   private readonly baseURL: string;
@@ -116,26 +168,27 @@ export class OpenAiChatClient implements LlmClient {
   private async post(url: string, body: Record<string, unknown>): Promise<{ status: number; text: string }> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.settings.apiKey) headers['Authorization'] = `Bearer ${this.settings.apiKey}`;
+    const payload = JSON.stringify(body);
     let lastError = new Error('LLM request failed');
     for (let attempt = 0; attempt <= 2; attempt++) {
       if (attempt > 0) {
         await new Promise((resolve) => setTimeout(resolve, this.backoffMs * 2 ** (attempt - 1)));
       }
       try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(this.settings.timeoutMs),
-        });
-        const text = await res.text();
+        const res = await httpPost(url, headers, payload, this.settings.timeoutMs);
         if (res.status >= 500) {
-          lastError = new Error(`LLM request to ${url} failed: HTTP ${res.status} ${text.slice(0, 200)}`);
+          lastError = new Error(`LLM request to ${url} failed: HTTP ${res.status} ${res.text.slice(0, 200)}`);
           continue;
         }
-        return { status: res.status, text };
+        return res;
       } catch (e) {
-        lastError = new Error(`LLM request to ${url} failed: ${(e as Error).message}`);
+        const reason = describeNetworkError(e);
+        if (reason.timeout) {
+          throw new Error(
+            `LLM request to ${url} failed: timed out after ${this.settings.timeoutMs / 1000} s waiting for the model; raise timeoutMs in the role's settings (a thinking model needs minutes)`,
+          );
+        }
+        lastError = new Error(`LLM request to ${url} failed: ${reason.message}`);
       }
     }
     throw lastError;

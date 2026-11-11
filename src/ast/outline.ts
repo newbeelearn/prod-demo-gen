@@ -78,6 +78,7 @@ export function summarize(statementText: string): string {
   if (action.name === 'selectOption') {
     return argValue !== undefined ? `select "${argValue}" in ${label}` : `select an option in ${label}`;
   }
+  if (action.name === 'press') return argValue !== undefined ? `press ${argValue} in ${label}` : `press a key in ${label}`;
   if (action.name === 'setInputFiles') return `upload files to ${label}`;
   return `${VERBS[action.name]} ${label}`;
 }

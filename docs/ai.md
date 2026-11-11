@@ -125,6 +125,7 @@ More options: `--rewrite` also rewrites scenes that already have a narration, us
 - `node bin/pdg.js config-show ai.narration --demo <demo>` prints the settings the AI steps really use (the global config merged with the demo config, API keys masked). Check `extra` and `maxTokens` there.
 - "the model probably spent its tokens thinking": the model thinks before it answers and the answer limit ran out. Set `ai.narration.extra` to `{ chat_template_kwargs: { enable_thinking: false } }` and keep `ai.narration.maxTokens` large (for example 2048). `maxTokens` is the limit of the model's answer in tokens; `ai.maxChars` is only the longest allowed narration in characters and should stay small (a few hundred).
 - A warning that names `ai.title` and `ai.description`: the model does not know what the product is; set them. Every generation is appended to `.build/<demo>/ai-history.jsonl`. Review the result with `git diff`, then run `pdg run <demo>`.
+- `LLM request ... failed: connect ECONNREFUSED ...`: nothing listens on that address and port (check `baseURL` and that the model server runs). `ECONNRESET`: the server closed the connection, look at its log. `ENOTFOUND`: wrong host name. `timed out after N s`: the model needed longer than `timeoutMs` of that role; a thinking model on a CPU needs several minutes, so set `timeoutMs` (for example 600000) together with `maxTokens`.
 
 ## Seeing what the model thinks
 
