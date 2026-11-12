@@ -29,6 +29,7 @@ import { formatEvalSummary } from './ai/eval';
 import { briefDemo } from './stages/brief';
 import { showConfig } from './stages/config-show';
 import { formatNarrate, narrateDemo } from './stages/narrate';
+import { formatPropose, proposeDemo } from './stages/propose';
 import { evalNarration, listFixtures } from './stages/eval-narration';
 
 const program = new Command();
@@ -364,6 +365,15 @@ program
   .option('--demo <name>', 'merge demos/<name>/demo.config.ts')
   .action((section: string | undefined, options: { demo?: string }) => {
     console.log(showConfig({ demo: options.demo, section }));
+  });
+
+program
+  .command('propose <demo>')
+  .description('let the model propose scene markers (ids and hints) for the statements of the demo test')
+  .option('--apply', 'insert the proposed markers into the spec right away')
+  .option('--dry-run', 'print the proposal and write nothing')
+  .action(async (demo: string, options: { apply?: boolean; dryRun?: boolean }) => {
+    console.log(formatPropose(await proposeDemo(demo, { apply: options.apply, dryRun: options.dryRun })));
   });
 
 program

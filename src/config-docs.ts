@@ -79,6 +79,11 @@ Object.assign(CONFIG_DOCS, {
   'ai.prompt.examples': 'optional example exchanges, each { user: "the scene message", narration: "the answer" }; none by default because small models are easily confused by examples',
   'ai.prompt.factsSystem': 'system prompt of the vision model that looks at the screenshots (level facts)',
   'ai.prompt.facts': 'question to the vision model, one line per element; placeholder: {{goal}}',
+  'ai.prompt.proposeSystem': 'system prompt of pdg propose, one line per element; placeholders: {{maxScenes}} {{minStatements}} {{product}} {{existing}} {{outline}} {{startNote}}',
+  'ai.prompt.propose': 'message of pdg propose, one line per element; placeholders: {{product}} {{existing}} {{outline}} {{startNote}} {{maxScenes}} {{minStatements}} (empty ones disappear)',
+  'ai.propose.role': 'which model settings pdg propose uses: narration (default) or implementer',
+  'ai.propose.maxScenes': 'most scenes pdg propose adds in one run; further proposals are dropped',
+  'ai.propose.minStatements': 'fewest steps in a proposed scene; a proposal closer than this to another scene is dropped',
 });
 
 class Raw {

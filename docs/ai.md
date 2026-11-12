@@ -120,6 +120,19 @@ A scene is filled in when it has an `ai` option and its narration is missing, `n
 
 More options: `--rewrite` also rewrites scenes that already have a narration, using it as the hint (scenes with an `ai` option keep their hint), so short manual narrations can be upgraded without annotating every scene. `pdg run <demo> --narrate` runs `narrate` first and then the whole pipeline.
 
+## pdg propose
+
+```
+node bin/pdg.js propose <demo> --dry-run   # show the proposal, write nothing
+node bin/pdg.js propose <demo>             # write .build/<demo>/proposal.json
+node bin/pdg.js propose <demo> --apply     # also insert the markers into the spec
+node bin/pdg.js apply <demo> .build/<demo>/proposal.json   # insert them later (refused if the spec changed)
+```
+
+The model reads the statement outline (like `pdg outline`), the product description (`ai.title`, `ai.description`) and the scenes that already exist, and proposes where scenes start, an id and a one-sentence hint for each. The markers are inserted as `await demo.scene('id', null, { ai: 'hint' })`; `pdg narrate <demo>` then writes the narrations from the hints. Settings: `ai.prompt.proposeSystem`, `ai.prompt.propose` (one line per element, `{{placeholders}}`), `ai.propose.role` (`narration` or `implementer`), `ai.propose.maxScenes`, `ai.propose.minStatements`.
+
+A small model cannot be trusted with numbers, so the tool repairs the answer and prints a `note:` for every repair: steps that do not exist are dropped, the first scene starts at the first step after the page opening, a scene at an existing marker or at the same step as another is dropped, scenes with fewer than `minStatements` steps are dropped, ids are made kebab-case and unique, and an empty hint is replaced by the summary of the first step. The model is asked again only when nothing usable is left. Review the result with `git diff` after `--apply`.
+
 ## Troubleshooting
 
 - `node bin/pdg.js config-show ai.narration --demo <demo>` prints the settings the AI steps really use (the global config merged with the demo config, API keys masked). Check `extra` and `maxTokens` there.

@@ -1,6 +1,8 @@
 import {
   DEFAULT_FACTS_PROMPT,
   DEFAULT_FACTS_SYSTEM,
+  DEFAULT_PROPOSE_PROMPT,
+  DEFAULT_PROPOSE_SYSTEM,
   DEFAULT_STYLES,
   DEFAULT_SYSTEM_PROMPT,
   DEFAULT_USER_PROMPT,
@@ -85,6 +87,8 @@ const PromptSchema = z.object({
   examples: z.array(z.object({ user: z.string().min(1), narration: z.string().min(1) })).default([]),
   factsSystem: z.array(z.string()).default(DEFAULT_FACTS_SYSTEM),
   facts: z.array(z.string()).default(DEFAULT_FACTS_PROMPT),
+  proposeSystem: z.array(z.string()).default(DEFAULT_PROPOSE_SYSTEM),
+  propose: z.array(z.string()).default(DEFAULT_PROPOSE_PROMPT),
 });
 
 const AiSchema = z.object({
@@ -101,6 +105,13 @@ const AiSchema = z.object({
     .prefault({}),
   level: z.enum(['steps', 'hint', 'text', 'facts', 'images']).default('text'),
   prompt: PromptSchema.prefault({}),
+  propose: z
+    .object({
+      role: z.enum(['narration', 'implementer']).default('narration'),
+      maxScenes: z.number().int().min(1).default(12),
+      minStatements: z.number().int().min(1).default(2),
+    })
+    .prefault({}),
   minChars: z.number().int().positive().default(30),
   maxChars: z.number().int().positive().default(220),
   observe: ObserveSchema.prefault({}),

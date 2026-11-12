@@ -14,6 +14,7 @@ export const EditSchema = z
     tts: z.string().optional(),
     padMs: z.number().int().min(0).optional(),
     offsetMs: z.number().int().min(0).optional(),
+    ai: z.string().optional(),
   })
   .refine((e) => (e.insertBefore === undefined) !== (e.before === undefined), {
     message: 'give exactly one of insertBefore and before',
@@ -99,7 +100,7 @@ export function validateEdits(edits: ResolvedEdit[], statementCount: number, exi
     if (edit.narration !== undefined && edit.narration !== null && oneLine(edit.narration) === '') {
       errors.push(`${label}: narration is empty`);
     }
-    for (const key of ['caption', 'tts'] as const) {
+    for (const key of ['caption', 'tts', 'ai'] as const) {
       const value = edit[key];
       if (value !== undefined && oneLine(value) === '') errors.push(`${label}: ${key} is empty`);
     }
@@ -114,6 +115,7 @@ export function markerStatement(edit: Edit): string {
   if (edit.tts !== undefined) options.push(`tts: ${tsString(oneLine(edit.tts))}`);
   if (edit.padMs !== undefined) options.push(`padMs: ${edit.padMs}`);
   if (edit.offsetMs !== undefined) options.push(`offsetMs: ${edit.offsetMs}`);
+  if (edit.ai !== undefined) options.push(`ai: ${tsString(oneLine(edit.ai))}`);
 
   const args = [tsString(edit.id)];
   if (narration !== null) args.push(tsString(narration));

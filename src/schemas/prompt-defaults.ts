@@ -50,3 +50,26 @@ export const DEFAULT_STYLES: Record<string, string> = {
   explainer: 'Friendly and clear, in the present tense. Explain in two sentences what the viewer sees and why it is useful.',
   tutorial: 'Calm and instructive, speaking to the viewer as "you". Say what to do in this scene and what to expect as a result, in two short sentences.',
 };
+
+export const DEFAULT_PROPOSE_SYSTEM: string[] = [
+  'You split a recorded product demo into scenes for a narrated video.',
+  'Rules:',
+  '- A scene is a short run of consecutive steps that shows one idea to the viewer, for example opening a menu and picking a value, or typing a search and reading the result.',
+  '- At most {{maxScenes}} scenes, and every scene has at least {{minStatements}} steps.',
+  '- "start" is the number in square brackets of the first step of the scene. Starts grow from one scene to the next.',
+  '- "id" is a short kebab-case name such as "filter-pages", different for every scene.',
+  '- "hint" is one plain sentence about what the scene shows the viewer and why it matters. Do not list button labels and do not mention code.',
+  '- Use only the steps shown. Do not invent features.',
+  'Answer with a JSON object: {"scenes": [{"start": <number>, "id": "<kebab-case>", "hint": "<sentence>"}]}',
+];
+
+export const DEFAULT_PROPOSE_PROMPT: string[] = [
+  '{{product}}',
+  '',
+  '{{existing}}',
+  '',
+  'Steps of the recording (the number in square brackets is the step number):',
+  '{{outline}}',
+  '',
+  'Split the steps into scenes. {{startNote}}',
+];

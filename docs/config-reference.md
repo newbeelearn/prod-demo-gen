@@ -73,6 +73,11 @@ A commented template with every setting: `node bin/pdg.js config-docs --template
 | `ai.prompt.examples` | `[]` | optional example exchanges, each { user: "the scene message", narration: "the answer" }; none by default because small models are easily confused by examples |
 | `ai.prompt.factsSystem` | (1 lines; see config-docs --template) | system prompt of the vision model that looks at the screenshots (level facts) |
 | `ai.prompt.facts` | (2 lines; see config-docs --template) | question to the vision model, one line per element; placeholder: {{goal}} |
+| `ai.prompt.proposeSystem` | (9 lines; see config-docs --template) | system prompt of pdg propose, one line per element; placeholders: {{maxScenes}} {{minStatements}} {{product}} {{existing}} {{outline}} {{startNote}} |
+| `ai.prompt.propose` | (8 lines; see config-docs --template) | message of pdg propose, one line per element; placeholders: {{product}} {{existing}} {{outline}} {{startNote}} {{maxScenes}} {{minStatements}} (empty ones disappear) |
+| `ai.propose.role` | `'narration'` | which model settings pdg propose uses: narration (default) or implementer |
+| `ai.propose.maxScenes` | `12` | most scenes pdg propose adds in one run; further proposals are dropped |
+| `ai.propose.minStatements` | `2` | fewest steps in a proposed scene; a proposal closer than this to another scene is dropped |
 | `ai.minChars` | `30` | shortest accepted narration, in characters (a style can carry its own) |
 | `ai.maxChars` | `220` | longest accepted narration, in characters (a style can carry its own) |
 | `ai.observe.imageWidth` | `768` | width of the screenshots stored by "pdg observe", in px (smaller images cost fewer tokens) |
