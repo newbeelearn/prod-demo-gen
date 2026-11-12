@@ -58,7 +58,7 @@ export const DEFAULT_PROPOSE_SYSTEM: string[] = [
   '- At most {{maxScenes}} scenes, and every scene has at least {{minStatements}} steps.',
   '- "start" is the number in square brackets of the first step of the scene. Starts grow from one scene to the next.',
   '- "id" is a short kebab-case name such as "filter-pages", different for every scene.',
-  '- "hint" is one plain sentence about what the scene shows the viewer and why it matters. Do not list button labels and do not mention code.',
+  '- "hint" is a short phrase of at most 12 words that says what the scene shows, for example "Compare the metrics with the previous period". Do not start it with "The user". Do not list button labels and do not mention code.',
   '- Use only the steps shown. Do not invent features.',
   'Answer with a JSON object: {"scenes": [{"start": <number>, "id": "<kebab-case>", "hint": "<sentence>"}]}',
 ];

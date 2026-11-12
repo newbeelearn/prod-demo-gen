@@ -98,21 +98,31 @@ export function normalizeScenes(
       continue;
     }
     const previousMarker = markers.filter((m) => m < r.start).pop();
-    const previousKept = kept.length > 0 ? kept[kept.length - 1].start : undefined;
-    const previous = Math.max(previousMarker ?? -1, previousKept ?? -1);
-    if (previous >= 0) {
-      const steps = r.start - previous - (markerAt.has(previous) ? 1 : 0);
+    if (previousMarker !== undefined && !kept.some((k) => k.start > previousMarker)) {
+      const steps = r.start - previousMarker - 1;
       if (steps < limits.minStatements) {
-        notes.push(`scene "${r.id}" dropped: fewer than ${limits.minStatements} steps since the previous scene`);
+        notes.push(`scene "${r.id}" dropped: fewer than ${limits.minStatements} steps since the scene at step ${previousMarker}`);
         continue;
       }
     }
-    const nextMarker = markers.find((m) => m > r.start);
-    if (nextMarker !== undefined && nextMarker - r.start < limits.minStatements) {
-      notes.push(`scene "${r.id}" dropped: fewer than ${limits.minStatements} steps before the next scene`);
-      continue;
-    }
     kept.push(r);
+  }
+
+  for (let again = true; again && kept.length > 1; ) {
+    again = false;
+    for (let i = 0; i < kept.length; i++) {
+      const nextMarker = markers.find((m) => m > kept[i].start);
+      const end = Math.min(i + 1 < kept.length ? kept[i + 1].start : usable, nextMarker ?? usable);
+      if (end - kept[i].start >= limits.minStatements) continue;
+      const hasPrevious = i > 0 || markers.some((m) => m < kept[i].start);
+      const drop = !hasPrevious && i + 1 < kept.length ? i + 1 : i;
+      notes.push(
+        `scene "${kept[drop].id}" dropped: a scene with fewer than ${limits.minStatements} steps is merged into its neighbour`,
+      );
+      kept.splice(drop, 1);
+      again = true;
+      break;
+    }
   }
 
   if (kept.length > limits.maxScenes) {
@@ -137,6 +147,10 @@ export function normalizeScenes(
   return { scenes, notes };
 }
 
+export function plainSummary(summary: string): string {
+  return summary.replace(/"([^"]{30,})"/g, (match, inner: string) => (/[>[]|:nth-/.test(inner) ? '(a page element)' : match));
+}
+
 export function proposeVars(config: Config, items: OutlineItem[]): Record<string, string> {
   const usable = usableCount(items);
   const startIndex = firstStep(items, usable);
@@ -150,7 +164,7 @@ export function proposeVars(config: Config, items: OutlineItem[]): Record<string
       : '';
   const outline = items
     .slice(0, usable)
-    .map((item) => (item.kind === 'marker' ? `[${item.index}] (scene "${item.markerId}" starts here)` : `[${item.index}] ${item.summary}`))
+    .map((item) => (item.kind === 'marker' ? `[${item.index}] (scene "${item.markerId}" starts here)` : `[${item.index}] ${plainSummary(item.summary)}`))
     .join('\n');
   return {
     product: product.join('\n'),
