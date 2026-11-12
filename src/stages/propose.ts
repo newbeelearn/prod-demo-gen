@@ -43,7 +43,7 @@ export async function proposeDemo(demo: string, opts: ProposeOptions = {}): Prom
   });
 
   let file: string | null = null;
-  if (opts.dryRun !== true) {
+  if (opts.dryRun !== true && proposal.scenes.length > 0) {
     const dir = buildDir(demo, root);
     fs.mkdirSync(dir, { recursive: true });
     file = path.join(dir, 'proposal.json');
@@ -86,7 +86,9 @@ export function formatPropose(result: ProposeResult): string {
   }
   for (const note of result.notes) lines.push(`note: ${note}`);
   lines.push('');
-  if (result.applied > 0) {
+  if (result.scenes.length === 0) {
+    lines.push('no new scenes were proposed; nothing was written');
+  } else if (result.applied > 0) {
     lines.push(`${result.applied} markers inserted into the spec; next: pdg narrate ${result.demo}`);
   } else if (result.file !== null) {
     const rel = path.relative(process.cwd(), result.file);

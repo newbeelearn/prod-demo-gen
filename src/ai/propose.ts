@@ -147,6 +147,11 @@ export function normalizeScenes(
   return { scenes, notes };
 }
 
+export function stepRange(items: OutlineItem[]): [number, number] {
+  const usable = usableCount(items);
+  return [firstStep(items, usable), Math.max(usable - 1, 0)];
+}
+
 export function plainSummary(summary: string): string {
   return summary.replace(/"([^"]{30,})"/g, (match, inner: string) => (/[>[]|:nth-/.test(inner) ? '(a page element)' : match));
 }
@@ -195,15 +200,17 @@ export async function generateProposal(
   const forServer = z.object({
     scenes: z.array(z.object({ start: z.number().int(), id: z.string(), hint: z.string() })).min(1).max(limits.maxScenes * 2),
   });
+  const existing = items.filter((item) => item.kind === 'marker').length;
+  const [firstStart, lastStart] = stepRange(items);
   const validating = z
     .object({ scenes: z.array(z.object({ start: z.number(), id: z.string(), hint: z.string() })) })
-    .transform((raw) => normalizeScenes(raw.scenes, items, limits))
+    .transform((raw) => ({ ...normalizeScenes(raw.scenes, items, limits), proposed: raw.scenes.map((s) => s.start) }))
     .superRefine((value, ctx) => {
-      if (value.scenes.length === 0) {
+      if (value.scenes.length === 0 && existing === 0) {
+        const notes = value.notes.length > 0 ? ` (${value.notes.join('; ')})` : '';
         ctx.addIssue({
           code: 'custom',
-          message:
-            'no usable scene: every start was out of range or too close to another scene; use the numbers in square brackets from the list',
+          message: `no usable scene: you proposed the starts ${value.proposed.join(', ') || '(none)'}, but a start must be one of the step numbers in square brackets from ${firstStart} to ${lastStart}${notes}`,
           path: ['scenes'],
         });
       }
