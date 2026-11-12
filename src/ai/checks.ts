@@ -38,7 +38,7 @@ export function hardProblems(text: string, rules: { minChars: number; maxChars: 
   ) {
     problems.push('mixes English with characters of another script');
   }
-  if (/[{}<>]|=>|::|nth-child|locator|selector|\bdiv\b|\.[a-z]+-[a-z]+/i.test(t)) {
+  if (/[{}<>]|=>|::|nth-child|locator|css selector|\bdiv\b|\.[a-z]+-[a-z]+/i.test(t)) {
     problems.push('must not mention code, selectors or element names');
   }
   return problems;
@@ -114,4 +114,17 @@ export function softProblems(text: string, b: Brief, foreignWords: string[] = []
 
 export function narrationProblems(text: string, b: Brief): { hard: string[]; soft: string[] } {
   return { hard: hardProblems(text, b), soft: softProblems(text, b) };
+}
+
+export function trimToSentences(text: string, maxChars: number, minChars: number): string | null {
+  const t = text.trim();
+  if (t.length <= maxChars) return null;
+  const parts = t.split(/(?<=[.!?]["')\u201D\u2019]?)\s+/);
+  let out = '';
+  for (const part of parts) {
+    const candidate = out === '' ? part : `${out} ${part}`;
+    if (candidate.length > maxChars) break;
+    out = candidate;
+  }
+  return out.length >= minChars && out.length < t.length ? out : null;
 }

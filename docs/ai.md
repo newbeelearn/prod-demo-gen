@@ -139,3 +139,5 @@ node bin/pdg.js brief <demo> --scene <scene>                               # the
 
 The tool rejects (and asks the model again about) narrations that are too long or too short, are not one plain paragraph, do not end with `.`, `!` or `?`, mix English with characters of another script, or mention selectors and code. The limit sent to the server is twice `maxChars`, so text is never cut in the middle of a sentence.
 
+A narration that is too long is not always rejected: when it starts with whole sentences that fit `maxChars`, it is cut after the last whole sentence that fits and a `soft:` note says so (a small model cannot count characters, so asking again rarely helps). If not even the first sentence fits, or what is left is shorter than `minChars`, the model is asked again. The code rule flags `css selector`, `locator`, `nth-child`, `div`, `.class-names` and the characters `{ } < > => ::`; the plain word "selector" is allowed. A style can carry its own limits, for example `styles: { walkthrough: { text: '...', maxChars: 300 } }`.
+

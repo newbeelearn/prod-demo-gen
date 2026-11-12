@@ -1,13 +1,11 @@
-# prd-demo-gen — AI-4-fixes-3 (no new dependencies)
+# prd-demo-gen — AI-4-fixes-4
 
-**Why:** In your `--thinking` run the first scene failed with `LLM request to http://192.168.29.208:8080/v1/chat/completions failed: fetch failed`, while later scenes worked. `fetch failed` is the generic message of Node's fetch; the real reason is hidden in the error's `cause`, and the tool never printed it. A likely reason is a timeout: Node's fetch gives up when the server has not started to answer after 300 seconds (the default `headersTimeout` of the fetch built into Node), whatever `timeoutMs` says, and a thinking model on a CPU can need longer. This is a likely cause, not a confirmed one; after this fix the message will say what it really was. The tool also retried such a failure twice more, so one scene could block for up to 15 minutes.
+**Why:** Your last `narrate --rewrite --samples 3` with the `walkthrough` style and no character counts in the prompt failed on three scenes (`dates-intro`, `top-queries`, `countries-intro`) and wrote good text for the others. The two causes:
 
-**What this plan changes (Node built-ins only, nothing is installed)**
-1. **Requests go through `node:http` / `node:https`** instead of `fetch`. They have no hidden 300 s limit; the only deadline is your role's `timeoutMs` (default 120000; `--thinking` already raises it to 600000). I tested this here: a slow answer is received, a deadline stops the request on time, and a refused connection shows `connect ECONNREFUSED 127.0.0.1:<port>`, also when the host name is `localhost`.
-2. **A timeout is not retried** and says so: `LLM request to <url> failed: timed out after N s waiting for the model; raise timeoutMs in the role's settings (a thinking model needs minutes)`.
-3. **Other network errors show their real reason** (`connect ECONNREFUSED ...`, `ECONNRESET: ...`) and are retried as before (two more attempts with a short pause).
-4. **Step summaries name the key:** `press Enter in field "Search Pages..."` instead of `press a key in field "Search Pages..."`. The model's reasoning shows it saw only "press key", so it never knew which key was pressed.
-5. One troubleshooting bullet in `docs/ai.md`.
+1. **"too long (255 characters, at most 220)" three times in a row.** The model cannot count characters, and the prompt no longer states the limit, so asking again with the length does not help: it answers with 235 to 258 characters again. Fix: an answer that is too long is no longer sent back when it starts with whole sentences that fit; it is cut after the last whole sentence that fits `maxChars`, and a `soft:` note says so. If not even the first sentence fits, or what remains is shorter than `minChars`, the old behaviour stays (ask again, then fail).
+2. **`must not mention code, selectors or element names` for "We open the date selector ..."**. The code rule matched the plain word `selector`, which is a normal UI word. The rule now flags `css selector`, `locator`, `nth-child`, `div`, `.class-names` and the code characters `{ } < > => ::`, but not "date selector".
+
+Prompt tuning that needs no code (your demo config): the `walkthrough` style produces two sentences of about 200 to 260 characters, so give it its own limit, for example `walkthrough: { text: '...', maxChars: 300 }` (the style text stays as it is). 300 characters are about 50 words, which is about 15 seconds of speech.
 
 ## Rules for the implementing model (read before every prompt)
 
@@ -21,267 +19,263 @@ Prompts must be run in order.
 
 ---
 
-## Prompt 1: src/ai/llm.ts
+## Prompt 1: src/ai/checks.ts
 
-**Context:** Three edits.
-1. Import `node:http` and `node:https`.
-2. Two new functions before the client class: `describeNetworkError(e)` returns `{ message, timeout }` (the message has the error code in front when the text does not contain it already, and it looks into the first inner error of an `AggregateError`, which Node produces for `localhost` with several addresses; `timeout` is true for an error named `TimeoutError`) and `httpPost(url, headers, body, timeoutMs)`, a POST with a total deadline that rejects with a `TimeoutError` when the deadline passes.
-3. `OpenAiChatClient.post` uses `httpPost`; a timeout stops at once (no retry) with a clear message that still starts with `LLM request to <url> failed:`; other errors are retried as before.
-**Target File:** `src/ai/llm.ts` (edit)
+**Context:** Two changes. (1) In the code rule the bare word `selector` becomes `css selector`. (2) A new exported function `trimToSentences(text, maxChars, minChars)`: when the text is longer than `maxChars`, it keeps the longest run of whole sentences (split where whitespace follows `.`, `!` or `?`, optionally followed by a closing quote or bracket) that fits `maxChars`; it returns `null` when the text is not too long, when no sentence fits, or when the result would be shorter than `minChars`.
+**Target File:** `src/ai/checks.ts` (edit)
 
 **Change 1:**
-Identifier: the line `import { z } from 'zod';`
-Instruction: add these two lines directly after it.
+Identifier: the line `  if (/[{}<>]|=>|::|nth-child|locator|selector|\bdiv\b|\.[a-z]+-[a-z]+/i.test(t)) {`
+Instruction: replace it with:
 ```ts
-import * as http from 'node:http';
-import * as https from 'node:https';
+  if (/[{}<>]|=>|::|nth-child|locator|css selector|\bdiv\b|\.[a-z]+-[a-z]+/i.test(t)) {
 ```
 
 **Change 2:**
-Identifier: the line `export class OpenAiChatClient implements LlmClient {`
-Instruction: insert this block directly BEFORE that line (leave a blank line between).
+Identifier: end of file
+Instruction: add this block at the very end of the file (leave a blank line before it).
 ```ts
-export function describeNetworkError(e: unknown): { message: string; timeout: boolean } {
-  const error = e as {
-    name?: string;
-    message?: string;
-    code?: string;
-    errors?: { code?: string; message?: string }[];
-  };
-  const inner = error.errors?.[0];
-  const code = error.code ?? inner?.code;
-  const text = error.message || inner?.message || String(e);
-  const message = code !== undefined && !text.includes(code) ? `${code}: ${text}` : text;
-  return { message, timeout: error.name === 'TimeoutError' };
+export function trimToSentences(text: string, maxChars: number, minChars: number): string | null {
+  const t = text.trim();
+  if (t.length <= maxChars) return null;
+  const parts = t.split(/(?<=[.!?]["')\u201D\u2019]?)\s+/);
+  let out = '';
+  for (const part of parts) {
+    const candidate = out === '' ? part : `${out} ${part}`;
+    if (candidate.length > maxChars) break;
+    out = candidate;
+  }
+  return out.length >= minChars && out.length < t.length ? out : null;
 }
+```
 
-function httpPost(
-  url: string,
-  headers: Record<string, string>,
-  body: string,
-  timeoutMs: number,
-): Promise<{ status: number; text: string }> {
-  return new Promise((resolve, reject) => {
-    const target = new URL(url);
-    const transport = target.protocol === 'https:' ? https : http;
-    const req = transport.request(
-      target,
-      { method: 'POST', headers: { ...headers, 'Content-Length': Buffer.byteLength(body) } },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
-        res.on('end', () => {
-          clearTimeout(timer);
-          resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') });
-        });
-        res.on('error', (e) => {
-          clearTimeout(timer);
-          reject(e);
-        });
-      },
-    );
-    const timer = setTimeout(() => {
-      req.destroy(Object.assign(new Error('timeout'), { name: 'TimeoutError' }));
-    }, timeoutMs);
-    req.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
+**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-checks.test.ts tests/ai-checks-rules.test.ts` → all pass. If a test in `ai-checks.test.ts` fails because it expects the bare word `selector` to be flagged, STOP and paste the test name and its text; I will change that example to `CSS selector`.
+
+---
+
+## Prompt 2: src/ai/narration.ts
+
+**Context:** `generateNarration` cuts an over-long answer after the last whole sentence that fits and reports it. Four edits:
+1. Import `trimToSentences`.
+2. The validating schema first applies `trimToSentences` (a transform that returns `{ narration, cutFrom }`; `cutFrom` is the original length, or `null` when nothing was cut), then the hard rules check the result.
+3. A `soft` list is built from the usual soft checks, with a note in front when the answer was cut.
+4. The result uses that list.
+**Target File:** `src/ai/narration.ts` (edit)
+
+**Change 1:**
+Identifier: the line `import { exampleVocabulary, hardProblems, softProblems } from './checks';`
+Instruction: replace it with:
+```ts
+import { exampleVocabulary, hardProblems, softProblems, trimToSentences } from './checks';
+```
+
+**Change 2:**
+Identifier: the block that starts with the line `  const validating = z.object({ narration: z.string() }).superRefine((value, ctx) => {` and ends with its closing line `  });` (it contains the `for (const problem of hardProblems(value.narration, brief))` loop)
+Instruction: replace the whole block with exactly this.
+```ts
+  const validating = z
+    .object({ narration: z.string() })
+    .transform((value) => {
+      const cut = trimToSentences(value.narration, brief.maxChars, brief.minChars);
+      return cut === null
+        ? { narration: value.narration, cutFrom: null as number | null }
+        : { narration: cut, cutFrom: value.narration.trim().length as number | null };
+    })
+    .superRefine((value, ctx) => {
+      for (const problem of hardProblems(value.narration, brief)) {
+        ctx.addIssue({ code: 'custom', message: problem, path: ['narration'] });
+      }
     });
-    req.end(body);
-  });
-}
 ```
 
 **Change 3:**
-Identifier: the whole method `private async post(...)` of `OpenAiChatClient`: from the line `  private async post(url: string, body: Record<string, unknown>): Promise<{ status: number; text: string }> {` to its closing line `  }` (the line just before the `}` that closes the class)
-Instruction: replace the whole method with exactly this.
+Identifier: the line `  const narration = result.value.narration.trim();`
+Instruction: replace it with these lines.
 ```ts
-  private async post(url: string, body: Record<string, unknown>): Promise<{ status: number; text: string }> {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (this.settings.apiKey) headers['Authorization'] = `Bearer ${this.settings.apiKey}`;
-    const payload = JSON.stringify(body);
-    let lastError = new Error('LLM request failed');
-    for (let attempt = 0; attempt <= 2; attempt++) {
-      if (attempt > 0) {
-        await new Promise((resolve) => setTimeout(resolve, this.backoffMs * 2 ** (attempt - 1)));
-      }
-      try {
-        const res = await httpPost(url, headers, payload, this.settings.timeoutMs);
-        if (res.status >= 500) {
-          lastError = new Error(`LLM request to ${url} failed: HTTP ${res.status} ${res.text.slice(0, 200)}`);
-          continue;
-        }
-        return res;
-      } catch (e) {
-        const reason = describeNetworkError(e);
-        if (reason.timeout) {
-          throw new Error(
-            `LLM request to ${url} failed: timed out after ${this.settings.timeoutMs / 1000} s waiting for the model; raise timeoutMs in the role's settings (a thinking model needs minutes)`,
-          );
-        }
-        lastError = new Error(`LLM request to ${url} failed: ${reason.message}`);
-      }
-    }
-    throw lastError;
+  const narration = result.value.narration.trim();
+  const soft = softProblems(narration, brief, exampleVocabulary((brief.prompt ?? DEFAULT_PROMPT).examples));
+  if (result.value.cutFrom !== null) {
+    soft.unshift(
+      `the answer had ${result.value.cutFrom} characters; it was cut after the last whole sentence that fits ${brief.maxChars}`,
+    );
   }
 ```
 
-**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/ai-llm-client.test.ts tests/ai-llm-json.test.ts tests/ai-llm-diagnostics.test.ts tests/ai-llm-reasoning.test.ts` → all pass (22 tests). If a client test fails because it replaced the global `fetch` with a fake, STOP and paste the failing test name and the output: that test then has to start a local server instead.
-
----
-
-## Prompt 2: tests/ai-llm-timeout.test.ts
-
-**Context:** Tests for the timeout behaviour and the error text, with local servers.
-**Target File:** `tests/ai-llm-timeout.test.ts` (new)
-
-**Change 1:**
-Identifier: whole file
-Instruction: create the file with exactly this content.
+**Change 4:**
+Identifier: the line `    soft: softProblems(narration, brief, exampleVocabulary(prompt.examples)),`
+Instruction: replace it with:
 ```ts
-import { describe, it, expect, afterEach } from 'vitest';
-import * as http from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { OpenAiChatClient, describeNetworkError } from '../src/ai/llm';
-import { resolveConfig } from '../src/schemas/index';
-
-const servers: http.Server[] = [];
-afterEach(() => {
-  for (const s of servers.splice(0)) s.close();
-});
-
-async function slowServer(delayMs: number): Promise<{ baseURL: string; hits: () => number }> {
-  let hits = 0;
-  const server = http.createServer((_req, res) => {
-    hits++;
-    setTimeout(() => {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message: { content: '{"n":1}' }, finish_reason: 'stop' }], usage: {} }));
-    }, delayMs);
-  });
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, hits: () => hits };
-}
-
-const messages = [{ role: 'user' as const, content: 'hi' }];
-
-function clientFor(baseURL: string, timeoutMs: number): OpenAiChatClient {
-  const settings = resolveConfig({ ai: { narration: { baseURL } } }).ai.narration;
-  return new OpenAiChatClient({ ...settings, timeoutMs }, 1);
-}
-
-describe('request timeouts', () => {
-  it('a timeout stops at once, is not retried and names timeoutMs', async () => {
-    const server = await slowServer(1500);
-    const error = await clientFor(server.baseURL, 200).chat({ messages }).catch((e) => e);
-    expect(error.message).toMatch(/failed: timed out after 0\.2 s/);
-    expect(error.message).toContain('raise timeoutMs');
-    expect(server.hits()).toBe(1);
-  });
-
-  it('a slow answer is accepted when timeoutMs is long enough', async () => {
-    const server = await slowServer(600);
-    const answer = await clientFor(server.baseURL, 5000).chat({ messages });
-    expect(answer.content).toBe('{"n":1}');
-  });
-
-  it('a refused connection shows its reason', async () => {
-    const probe = http.createServer();
-    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-    const port = (probe.address() as AddressInfo).port;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
-    const error = await clientFor(`http://127.0.0.1:${port}/v1`, 5000).chat({ messages }).catch((e) => e);
-    expect(error.message).toContain('failed:');
-    expect(error.message).toContain('ECONNREFUSED');
-  });
-});
-
-describe('describeNetworkError', () => {
-  it('puts the code in front when the text lacks it, looks into AggregateError and recognises timeouts', () => {
-    expect(
-      describeNetworkError(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' })),
-    ).toEqual({ message: 'connect ECONNREFUSED 127.0.0.1:1', timeout: false });
-    expect(
-      describeNetworkError(
-        Object.assign(new Error(''), { errors: [{ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED ::1:8080' }] }),
-      ),
-    ).toEqual({ message: 'connect ECONNREFUSED ::1:8080', timeout: false });
-    expect(describeNetworkError(Object.assign(new Error('x'), { code: 'ECONNRESET' }))).toEqual({
-      message: 'ECONNRESET: x',
-      timeout: false,
-    });
-    expect(describeNetworkError(Object.assign(new Error('timeout'), { name: 'TimeoutError' })).timeout).toBe(true);
-    expect(describeNetworkError(new Error('boom'))).toEqual({ message: 'boom', timeout: false });
-  });
-});
+    soft,
 ```
 
-**Verify:** `npx vitest run tests/ai-llm-timeout.test.ts` → `4 passed`.
+**Verify:** `npx tsc --noEmit` → no output, exit 0. If `tsc` reports that `prompt` is declared but never used in `generateNarration`, delete the line `  const prompt = brief.prompt ?? DEFAULT_PROMPT;` inside `generateNarration` only (not the one inside `observeFacts`) and run `npx tsc --noEmit` again. Then `npx vitest run tests/ai-narration.test.ts tests/ai-eval.test.ts tests/narrate.test.ts tests/narrate-rewrite.test.ts tests/narrate-reasoning.test.ts`. If a test fails because an over-long answer made of several sentences is now cut instead of retried (a test about "too long" with `attempts` 2), STOP and paste the test name and the output: that test then needs an over-long answer that is one single sentence.
 
 ---
 
-## Prompt 3: src/ast/outline.ts
+## Prompt 3: tests/ai-trim.test.ts
 
-**Context:** `summarize` names the key of `press`: `press Enter in field "Search Pages..."`. When no key text can be read it keeps `press a key in <target>`. One edit.
-**Target File:** `src/ast/outline.ts` (edit)
-
-**Change 1:**
-Identifier: the line `  if (action.name === 'setInputFiles') return `upload files to ${label}`;`
-Instruction: add this line directly BEFORE it.
-```ts
-  if (action.name === 'press') return argValue !== undefined ? `press ${argValue} in ${label}` : `press a key in ${label}`;
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0; then run the whole suite: `npx vitest run`. If a test fails because it expects the old text `press a key in ...` for a statement that has a key (for example `.press('Enter')`), STOP and paste the failing test name and the expected and actual text; I will update that expectation (the new text is intended).
-
----
-
-## Prompt 4: tests/ast-outline-press.test.ts
-
-**Context:** Test for the new summary text.
-**Target File:** `tests/ast-outline-press.test.ts` (new)
+**Context:** Tests for `trimToSentences` and for the code rule.
+**Target File:** `tests/ai-trim.test.ts` (new)
 
 **Change 1:**
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
 import { describe, it, expect } from 'vitest';
-import { summarize } from '../src/ast/outline';
+import { hardProblems, trimToSentences } from '../src/ai/checks';
 
-describe('summarize press', () => {
-  it('names the key that is pressed, and falls back when there is none to read', () => {
-    expect(summarize("await app.getByRole('textbox', { name: 'Search Pages...' }).press('Enter');")).toBe(
-      'press Enter in textbox "Search Pages..."',
+const A = 'We open the date picker and choose a custom range for September.';
+const B =
+  'This lets us compare how the metrics changed against the previous period, spot SEO trends early, and decide which pages deserve new content or a quick refresh before the next reporting cycle.';
+
+describe('trimToSentences', () => {
+  it('keeps whole sentences that fit, and gives up when none fits or nothing is too long', () => {
+    expect(trimToSentences(`${A} ${B}`, 100, 30)).toBe(A);
+    expect(trimToSentences(`${A} ${B}`, 300, 30)).toBeNull();
+    expect(trimToSentences(`${A} ${B}`, 60, 30)).toBeNull();
+    expect(trimToSentences(B, 100, 30)).toBeNull();
+    expect(trimToSentences(`${A} ${B}`, 100, 80)).toBeNull();
+    expect(trimToSentences('Version 2.5% is up. And that is good for everyone watching this demo today.', 30, 10)).toBe(
+      'Version 2.5% is up.',
     );
-    expect(summarize("await page.getByLabel('Email').press('Control+a');")).toBe('press Control+a in field "Email"');
-    expect(summarize("await page.getByLabel('Email').press(key);")).toBe('press a key in field "Email"');
+  });
+});
+
+describe('code rule', () => {
+  const rules = { minChars: 30, maxChars: 220 };
+
+  it('allows the plain word selector but still flags code talk', () => {
+    expect(hardProblems('We open the date selector to define a timeframe for the report.', rules)).toEqual([]);
+    for (const bad of [
+      'We click the CSS selector for the button and apply it.',
+      'We click the locator for the date range button and apply it.',
+      'We open .btn-ghost and then apply the date range to the report.',
+    ]) {
+      expect(hardProblems(bad, rules).join(' ')).toContain('must not mention code');
+    }
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/ast-outline-press.test.ts` → `1 passed`.
+**Verify:** `npx vitest run tests/ai-trim.test.ts` → `2 passed`.
+
+---
+
+## Prompt 4: tests/narrate-trim.test.ts
+
+**Context:** `narrate` accepts a two-sentence answer that is too long, writes only the first sentence and reports it.
+**Target File:** `tests/narrate-trim.test.ts` (new)
+
+**Change 1:**
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { ChatRequest, ChatResponse, LlmClient } from '../src/ai/llm';
+import { buildDir, writeJson } from '../src/io';
+import { ObserveFileSchema, resolveConfig } from '../src/schemas/index';
+import { specHashOf } from '../src/spec-hash';
+import { narrateDemo } from '../src/stages/narrate';
+
+const A = 'We open the date picker and choose a custom range for September.';
+const B =
+  'This lets us compare how the metrics changed against the previous period, spot SEO trends early, and decide which pages deserve new content or a quick refresh before the next reporting cycle.';
+
+const SPEC = [
+  "import { test, expect } from '../../src/demo-fixture';",
+  '',
+  "test('t', async ({ page, demo }) => {",
+  "  await demo.scene('one', null, { ai: 'Show the dates' });",
+  "  await page.getByRole('button', { name: 'Add' }).click();",
+  '  await demo.end();',
+  '});',
+  '',
+].join('\n');
+
+class LongClient implements LlmClient {
+  calls = 0;
+  async chat(_req: ChatRequest): Promise<ChatResponse> {
+    this.calls++;
+    return { content: JSON.stringify({ narration: `${A} ${B}` }), completionTokens: 60 };
+  }
+}
+
+function makeRoot(): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-trim-'));
+  const specDir = path.join(root, 'demos', 'demo-a');
+  fs.mkdirSync(specDir, { recursive: true });
+  const spec = path.join(specDir, 'demo-a.spec.ts');
+  fs.writeFileSync(spec, SPEC);
+  const dir = buildDir('demo-a', root);
+  fs.mkdirSync(path.join(dir, 'observe'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'observe', '00-one.txt'), 'Report\nAdd');
+  fs.writeFileSync(path.join(dir, 'observe', '01-end.txt'), 'Report\nAdded');
+  const state = (index: number, label: string, name: string) => ({
+    index,
+    label,
+    url: 'http://x/',
+    title: 'T',
+    screenshot: null,
+    text: `observe/${name}.txt`,
+    aria: null,
+    textChars: 5,
+    error: null,
+  });
+  writeJson(path.join(dir, 'observe.json'), ObserveFileSchema, {
+    version: 1,
+    specHash: specHashOf(spec),
+    demo: 'demo-a',
+    viewport: { width: 1280, height: 800 },
+    states: [state(0, 'one', '00-one'), state(1, 'end', '01-end')],
+    scenes: [{ id: 'one', order: 0, narration: null, caption: null, ai: { hint: 'Show the dates' }, before: 0, after: 1 }],
+  });
+  return root;
+}
+
+describe('narrate with an over-long answer', () => {
+  it('cuts it after the last whole sentence that fits, asks only once and says so', async () => {
+    const client = new LongClient();
+    const result = await narrateDemo('demo-a', { root: makeRoot(), config: resolveConfig({}), dryRun: true, client });
+    expect(`${A} ${B}`.length).toBeGreaterThan(220);
+    expect(client.calls).toBe(1);
+    expect(result.rows[0].status).toBe('dry-run');
+    expect(result.rows[0].samples).toEqual([A]);
+    expect(result.rows[0].soft.join(' ')).toContain('cut after the last whole sentence that fits 220');
+  });
+});
+```
+
+**Verify:** `npx vitest run tests/narrate-trim.test.ts` → `1 passed`.
 
 ---
 
 ## Prompt 5: docs/ai.md
 
-**Context:** One more troubleshooting bullet. One edit.
+**Context:** Document the cut and the code rule. One edit.
 **Target File:** `docs/ai.md` (edit)
 
 **Change 1:**
-Identifier: the bullet line that starts `- A warning that names`
-Instruction: add this line directly after it.
+Identifier: the paragraph that starts `The tool rejects (and asks the model again about) narrations`
+Instruction: add this paragraph directly after it (leave a blank line between).
 ```markdown
-- `LLM request ... failed: connect ECONNREFUSED ...`: nothing listens on that address and port (check `baseURL` and that the model server runs). `ECONNRESET`: the server closed the connection, look at its log. `ENOTFOUND`: wrong host name. `timed out after N s`: the model needed longer than `timeoutMs` of that role; a thinking model on a CPU needs several minutes, so set `timeoutMs` (for example 600000) together with `maxTokens`.
+A narration that is too long is not always rejected: when it starts with whole sentences that fit `maxChars`, it is cut after the last whole sentence that fits and a `soft:` note says so (a small model cannot count characters, so asking again rarely helps). If not even the first sentence fits, or what is left is shorter than `minChars`, the model is asked again. The code rule flags `css selector`, `locator`, `nth-child`, `div`, `.class-names` and the characters `{ } < > => ::`; the plain word "selector" is allowed. A style can carry its own limits, for example `styles: { walkthrough: { text: '...', maxChars: 300 } }`.
 ```
 
-**Verify:** `grep -n "timed out after" docs/ai.md` shows the line.
+**Verify:** `grep -n "cut after the last whole sentence" docs/ai.md` shows the line.
 
 ---
 
 ## Review gate (human)
 
-1. `npm run check`: all tests pass. With AI-4-fixes-1 and AI-4-fixes-2 applied, the totals are 82 test files and 447 tests (442 + 4 + 1).
-2. Run the command that failed: `node bin/pdg.js narrate gsc-demo --regenerate pages-intro --thinking --dry-run`. If the first scene fails again, the message now says why (a timeout names `timeoutMs`; a connection problem shows `ECONNREFUSED`, `ECONNRESET` or similar). Paste the message.
-3. `node bin/pdg.js outline gsc-demo`: the `press` lines now name the key.
+1. `npm run check`: all tests pass. With the earlier fixes applied, the totals are 84 test files and 450 tests (447 + 2 + 1).
+2. In `demos/gsc-demo/demo.config.ts` give the style its own limit (the style text stays as it is):
+```ts
+styles: {
+  walkthrough: { text: '<your walkthrough text>', maxChars: 300 },
+},
+```
+3. `node bin/pdg.js narrate gsc-demo --rewrite --samples 3`: all six scenes should now produce text; scenes that were cut show a `soft:` line.
+4. If the narrations read well: `node bin/pdg.js narrate gsc-demo --rewrite` (writes into the spec, check `git diff`), then `node bin/pdg.js run gsc-demo --draft` for the draft video, and send me what you think of it next to your manual version.

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { imageDataUrl } from '../stages/llm-check';
 import type { Brief, FactsResult, Level } from './brief';
-import { exampleVocabulary, hardProblems, softProblems } from './checks';
+import { exampleVocabulary, hardProblems, softProblems, trimToSentences } from './checks';
 import { chatJson, toJsonSchema, type LlmClient } from './llm';
 import { DEFAULT_PROMPT, buildNarrationMessages } from './prompt';
 import { renderTemplate } from './template';
@@ -30,11 +30,19 @@ export async function generateNarration(
   opts: GenerateOptions = {},
 ): Promise<GeneratedNarration> {
   const forServer = z.object({ narration: z.string().min(brief.minChars).max(brief.maxChars * 2) });
-  const validating = z.object({ narration: z.string() }).superRefine((value, ctx) => {
-    for (const problem of hardProblems(value.narration, brief)) {
-      ctx.addIssue({ code: 'custom', message: problem, path: ['narration'] });
-    }
-  });
+  const validating = z
+    .object({ narration: z.string() })
+    .transform((value) => {
+      const cut = trimToSentences(value.narration, brief.maxChars, brief.minChars);
+      return cut === null
+        ? { narration: value.narration, cutFrom: null as number | null }
+        : { narration: cut, cutFrom: value.narration.trim().length as number | null };
+    })
+    .superRefine((value, ctx) => {
+      for (const problem of hardProblems(value.narration, brief)) {
+        ctx.addIssue({ code: 'custom', message: problem, path: ['narration'] });
+      }
+    });
 
   const started = Date.now();
   const result = await chatJson(client, {
@@ -46,11 +54,16 @@ export async function generateNarration(
     settingsPath: opts.settingsPath,
   });
   const narration = result.value.narration.trim();
-  const prompt = brief.prompt ?? DEFAULT_PROMPT;
+  const soft = softProblems(narration, brief, exampleVocabulary((brief.prompt ?? DEFAULT_PROMPT).examples));
+  if (result.value.cutFrom !== null) {
+    soft.unshift(
+      `the answer had ${result.value.cutFrom} characters; it was cut after the last whole sentence that fits ${brief.maxChars}`,
+    );
+  }
   return {
     narration,
     attempts: result.attempts,
-    soft: softProblems(narration, brief, exampleVocabulary(prompt.examples)),
+    soft,
     promptTokens: result.promptTokens,
     completionTokens: result.completionTokens,
     latencyMs: Date.now() - started,
