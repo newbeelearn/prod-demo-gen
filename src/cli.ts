@@ -30,6 +30,8 @@ import { briefDemo } from './stages/brief';
 import { showConfig } from './stages/config-show';
 import { formatNarrate, narrateDemo } from './stages/narrate';
 import { formatPropose, proposeDemo } from './stages/propose';
+import { codegenDemo, formatCodegen } from './stages/codegen';
+import { formatStitch, stitchDemo, stitchModeFromFlags } from './stages/stitch';
 import { evalNarration, listFixtures } from './stages/eval-narration';
 
 const program = new Command();
@@ -375,6 +377,69 @@ program
   .action(async (demo: string, options: { apply?: boolean; dryRun?: boolean }) => {
     console.log(formatPropose(await proposeDemo(demo, { apply: options.apply, dryRun: options.dryRun })));
   });
+
+program
+  .command('stitch <demo> [file]')
+  .description('insert the statements of a Playwright codegen file into the demo spec (default file: .build/<demo>/codegen.ts)')
+  .option('--append', 'insert before demo.end()')
+  .option('--after <scene>', 'insert at the end of that scene')
+  .option('--replace <scene>', 'replace the statements of that scene')
+  .option('--dry-run', 'print the resulting spec and write nothing')
+  .action(
+    async (
+      demo: string,
+      file: string | undefined,
+      options: { append?: boolean; after?: string; replace?: string; dryRun?: boolean },
+    ) => {
+      const result = await stitchDemo(demo, { file, mode: stitchModeFromFlags(options), dryRun: options.dryRun });
+      console.log(options.dryRun && result.text !== null ? result.text : formatStitch(result));
+    },
+  );
+
+program
+  .command('codegen <demo>')
+  .description('record with Playwright codegen (viewport of the demo) and stitch the recording into the demo spec')
+  .option('--url <url>', 'start URL (creates a bare demo when the demo does not exist yet)')
+  .option('--no-stitch', 'only record; leave .build/<demo>/codegen.ts for a manual merge')
+  .option('--append', 'insert before demo.end()')
+  .option('--after <scene>', 'insert at the end of that scene')
+  .option('--replace <scene>', 'replace the statements of that scene')
+  .option('--dry-run', 'show what would be stitched and write nothing')
+  .option('--load-storage <file>', 'start logged in: a storage state file saved by --save-storage')
+  .option('--save-storage <file>', 'save cookies and local storage when the browser closes')
+  .option(
+    '--arg <value>',
+    'extra argument for playwright codegen (repeatable)',
+    (value: string, previous: string[]) => previous.concat([value]),
+    [] as string[],
+  )
+  .action(
+    async (
+      demo: string,
+      options: {
+        url?: string;
+        stitch?: boolean;
+        append?: boolean;
+        after?: string;
+        replace?: string;
+        dryRun?: boolean;
+        loadStorage?: string;
+        saveStorage?: string;
+        arg: string[];
+      },
+    ) => {
+      const result = await codegenDemo(demo, {
+        url: options.url,
+        noStitch: options.stitch === false,
+        mode: stitchModeFromFlags(options),
+        dryRun: options.dryRun,
+        loadStorage: options.loadStorage,
+        saveStorage: options.saveStorage,
+        extra: options.arg,
+      });
+      console.log(formatCodegen(result));
+    },
+  );
 
 program
   .command('doctor')

@@ -67,3 +67,30 @@ export function scaffoldDemo(name: string, url: string, root: string = process.c
   fs.writeFileSync(config, renderConfigTemplate('demo'));
   return [spec, config];
 }
+
+export function bareSpecTemplate(name: string, url: string): string {
+  return [
+    "import { test, expect } from '../../src/demo-fixture';",
+    '',
+    '// DEMO SPEC (bare). Record it with: pdg codegen <name>    then split it into scenes: pdg propose <name> --apply',
+    '// Scene markers: demo.scene(id, narration?, options?). More: docs/spec-reference.md',
+    '',
+    `test('${name}', async ({ page, demo }) => {`,
+    `  await page.goto(${JSON.stringify(url)});`,
+    '  await demo.end();',
+    '});',
+    '',
+  ].join('\n');
+}
+
+export function scaffoldBareDemo(name: string, url: string, root: string = process.cwd()): string[] {
+  assertDemoName(name);
+  const dir = path.join(root, 'demos', name);
+  if (fs.existsSync(dir)) throw new Error(`demos/${name} already exists`);
+  fs.mkdirSync(dir, { recursive: true });
+  const spec = path.join(dir, `${name}.spec.ts`);
+  const config = path.join(dir, 'demo.config.ts');
+  fs.writeFileSync(spec, bareSpecTemplate(name, url));
+  fs.writeFileSync(config, renderConfigTemplate('demo'));
+  return [spec, config];
+}

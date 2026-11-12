@@ -43,3 +43,25 @@ node bin/pdg.js scaffold <demo> --every 5 [--dry-run]
 ```
 
 Inserts silent markers `step-1`, `step-2`, ... before every 5th statement (existing markers reset the count). Fill in the narration afterwards by editing the marker lines.
+
+## Recording and stitching: `pdg codegen` and `pdg stitch`
+
+```
+pdg codegen <demo> --url <url>      # new demo: creates a bare spec, records, stitches the recording in
+pdg codegen <demo>                  # existing demo: records from the page.goto URL of the spec
+pdg codegen <demo> --no-stitch      # record only; the file stays in .build/<demo>/codegen.ts
+pdg stitch <demo> [file]            # stitch a codegen file (default .build/<demo>/codegen.ts), also one you recorded yourself
+```
+
+`pdg codegen` runs Playwright's own `codegen` with `--target=playwright-test`, the viewport of the demo (`video.width` x `video.height`) and the output file `.build/<demo>/codegen.ts`. `--load-storage <file>` starts logged in with a storage state, `--save-storage <file>` saves one when you close the browser, and `--arg <value>` (repeatable) passes anything else to Playwright. Running `npx playwright codegen` yourself and pasting by hand keeps working.
+
+Stitching copies the statements of the recorded test into the spec, exactly as they are (only the indentation is adjusted), and changes nothing else. A recorded `page.goto(...)` is left out when the spec already opens a page. The old spec is saved to `.build/<demo>/spec.before-stitch.ts` first; `--dry-run` prints the result and writes nothing. Where the statements go:
+
+- `--append`: before `await demo.end()` (or the end of the test).
+- `--after <scene>`: at the end of that scene.
+- `--replace <scene>`: replaces the statements of that scene; its marker stays.
+- No flag: a spec without real statements (only `page.goto`, markers, `demo.wait`, `demo.end`) gets the statements appended; otherwise the terminal asks with a numbered list (`q` cancels), and without a terminal the command stops and names the three flags.
+
+`replace` cannot be done safely when the last statement of the scene shares its line with other code; the command says so and changes nothing. `codegen` always starts a fresh browser at the start URL, so re-recording a scene that is deep in the flow means clicking through the earlier steps again (or start logged in with `--load-storage`).
+
+The AI path: `pdg codegen <demo> --url <url>`, `pdg propose <demo> --apply`, `pdg narrate <demo>`, `pdg run <demo>`.
