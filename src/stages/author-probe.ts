@@ -85,7 +85,8 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
   if (config.ai.description) product.push(`About: ${config.ai.description}`);
 
   const open =
-    opts.openPage ?? (await import('../author/browser.js')).openPlaywrightPage;
+    opts.openPage ??
+    (require('../author/browser') as typeof import('../author/browser')).openPlaywrightPage;
   const page = await open(opts.url, {
     width: config.video.width,
     height: config.video.height,
