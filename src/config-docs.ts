@@ -84,6 +84,13 @@ Object.assign(CONFIG_DOCS, {
   'ai.propose.role': 'which model settings pdg propose uses: narration (default) or implementer',
   'ai.propose.maxScenes': 'most scenes pdg propose adds in one run; further proposals are dropped',
   'ai.propose.minStatements': 'fewest steps in a proposed scene; a proposal closer than this to another scene is dropped',
+  'ai.prompt.authorSystem': 'system prompt of pdg author-probe, one line per element',
+  'ai.prompt.author': 'message of pdg author-probe, one line per element; placeholders: {{product}} {{goal}} {{title}} {{url}} {{history}} {{elements}} (empty ones disappear)',
+  'ai.author.role': 'which model settings pdg author-probe uses: narration (default) or implementer',
+  'ai.author.maxElements': 'most page elements shown to the model in one step; the rest is cut',
+  'ai.author.settleMs': 'milliseconds to wait after opening the page and after each action before the next snapshot',
+  'ai.author.maxSteps': 'most steps of pdg author-probe --execute (--steps overrides it)',
+  'ai.author.blockWords': 'an action on an element whose name contains one of these words is not performed unless the goal contains the word',
 });
 
 class Raw {

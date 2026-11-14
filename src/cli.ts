@@ -31,6 +31,7 @@ import { showConfig } from './stages/config-show';
 import { formatNarrate, narrateDemo } from './stages/narrate';
 import { formatPropose, proposeDemo } from './stages/propose';
 import { codegenDemo, formatCodegen } from './stages/codegen';
+import { authorProbe, formatProbe } from './stages/author-probe';
 import { formatStitch, stitchDemo, stitchModeFromFlags } from './stages/stitch';
 import { evalNarration, listFixtures } from './stages/eval-narration';
 
@@ -438,6 +439,45 @@ program
         extra: options.arg,
       });
       console.log(formatCodegen(result));
+    },
+  );
+
+program
+  .command('author-probe <url>')
+  .description('probe: let the model operate a page toward a goal and print what it would do (nothing is written to a spec)')
+  .requiredOption('--goal <text>', 'what the model should achieve on the page')
+  .option('--demo <name>', 'use the settings of demos/<name>/demo.config.ts')
+  .option('--execute', 'really perform the actions and continue until the goal is reached')
+  .option('--steps <n>', 'most steps with --execute (default: ai.author.maxSteps)')
+  .option('--headed', 'show the browser')
+  .option('--load-storage <file>', 'start logged in with a storage state file')
+  .option('--out <file>', 'where to write the details (default: .build/author-probe.json)')
+  .action(
+    async (
+      url: string,
+      options: {
+        goal: string;
+        demo?: string;
+        execute?: boolean;
+        steps?: string;
+        headed?: boolean;
+        loadStorage?: string;
+        out?: string;
+      },
+    ) => {
+      const steps = options.steps === undefined ? undefined : Number.parseInt(options.steps, 10);
+      if (steps !== undefined && !(steps >= 1)) throw new Error('--steps must be a positive number');
+      const result = await authorProbe({
+        url,
+        goal: options.goal,
+        demo: options.demo,
+        execute: options.execute,
+        steps,
+        headed: options.headed,
+        loadStorage: options.loadStorage,
+        out: options.out,
+      });
+      console.log(formatProbe(result));
     },
   );
 

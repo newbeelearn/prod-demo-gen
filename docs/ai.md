@@ -133,6 +133,15 @@ The model reads the statement outline (like `pdg outline`), the product descript
 
 A small model cannot be trusted with numbers, so the tool repairs the answer and prints a `note:` for every repair: steps that do not exist are dropped, the first scene starts at the first step after the page opening, a scene at an existing marker or at the same step as another is dropped, a scene with fewer than `minStatements` steps is merged into its neighbour (its start is dropped; a first scene absorbs the next one instead), ids are made kebab-case and unique, and an empty hint is replaced by the summary of the first step. The model is asked again only when nothing usable is left, and the question names the starts it gave and the valid range; when the spec already has scenes, "no new scenes were proposed" is a valid result and nothing is written. `ai.propose.minStatements` is the main knob for how finely the demo is split: a higher value gives fewer, longer scenes (default 2). Review the result with `git diff` after `--apply`.
 
+## pdg author-probe (experiment)
+
+```
+node bin/pdg.js author-probe <url> --goal "filter the pages by the word tool" --demo <demo>             # one decision, nothing is touched
+node bin/pdg.js author-probe <url> --goal "..." --demo <demo> --execute --steps 8 --headed              # performs the steps
+```
+
+The model sees the AI snapshot of the page as a list of elements (`e12 button "Apply"`), the goal and the steps so far, and answers one action as JSON (`click`, `fill`, `press`, `select`, `check` or `done`); the tool turns it into a Playwright statement. Without `--execute` it stops after the first decision. With `--execute` it performs each action, takes a new snapshot and asks again until `done`, the step limit, the page leaving the site, or three blocked or failed steps in a row. An action on an element whose name contains a word of `ai.author.blockWords` (delete, pay, sign out, ...) is not performed unless the goal contains that word. Logins are not typed: use `--load-storage`. Results are printed and saved to `.build/author-probe.json`. Settings: `ai.prompt.authorSystem`, `ai.prompt.author`, `ai.author.role`, `ai.author.maxElements`, `ai.author.settleMs`, `ai.author.maxSteps`, `ai.author.blockWords`. Elements inside an iframe get an approximate statement.
+
 ## Troubleshooting
 
 - `node bin/pdg.js config-show ai.narration --demo <demo>` prints the settings the AI steps really use (the global config merged with the demo config, API keys masked). Check `extra` and `maxTokens` there.

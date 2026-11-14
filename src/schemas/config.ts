@@ -6,6 +6,9 @@ import {
   DEFAULT_STYLES,
   DEFAULT_SYSTEM_PROMPT,
   DEFAULT_USER_PROMPT,
+  DEFAULT_AUTHOR_PROMPT,
+  DEFAULT_AUTHOR_SYSTEM,
+  DEFAULT_BLOCK_WORDS,
 } from './prompt-defaults';
 import { z } from 'zod';
 
@@ -89,6 +92,8 @@ const PromptSchema = z.object({
   facts: z.array(z.string()).default(DEFAULT_FACTS_PROMPT),
   proposeSystem: z.array(z.string()).default(DEFAULT_PROPOSE_SYSTEM),
   propose: z.array(z.string()).default(DEFAULT_PROPOSE_PROMPT),
+  authorSystem: z.array(z.string()).default(DEFAULT_AUTHOR_SYSTEM),
+  author: z.array(z.string()).default(DEFAULT_AUTHOR_PROMPT),
 });
 
 const AiSchema = z.object({
@@ -105,6 +110,15 @@ const AiSchema = z.object({
     .prefault({}),
   level: z.enum(['steps', 'hint', 'text', 'facts', 'images']).default('text'),
   prompt: PromptSchema.prefault({}),
+  author: z
+    .object({
+      role: z.enum(['narration', 'implementer']).default('narration'),
+      maxElements: z.number().int().min(10).default(80),
+      settleMs: z.number().int().min(0).default(1500),
+      maxSteps: z.number().int().min(1).default(12),
+      blockWords: z.array(z.string()).default(DEFAULT_BLOCK_WORDS),
+    })
+    .prefault({}),
   propose: z
     .object({
       role: z.enum(['narration', 'implementer']).default('narration'),

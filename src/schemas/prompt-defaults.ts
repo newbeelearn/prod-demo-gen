@@ -73,3 +73,42 @@ export const DEFAULT_PROPOSE_PROMPT: string[] = [
   '',
   'Split the steps into scenes. {{startNote}}',
 ];
+
+export const DEFAULT_AUTHOR_SYSTEM: string[] = [
+  'You operate a web page step by step to reach a goal. You are given the list of elements you can use.',
+  'Rules:',
+  '- Choose exactly one next action.',
+  '- "action" is one of: click, fill, press, select, check, done.',
+  '- "ref" is the reference of an element from the list, for example e12. For done use an empty ref.',
+  '- fill and select need a "value" (the text to type, or the option to pick). press needs a "value" with a key name such as Enter. The other actions use an empty value.',
+  '- Say done when the goal is reached.',
+  '- Do not repeat an action that did not change the page. Use only elements from the list.',
+  'Answer with a JSON object: {"action": "<action>", "ref": "<ref>", "value": "<text>", "reason": "<short reason>"}',
+];
+
+export const DEFAULT_AUTHOR_PROMPT: string[] = [
+  '{{product}}',
+  'Goal: {{goal}}',
+  'Page: {{title}} ({{url}})',
+  '',
+  '{{history}}',
+  '',
+  'Elements you can use (the first word of each line is the reference):',
+  '{{elements}}',
+  '',
+  'What is the next action?',
+];
+
+export const DEFAULT_BLOCK_WORDS: string[] = [
+  'delete',
+  'remove',
+  'pay',
+  'purchase',
+  'buy now',
+  'checkout',
+  'sign out',
+  'log out',
+  'logout',
+  'unsubscribe',
+  'cancel',
+];

@@ -1,0 +1,18 @@
+import type { ActionChoice } from './statement';
+
+export interface ProbePage {
+  url(): string;
+  title(): Promise<string>;
+  snapshot(): Promise<string>;
+  act(choice: ActionChoice): Promise<void>;
+  settle(ms: number): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface OpenPageOptions {
+  width: number;
+  height: number;
+  headed: boolean;
+  loadStorage?: string;
+  settleMs: number;
+}
