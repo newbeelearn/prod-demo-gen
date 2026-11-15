@@ -75,13 +75,18 @@ A commented template with every setting: `node bin/pdg.js config-docs --template
 | `ai.prompt.facts` | (2 lines; see config-docs --template) | question to the vision model, one line per element; placeholder: {{goal}} |
 | `ai.prompt.proposeSystem` | (9 lines; see config-docs --template) | system prompt of pdg propose, one line per element; placeholders: {{maxScenes}} {{minStatements}} {{product}} {{existing}} {{outline}} {{startNote}} |
 | `ai.prompt.propose` | (8 lines; see config-docs --template) | message of pdg propose, one line per element; placeholders: {{product}} {{existing}} {{outline}} {{startNote}} {{maxScenes}} {{minStatements}} (empty ones disappear) |
-| `ai.prompt.authorSystem` | (9 lines; see config-docs --template) | system prompt of pdg author-probe, one line per element |
-| `ai.prompt.author` | (10 lines; see config-docs --template) | message of pdg author-probe, one line per element; placeholders: {{product}} {{goal}} {{title}} {{url}} {{history}} {{elements}} (empty ones disappear) |
+| `ai.prompt.authorSystem` | (10 lines; see config-docs --template) | system prompt of pdg author-probe, one line per element |
+| `ai.prompt.author` | (12 lines; see config-docs --template) | message of pdg author-probe, one line per element; placeholders: {{product}} {{goal}} {{plan}} {{title}} {{url}} {{view}} {{history}} {{elements}} (empty ones disappear) |
+| `ai.prompt.authorPlanSystem` | (4 lines; see config-docs --template) | system prompt of the plan step of pdg author-probe, one line per element |
+| `ai.prompt.authorPlan` | (5 lines; see config-docs --template) | message of the plan step, one line per element; placeholders: {{product}} {{goal}} {{title}} {{url}} (empty ones disappear) |
 | `ai.author.role` | `'narration'` | which model settings pdg author-probe uses: narration (default) or implementer |
-| `ai.author.maxElements` | `80` | most page elements shown to the model in one step; the rest is cut |
+| `ai.author.maxElements` | `40` | most elements shown to the model in one step (only elements inside the viewport are offered; the ones that fit the goal and the plan best are kept) |
 | `ai.author.settleMs` | `1500` | milliseconds to wait after opening the page and after each action before the next snapshot |
 | `ai.author.maxSteps` | `12` | most steps of pdg author-probe --execute (--steps overrides it) |
 | `ai.author.blockWords` | (11 lines; see config-docs --template) | an action on an element whose name contains one of these words is not performed unless the goal contains the word |
+| `ai.author.plan` | `true` | let the model write a short plan first and show it at every step (--no-plan switches it off) |
+| `ai.author.vision` | `'off'` | give the model a picture of the page at every step: off (default), screenshot, or marks (screenshot with the numbers of the listed elements drawn on it); needs a model that accepts images |
+| `ai.author.imageQuality` | `60` | JPEG quality, 10 to 100, of the screenshots |
 | `ai.propose.role` | `'narration'` | which model settings pdg propose uses: narration (default) or implementer |
 | `ai.propose.maxScenes` | `12` | most scenes pdg propose adds in one run; further proposals are dropped |
 | `ai.propose.minStatements` | `2` | fewest steps in a proposed scene; a proposal closer than this to another scene is dropped |

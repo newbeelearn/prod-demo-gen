@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { elementsView, frameOf, parseSnapshot } from '../src/author/snapshot';
+import { frameOf, isVisible, parseSnapshot } from '../src/author/snapshot';
 
 const SNAPSHOT = [
   '- generic [ref=e1]:',
@@ -17,11 +17,20 @@ const SNAPSHOT = [
   '  - combobox "Month" [ref=e8]: "8: Aug"',
 ].join('\n');
 
+const BOXED = [
+  '- generic [ref=e1] [box=0,0,1280,800]:',
+  '  - button "Last 30 Days" [ref=e2] [cursor=pointer] [box=100,50,120,32]',
+  '  - button "Below" [ref=e3] [box=100,900,80,30]',
+  '  - iframe [ref=e4] [box=10,200,600,400]:',
+  '    - button "Apply" [ref=f1e1] [box=20,30,60,24]',
+  '  - button "NoBox" [ref=e5]',
+].join('\n');
+
 describe('parseSnapshot', () => {
   it('reads role, name, ref, flags, value and the frame of every line', () => {
     const entries = parseSnapshot(SNAPSHOT);
     const by = (ref: string) => entries.find((e) => e.ref === ref);
-    expect(by('e2')).toMatchObject({ role: 'button', name: 'Last 30 Days', pointer: true, frame: '', value: null });
+    expect(by('e2')).toMatchObject({ role: 'button', name: 'Last 30 Days', pointer: true, frame: '', value: null, box: null });
     expect(by('e3')).toMatchObject({ role: 'textbox', name: 'Queries', value: 'tool' });
     expect(by('e4')?.attrs).toEqual(['checked']);
     expect(by('f1e2')).toMatchObject({ role: 'button', name: 'Apply', frame: 'f1' });
@@ -40,36 +49,21 @@ describe('parseSnapshot', () => {
     expect(frameOf('e12')).toBe('');
     expect(frameOf('f2e5')).toBe('f2');
   });
-});
 
-describe('elementsView', () => {
-  it('lists elements with a reference and headings as context, and skips unnamed generic and iframe elements', () => {
-    const view = elementsView(parseSnapshot(SNAPSHOT), 100);
-    expect(view.text.split('\n')).toEqual([
-      '(heading "GSC Insight")',
-      'e2 button "Last 30 Days"',
-      'e3 textbox "Queries" = "tool"',
-      'e4 checkbox "Compare previous" [checked]',
-      'e5 button "Save: now"',
-      'e6 link "Docs"',
-      'f1e2 button "Apply"',
-      'e8 combobox "Month" = "8: Aug"',
-    ]);
-    expect(view.refs).toEqual(['e2', 'e3', 'e4', 'e5', 'e6', 'f1e2', 'e8']);
-    expect(view).toMatchObject({ shown: 7, total: 7 });
+  it('reads bounding boxes and adds the position of the iframe to elements inside it', () => {
+    const entries = parseSnapshot(BOXED);
+    const by = (ref: string) => entries.find((e) => e.ref === ref)!;
+    expect(by('e2').box).toEqual({ x: 100, y: 50, width: 120, height: 32 });
+    expect(by('f1e1').box).toEqual({ x: 20, y: 30, width: 60, height: 24 });
+    expect(by('f1e1').absBox).toEqual({ x: 30, y: 230, width: 60, height: 24 });
   });
 
-  it('cuts the list and says how many elements are missing', () => {
-    const view = elementsView(parseSnapshot(SNAPSHOT), 3);
-    expect(view.text.split('\n')).toHaveLength(4);
-    expect(view.text).toContain('more elements not shown');
-    expect(view.refs).toEqual(['e2', 'e3']);
-  });
-
-  it('shortens very long names', () => {
-    const long = 'x'.repeat(200);
-    const view = elementsView(parseSnapshot(`- button "${long}" [ref=e1]`), 10);
-    expect(view.text.length).toBeLessThan(120);
-    expect(view.text).toContain('…');
+  it('tells which elements are inside the viewport; an element without a box counts as visible', () => {
+    const entries = parseSnapshot(BOXED);
+    const visible = (ref: string) => isVisible(entries.find((e) => e.ref === ref)!, 1280, 800);
+    expect(visible('e2')).toBe(true);
+    expect(visible('e3')).toBe(false);
+    expect(visible('f1e1')).toBe(true);
+    expect(visible('e5')).toBe(true);
   });
 });

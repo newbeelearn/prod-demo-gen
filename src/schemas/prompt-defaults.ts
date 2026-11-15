@@ -75,28 +75,46 @@ export const DEFAULT_PROPOSE_PROMPT: string[] = [
 ];
 
 export const DEFAULT_AUTHOR_SYSTEM: string[] = [
-  'You operate a web page step by step to reach a goal. You are given the list of elements you can use.',
+  'You operate a web page step by step to reach a goal. You see the elements you can use, numbered in a list.',
   'Rules:',
   '- Choose exactly one next action.',
   '- "action" is one of: click, fill, press, select, check, done.',
-  '- "ref" is the reference of an element from the list, for example e12. For done use an empty ref.',
+  '- "element" is the number of an element from the list. For done use 0.',
   '- fill and select need a "value" (the text to type, or the option to pick). press needs a "value" with a key name such as Enter. The other actions use an empty value.',
-  '- Say done when the goal is reached.',
-  '- Do not repeat an action that did not change the page. Use only elements from the list.',
-  'Answer with a JSON object: {"action": "<action>", "ref": "<ref>", "value": "<text>", "reason": "<short reason>"}',
+  '- Follow the plan in order. Do the first step of the plan that is not done yet.',
+  '- Say done when the whole goal is reached.',
+  '- Do not repeat an action that did not help. Use only elements from the list.',
+  'Answer with a JSON object: {"action": "<action>", "element": <number>, "value": "<text>", "reason": "<short reason>"}',
 ];
 
 export const DEFAULT_AUTHOR_PROMPT: string[] = [
   '{{product}}',
   'Goal: {{goal}}',
+  '{{plan}}',
   'Page: {{title}} ({{url}})',
+  '{{view}}',
   '',
   '{{history}}',
   '',
-  'Elements you can use (the first word of each line is the reference):',
+  'Elements you can use (the number comes first):',
   '{{elements}}',
   '',
   'What is the next action?',
+];
+
+export const DEFAULT_AUTHOR_PLAN_SYSTEM: string[] = [
+  'You plan how to reach a goal on a web page.',
+  'Write 2 to 6 short steps in plain words, in order. Each step is one thing a person does with the mouse or the keyboard, for example "Type tool into the Search Pages box" or "Click the Apply button".',
+  'Use the names of things as they would appear on screen. Do not invent features.',
+  'Answer with a JSON object: {"steps": ["<step>", "<step>"]}',
+];
+
+export const DEFAULT_AUTHOR_PLAN_PROMPT: string[] = [
+  '{{product}}',
+  'Goal: {{goal}}',
+  'Page: {{title}} ({{url}})',
+  '',
+  'Write the steps.',
 ];
 
 export const DEFAULT_BLOCK_WORDS: string[] = [

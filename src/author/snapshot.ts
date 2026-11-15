@@ -1,3 +1,10 @@
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface SnapshotEntry {
   index: number;
   depth: number;
@@ -8,11 +15,13 @@ export interface SnapshotEntry {
   attrs: string[];
   pointer: boolean;
   value: string | null;
+  box: Box | null;
+  absBox: Box | null;
 }
 
 const LINE = /^(\s*)- (.*)$/;
 const KEY = /^([a-zA-Z][\w-]*)(?: ("(?:[^"\\]|\\.)*"))?((?: \[[^\]]*\])*)$/;
-const FLAGS = ['checked', 'disabled', 'expanded', 'selected', 'pressed', 'active'];
+export const FLAGS = ['checked', 'disabled', 'expanded', 'selected', 'pressed', 'active'];
 
 export function frameOf(ref: string): string {
   const match = /^(f\d+)e\d+$/.exec(ref);
@@ -52,8 +61,16 @@ function unquoteValue(text: string): string {
   return text;
 }
 
+function parseBox(text: string | undefined): Box | null {
+  if (text === undefined) return null;
+  const parts = text.split(',').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return null;
+  return { x: parts[0], y: parts[1], width: parts[2], height: parts[3] };
+}
+
 export function parseSnapshot(text: string): SnapshotEntry[] {
   const entries: SnapshotEntry[] = [];
+  const stack: SnapshotEntry[] = [];
   for (const line of text.split('\n')) {
     const match = LINE.exec(line);
     if (match === null) continue;
@@ -63,9 +80,11 @@ export function parseSnapshot(text: string): SnapshotEntry[] {
     const attrs: string[] = [];
     let ref: string | null = null;
     let pointer = false;
+    let box: Box | null = null;
     for (const attr of parts[3].matchAll(/\[([^\]=]+)(?:=([^\]]*))?\]/g)) {
       if (attr[1] === 'ref') ref = attr[2] ?? null;
       else if (attr[1] === 'cursor') pointer = attr[2] === 'pointer';
+      else if (attr[1] === 'box') box = parseBox(attr[2]);
       else if (attr[1] === 'level') attrs.push(`level=${attr[2]}`);
       else if (FLAGS.includes(attr[1])) attrs.push(attr[1]);
     }
@@ -77,9 +96,19 @@ export function parseSnapshot(text: string): SnapshotEntry[] {
         name = parts[2].slice(1, -1);
       }
     }
-    entries.push({
+    const depth = Math.floor(match[1].length / 2);
+    stack.length = depth;
+    let absBox: Box | null = box;
+    if (box !== null) {
+      for (const ancestor of stack) {
+        if (ancestor !== undefined && ancestor.role === 'iframe' && ancestor.box !== null) {
+          absBox = { ...absBox!, x: absBox!.x + ancestor.box.x, y: absBox!.y + ancestor.box.y };
+        }
+      }
+    }
+    const entry: SnapshotEntry = {
       index: entries.length,
-      depth: Math.floor(match[1].length / 2),
+      depth,
       role: parts[1],
       name,
       ref,
@@ -87,44 +116,17 @@ export function parseSnapshot(text: string): SnapshotEntry[] {
       attrs,
       pointer,
       value: after.startsWith(': ') ? unquoteValue(after.slice(2)) : null,
-    });
+      box,
+      absBox,
+    };
+    entries.push(entry);
+    stack[depth] = entry;
   }
   return entries;
 }
 
-const CONTEXT_ROLES = ['heading', 'dialog', 'alertdialog', 'tabpanel'];
-
-function shorten(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
-}
-
-export interface ElementsView {
-  text: string;
-  refs: string[];
-  shown: number;
-  total: number;
-}
-
-export function elementsView(entries: SnapshotEntry[], maxElements: number): ElementsView {
-  const lines: string[] = [];
-  const refs: string[] = [];
-  let total = 0;
-  for (const entry of entries) {
-    const isRef = entry.ref !== null;
-    if (isRef && entry.name === '' && (entry.role === 'generic' || entry.role === 'iframe')) continue;
-    if (!isRef && !CONTEXT_ROLES.includes(entry.role)) continue;
-    total++;
-    if (lines.length >= maxElements) continue;
-    const name = entry.name === '' ? '' : ` "${shorten(entry.name, 80)}"`;
-    if (isRef) {
-      const flags = entry.attrs.filter((a) => FLAGS.includes(a)).map((a) => ` [${a}]`).join('');
-      const value = entry.value !== null && entry.value !== '' ? ` = "${shorten(entry.value, 60)}"` : '';
-      lines.push(`${entry.ref} ${entry.role}${name}${flags}${value}`);
-      refs.push(entry.ref as string);
-    } else {
-      lines.push(`(${entry.role}${name})`);
-    }
-  }
-  if (total > lines.length) lines.push(`... (${total - lines.length} more elements not shown)`);
-  return { text: lines.join('\n'), refs, shown: refs.length, total: total - entries.filter((e) => e.ref === null && CONTEXT_ROLES.includes(e.role)).length };
+export function isVisible(entry: SnapshotEntry, width: number, height: number): boolean {
+  const box = entry.absBox;
+  if (box === null) return true;
+  return box.width > 0 && box.height > 0 && box.x < width && box.y < height && box.x + box.width > 0 && box.y + box.height > 0;
 }

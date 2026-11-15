@@ -450,6 +450,8 @@ program
   .option('--execute', 'really perform the actions and continue until the goal is reached')
   .option('--steps <n>', 'most steps with --execute (default: ai.author.maxSteps)')
   .option('--headed', 'show the browser')
+  .option('--vision <mode>', 'give the model a picture of the page: off, screenshot or marks (numbered boxes); default: ai.author.vision')
+  .option('--no-plan', 'do not let the model write a plan first')
   .option('--load-storage <file>', 'start logged in with a storage state file')
   .option('--out <file>', 'where to write the details (default: .build/author-probe.json)')
   .action(
@@ -460,6 +462,8 @@ program
         demo?: string;
         execute?: boolean;
         steps?: string;
+        vision?: string;
+        plan?: boolean;
         headed?: boolean;
         loadStorage?: string;
         out?: string;
@@ -467,11 +471,16 @@ program
     ) => {
       const steps = options.steps === undefined ? undefined : Number.parseInt(options.steps, 10);
       if (steps !== undefined && !(steps >= 1)) throw new Error('--steps must be a positive number');
+      if (options.vision !== undefined && !['off', 'screenshot', 'marks'].includes(options.vision)) {
+        throw new Error('--vision must be off, screenshot or marks');
+      }
       const result = await authorProbe({
         url,
         goal: options.goal,
         demo: options.demo,
         execute: options.execute,
+        vision: options.vision as 'off' | 'screenshot' | 'marks' | undefined,
+        plan: options.plan === false ? false : undefined,
         steps,
         headed: options.headed,
         loadStorage: options.loadStorage,

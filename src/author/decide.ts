@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { chatJson, toJsonSchema, type LlmClient } from '../ai/llm';
+import { chatJson, toJsonSchema, type ChatMessage, type LlmClient } from '../ai/llm';
 import { renderTemplate } from '../ai/template';
-import { elementsView, type SnapshotEntry } from './snapshot';
+import type { CandidateView } from './candidates';
 import { allowedRoles, roleAllows, type ActionChoice, type AuthorAction } from './statement';
 
 export interface AuthorDecision {
   action: AuthorAction | 'done';
+  element: number;
   ref: string;
   value: string;
   reason: string;
@@ -16,12 +17,14 @@ export interface DecideInput {
   url: string;
   title: string;
   product: string;
+  plan: string[];
   history: string[];
-  entries: SnapshotEntry[];
-  maxElements: number;
+  view: CandidateView;
+  image: string | null;
+  imageNote: string;
+  recent: ActionChoice[];
   system: string[];
   user: string[];
-  previous: { choice: ActionChoice; changed: boolean } | null;
 }
 
 export interface DecideResult {
@@ -30,44 +33,44 @@ export interface DecideResult {
   promptTokens: number;
   completionTokens: number;
   reasoning: string;
-  elementsText: string;
-  shown: number;
-  total: number;
 }
 
 const ACTIONS = ['click', 'fill', 'press', 'select', 'check', 'done'] as const;
 
-export function authorVars(input: DecideInput, elementsText: string): Record<string, string> {
+export function authorVars(input: DecideInput): Record<string, string> {
   return {
     product: input.product,
     goal: input.goal,
     title: input.title,
     url: input.url,
+    plan: input.plan.length > 0 ? `Plan:\n${input.plan.map((step, i) => `${i + 1}. ${step}`).join('\n')}` : '',
+    view: input.image !== null ? input.imageNote : '',
     history: input.history.length > 0 ? `Steps so far:\n${input.history.slice(-8).join('\n')}` : '',
-    elements: elementsText,
+    elements: input.view.text,
   };
 }
+
+const same = (a: ActionChoice, b: ActionChoice): boolean => a.action === b.action && a.ref === b.ref && a.value === b.value;
 
 export async function decideNext(
   client: LlmClient,
   input: DecideInput,
   opts: { retries?: number; settingsPath?: string } = {},
 ): Promise<DecideResult> {
-  const view = elementsView(input.entries, input.maxElements);
-  const vars = authorVars(input, view.text);
+  const vars = authorVars(input);
   const system = renderTemplate(input.system, vars, 'ai.prompt.authorSystem');
-  const user = renderTemplate(input.user, vars, 'ai.prompt.author');
-  const byRef = new Map(input.entries.filter((e) => e.ref !== null).map((e) => [e.ref as string, e]));
-  const shown = new Set(view.refs);
+  const text = renderTemplate(input.user, vars, 'ai.prompt.author');
+  const byNumber = new Map(input.view.candidates.map((c) => [c.n, c.entry]));
+  const numbers = input.view.candidates.map((c) => c.n);
 
   const forServer = z.object({
     action: z.enum(ACTIONS),
-    ref: z.string(),
+    element: z.number().int().min(0).max(Math.max(numbers.length, 1)),
     value: z.string(),
     reason: z.string(),
   });
   const validating = z
-    .object({ action: z.string(), ref: z.string(), value: z.string(), reason: z.string() })
+    .object({ action: z.string(), element: z.number(), value: z.string(), reason: z.string() })
     .superRefine((d, ctx) => {
       const problem = (message: string): void => ctx.addIssue({ code: 'custom', message, path: ['action'] });
       if (!(ACTIONS as readonly string[]).includes(d.action)) {
@@ -76,30 +79,39 @@ export async function decideNext(
       }
       if (d.action === 'done') return;
       const action = d.action as AuthorAction;
-      const entry = byRef.get(d.ref);
-      if (entry === undefined || !shown.has(d.ref)) {
-        problem(`ref "${d.ref}" is not in the list; use one of: ${view.refs.slice(0, 30).join(', ')}`);
+      const entry = byNumber.get(d.element);
+      if (entry === undefined) {
+        problem(`element ${d.element} is not in the list; use a number from 1 to ${numbers.length}`);
         return;
       }
       if (!roleAllows(action, entry.role)) {
-        problem(`${action} cannot be used on a ${entry.role}; ${action} works on: ${(allowedRoles(action) ?? []).join(', ')}`);
+        problem(`${action} cannot be used on a ${entry.role} (element ${d.element}); ${action} works on: ${(allowedRoles(action) ?? []).join(', ')}`);
         return;
       }
       if ((action === 'fill' || action === 'select' || action === 'press') && d.value.trim() === '') {
         problem(`${action} needs a non-empty value`);
         return;
       }
-      const prev = input.previous;
-      if (prev !== null && !prev.changed && prev.choice.action === action && prev.choice.ref === d.ref && prev.choice.value === d.value) {
-        problem('this action was just done and the page did not change; choose another action or say done');
-      }
+      const choice: ActionChoice = { action, ref: entry.ref as string, value: d.value };
+      const times = input.recent.filter((r) => same(r, choice)).length;
+      if (times >= 2) problem(`this exact action was already done ${times} times; choose another element, do the next step of the plan, or say done`);
     });
 
+  const messages: ChatMessage[] = [
+    { role: 'system', content: system },
+    {
+      role: 'user',
+      content:
+        input.image === null
+          ? text
+          : [
+              { type: 'image_url', image_url: { url: input.image } },
+              { type: 'text', text },
+            ],
+    },
+  ];
   const result = await chatJson(client, {
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
+    messages,
     schema: validating,
     jsonSchema: toJsonSchema(forServer),
     name: 'action',
@@ -107,14 +119,18 @@ export async function decideNext(
     settingsPath: opts.settingsPath,
   });
   const d = result.value;
+  const entry = byNumber.get(d.element);
   return {
-    decision: { action: d.action as AuthorAction | 'done', ref: d.ref, value: d.value, reason: d.reason },
+    decision: {
+      action: d.action as AuthorAction | 'done',
+      element: d.element,
+      ref: d.action === 'done' || entry === undefined ? '' : (entry.ref as string),
+      value: d.value,
+      reason: d.reason,
+    },
     attempts: result.attempts,
     promptTokens: result.promptTokens,
     completionTokens: result.completionTokens,
     reasoning: result.reasoning,
-    elementsText: view.text,
-    shown: view.shown,
-    total: view.total,
   };
 }
