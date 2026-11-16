@@ -20,7 +20,7 @@ export function wordsOf(text: string): string[] {
 }
 
 export function relevance(entry: SnapshotEntry, goalWords: Set<string>): number {
-  const words = new Set(wordsOf(`${entry.name} ${entry.value ?? ''}`));
+  const words = new Set(wordsOf(`${entry.label} ${entry.value ?? ''}`));
   let score = 0;
   for (const word of words) if (goalWords.has(word)) score += 2;
   if (['textbox', 'searchbox', 'combobox'].includes(entry.role) && FILL_WORDS.some((w) => goalWords.has(w))) score += 1;
@@ -28,8 +28,19 @@ export function relevance(entry: SnapshotEntry, goalWords: Set<string>): number 
   return score;
 }
 
+export const TARGET_ROLES = [
+  'button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'listbox', 'option',
+  'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'spinbutton', 'slider', 'treeitem', 'cell', 'gridcell', 'row',
+];
+const NEEDS_POINTER = ['cell', 'gridcell', 'row'];
+
 export function isUsable(entry: SnapshotEntry): boolean {
-  return entry.ref !== null && entry.name.trim() !== '';
+  return (
+    entry.ref !== null &&
+    entry.label.trim() !== '' &&
+    TARGET_ROLES.includes(entry.role) &&
+    (!NEEDS_POINTER.includes(entry.role) || entry.pointer)
+  );
 }
 
 function shorten(text: string, max: number): string {
@@ -37,7 +48,7 @@ function shorten(text: string, max: number): string {
 }
 
 export function describeElement(entry: SnapshotEntry): string {
-  const name = entry.name === '' ? '' : ` "${shorten(entry.name, 80)}"`;
+  const name = entry.label === '' ? '' : ` "${shorten(entry.label, 80)}"`;
   const flags = entry.attrs.filter((a) => FLAGS.includes(a)).map((a) => ` [${a}]`).join('');
   const value = entry.value !== null && entry.value !== '' ? ` = "${shorten(entry.value, 60)}"` : '';
   return `${entry.role}${name}${flags}${value}`;

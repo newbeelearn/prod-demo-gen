@@ -48,3 +48,29 @@ describe('relevance', () => {
     expect(relevance(button, goal)).toBe(0);
   });
 });
+
+describe('which elements are offered', () => {
+  it('offers interactive roles only: no headings or column headers, cells only when they are clickable', () => {
+    const entries = parseSnapshot(
+      [
+        '- heading "Pages" [level=3] [ref=e1]',
+        '- columnheader "Clicks" [ref=e2]',
+        '- cell "United States" [ref=e3]',
+        '- cell "Germany" [ref=e4] [cursor=pointer]',
+        '- link "Docs" [ref=e5] [cursor=pointer]',
+        '- generic [ref=e6] [cursor=pointer]: E',
+        '- tab "Overview" [ref=e7]',
+      ].join('\n'),
+    );
+    const view = buildVocabulary(entries, viewport, '', 40);
+    expect(view.text.split('\n')).toEqual(['cell "Germany"', 'link "Docs"', 'tab "Overview"']);
+  });
+
+  it('lists fields by placeholder or by a numbered label', () => {
+    const entries = parseSnapshot(
+      ['- textbox [ref=e1]:', '  - /placeholder: Search Pages...', '- combobox [ref=e2]: "8"', '- button [ref=e3]'].join('\n'),
+    );
+    const view = buildVocabulary(entries, viewport, 'search pages', 40);
+    expect(view.text.split('\n')).toEqual(['textbox "Search Pages..."', 'combobox "combobox 1" = "8"']);
+  });
+});

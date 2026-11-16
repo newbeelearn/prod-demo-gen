@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { matchScore, resolveTarget, suggestNames } from '../src/author/resolve';
+import { matchScore, parseTarget, resolveTarget, suggestNames } from '../src/author/resolve';
 import { parseSnapshot } from '../src/author/snapshot';
 
 const viewport = { width: 1280, height: 800 };
@@ -57,5 +57,22 @@ describe('suggestNames', () => {
     expect(suggestNames(entries, 'fill', 'search', 2)).toEqual(['Search Pages...', 'Queries Search...']);
     expect(suggestNames(entries, 'click', 'apply', 3)[0]).toBe('Apply');
     expect(suggestNames(entries, 'click', 'apply', 10).filter((n) => n === 'Apply')).toHaveLength(1);
+  });
+});
+
+describe('targets copied from the list', () => {
+  it('takes the name out of a copied line and remembers the role', () => {
+    expect(parseTarget('checkbox "Compare previous"')).toEqual({ name: 'Compare previous', roles: ['checkbox', 'switch'] });
+    expect(parseTarget(`"checkbox 'Compare previous'"`)).toEqual({ name: 'Compare previous', roles: ['checkbox', 'switch'] });
+    expect(parseTarget('input "Start Date"')).toEqual({ name: 'Start Date', roles: ['textbox', 'searchbox', 'spinbutton'] });
+    expect(parseTarget('Search Pages...')).toEqual({ name: 'Search Pages...', roles: null });
+    expect(parseTarget('"Apply"')).toEqual({ name: 'Apply', roles: null });
+    expect(parseTarget('Save "now"')).toEqual({ name: 'Save "now"', roles: null });
+  });
+
+  it('resolves a copied line, prefers the named role, and falls back when that role has no match', () => {
+    expect(ref('check', 'checkbox "Compare previous"')).toBe('e5');
+    expect(ref('click', 'button "Apply"')).toBe('e2');
+    expect(ref('click', 'textbox "Last 30 Days"')).toBe('e1');
   });
 });

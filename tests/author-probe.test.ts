@@ -70,7 +70,7 @@ const S3 = `${S2}\n- text: More`;
 
 const config = resolveConfig({ ai: { title: 'GSC', description: 'Explore search data', author: { settleMs: 0 } } });
 const step = (action: string, target: string, value = '') => ({ action, target, value });
-const answer = (steps: unknown[], done = false) => ({ done, steps, reason: 'r' });
+const answer = (steps: unknown[], done = false) => ({ done, steps });
 const opts = (page: FakePage, client: LlmClient, extra: Record<string, unknown> = {}) => ({
   url: 'http://app.test/',
   goal: 'filter the pages by tool',
@@ -214,5 +214,48 @@ describe('authorProbe', () => {
     expect(fs.existsSync(file)).toBe(true);
     expect(result.asks[0].image).toBe(file);
     expect(formatProbe(result)).toContain('screenshot: ');
+  });
+
+  it('tells the model which new elements a step made appear', async () => {
+    const page = new FakePage([S0, S1, S2]);
+    const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), answer([], true)]);
+    const result = await authorProbe(opts(page, client, { execute: true }));
+    expect(result.steps[0].appeared).toEqual(['button "Apply"']);
+    expect(String(client.requests[1].messages[1].content)).toContain(
+      '1. click button "Last 30 Days" -> the page changed; new elements: button "Apply"',
+    );
+    expect(formatProbe(result)).toContain('new: button "Apply"');
+  });
+
+  it('a field without a name is offered by its placeholder and written with getByPlaceholder', async () => {
+    const snap = ['- button "Page Filters" [ref=e1] [cursor=pointer]', '- textbox [ref=e2]:', '  - /placeholder: Search Pages...'].join('\n');
+    const client = new ScriptedClient([answer([step('fill', 'textbox "Search Pages..."', 'tool'), step('press', 'Search Pages', 'Enter')])]);
+    const result = await authorProbe(opts(new FakePage([snap]), client));
+    expect(result.firstElements).toContain('textbox "Search Pages..."');
+    expect(result.steps.map((s) => s.statement)).toEqual([
+      "await page.getByPlaceholder('Search Pages...').fill('tool');",
+      "await page.getByPlaceholder('Search Pages...').press('Enter');",
+    ]);
+  });
+
+  it('writes the statements that worked as a codegen file for pdg stitch', async () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-probe-')), 'codegen.ts');
+    const page = new FakePage([S0, S1, S2]);
+    const client = new ScriptedClient([answer([step('click', 'Last 30 Days'), step('fill', 'Search Pages', 'tool')]), answer([], true)]);
+    const result = await authorProbe(opts(page, client, { execute: true, codegen: file }));
+    expect(fs.readFileSync(file, 'utf8')).toBe(
+      [
+        "import { test, expect } from '@playwright/test';",
+        '',
+        "test('test', async ({ page }) => {",
+        '  await page.goto("http://app.test/");',
+        "  await page.getByRole('button', { name: 'Last 30 Days' }).click();",
+        "  await page.getByRole('textbox', { name: 'Search Pages...' }).fill('tool');",
+        '});',
+        '',
+      ].join('\n'),
+    );
+    expect(result.codegenFile).toBe(file);
+    expect(formatProbe(result)).toContain('codegen file: ');
   });
 });

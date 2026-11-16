@@ -82,8 +82,9 @@ export const DEFAULT_AUTHOR_SYSTEM: string[] = [
   '- "target" is the name of the element, copied from the list (for example Search Pages... or Apply).',
   '- fill and select need a "value" (the text to type, or the option to pick). press needs a "value" with a key name such as Enter. The other actions use an empty value.',
   '- Do not repeat steps that are already done. Use only elements from the list.',
+  '- The steps so far show what each step changed, including the new elements that appeared; use them.',
   '- When the whole goal is reached, answer with done true and no steps.',
-  'Answer with a JSON object: {"done": false, "steps": [{"action": "<action>", "target": "<name>", "value": "<text>"}], "reason": "<short reason>"}',
+  'Answer with a JSON object: {"done": false, "steps": [{"action": "<action>", "target": "<name>", "value": "<text>"}]}',
 ];
 
 export const DEFAULT_AUTHOR_PROMPT: string[] = [

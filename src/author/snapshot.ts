@@ -17,11 +17,14 @@ export interface SnapshotEntry {
   value: string | null;
   box: Box | null;
   absBox: Box | null;
+  placeholder: string | null;
+  label: string;
 }
 
 const LINE = /^(\s*)- (.*)$/;
 const KEY = /^([a-zA-Z][\w-]*)(?: ("(?:[^"\\]|\\.)*"))?((?: \[[^\]]*\])*)$/;
 export const FLAGS = ['checked', 'disabled', 'expanded', 'selected', 'pressed', 'active'];
+export const INPUT_ROLES = ['textbox', 'searchbox', 'combobox', 'spinbutton', 'checkbox', 'radio', 'switch', 'slider', 'listbox'];
 
 export function frameOf(ref: string): string {
   const match = /^(f\d+)e\d+$/.exec(ref);
@@ -75,6 +78,11 @@ export function parseSnapshot(text: string): SnapshotEntry[] {
     const match = LINE.exec(line);
     if (match === null) continue;
     const { key, after } = splitKey(match[2]);
+    if (key === '/placeholder') {
+      const owner = stack[Math.floor(match[1].length / 2) - 1];
+      if (owner !== undefined && after.startsWith(': ')) owner.placeholder = unquoteValue(after.slice(2));
+      continue;
+    }
     const parts = KEY.exec(key);
     if (parts === null) continue;
     const attrs: string[] = [];
@@ -118,9 +126,21 @@ export function parseSnapshot(text: string): SnapshotEntry[] {
       value: after.startsWith(': ') ? unquoteValue(after.slice(2)) : null,
       box,
       absBox,
+      placeholder: null,
+      label: '',
     };
     entries.push(entry);
     stack[depth] = entry;
+  }
+  const unnamed = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.name !== '') entry.label = entry.name;
+    else if (entry.placeholder !== null) entry.label = entry.placeholder;
+    else if (entry.ref !== null && INPUT_ROLES.includes(entry.role)) {
+      const k = (unnamed.get(entry.role) ?? 0) + 1;
+      unnamed.set(entry.role, k);
+      entry.label = `${entry.role} ${k}`;
+    }
   }
   return entries;
 }

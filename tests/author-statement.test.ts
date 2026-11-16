@@ -70,4 +70,28 @@ describe('roles and words', () => {
     expect(describeChoice({ action: 'press', ref: 'e4', value: 'Enter' }, entry)).toBe('press Enter in textbox "Search Pages..."');
     expect(describeChoice({ action: 'click', ref: 'e2', value: '' }, undefined)).toBe('click e2');
   });
+
+  it('uses getByPlaceholder for a field without a name, and the role with nth for a field without anything', () => {
+    const fields = parseSnapshot(
+      [
+        '- textbox [ref=e1]:',
+        '  - /placeholder: Search Pages...',
+        '- textbox [ref=e2]:',
+        '  - /placeholder: Queries Search...',
+        '- combobox [ref=e3]: "8"',
+        '- combobox [ref=e4]: "2026"',
+      ].join('\n'),
+    );
+    expect(statementFor({ action: 'fill', ref: 'e1', value: 'tool' }, fields)?.text).toBe(
+      "await page.getByPlaceholder('Search Pages...').fill('tool');",
+    );
+    expect(statementFor({ action: 'select', ref: 'e4', value: '2026' }, fields)?.text).toBe(
+      "await page.getByRole('combobox').nth(1).selectOption('2026');",
+    );
+    const same = parseSnapshot(['- textbox [ref=e1]:', '  - /placeholder: Search', '- textbox [ref=e2]:', '  - /placeholder: Search'].join('\n'));
+    expect(statementFor({ action: 'press', ref: 'e2', value: 'Enter' }, same)?.text).toBe(
+      "await page.getByPlaceholder('Search').nth(1).press('Enter');",
+    );
+    expect(describeChoice({ action: 'fill', ref: 'e1', value: 'tool' }, fields[0])).toBe('fill textbox "Search Pages..." with "tool"');
+  });
 });

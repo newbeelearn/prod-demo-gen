@@ -32,7 +32,7 @@ import { formatNarrate, narrateDemo } from './stages/narrate';
 import { formatPropose, proposeDemo } from './stages/propose';
 import { codegenDemo, formatCodegen } from './stages/codegen';
 import { authorProbe, formatProbe } from './stages/author-probe';
-import { formatStitch, stitchDemo, stitchModeFromFlags } from './stages/stitch';
+import { formatStitch, recordedFileOf, stitchDemo, stitchModeFromFlags } from './stages/stitch';
 import { evalNarration, listFixtures } from './stages/eval-narration';
 
 const program = new Command();
@@ -451,6 +451,7 @@ program
   .option('--steps <n>', 'most steps with --execute (default: ai.author.maxSteps)')
   .option('--headed', 'show the browser')
   .option('--vision <mode>', 'give the model a screenshot of the page: off or screenshot; default: ai.author.vision')
+  .option('--codegen', 'write the statements that worked to .build/<demo>/codegen.ts (needs --demo); insert them with pdg stitch')
   .option('--load-storage <file>', 'start logged in with a storage state file')
   .option('--out <file>', 'where to write the details (default: .build/author-probe.json)')
   .action(
@@ -462,6 +463,7 @@ program
         execute?: boolean;
         steps?: string;
         vision?: string;
+        codegen?: boolean;
         headed?: boolean;
         loadStorage?: string;
         out?: string;
@@ -469,6 +471,7 @@ program
     ) => {
       const steps = options.steps === undefined ? undefined : Number.parseInt(options.steps, 10);
       if (steps !== undefined && !(steps >= 1)) throw new Error('--steps must be a positive number');
+      if (options.codegen === true && options.demo === undefined) throw new Error('--codegen needs --demo <name>');
       if (options.vision !== undefined && !['off', 'screenshot'].includes(options.vision)) {
         throw new Error('--vision must be off or screenshot');
       }
@@ -478,6 +481,7 @@ program
         demo: options.demo,
         execute: options.execute,
         vision: options.vision as 'off' | 'screenshot' | undefined,
+        codegen: options.codegen === true && options.demo !== undefined ? recordedFileOf(options.demo) : undefined,
         steps,
         headed: options.headed,
         loadStorage: options.loadStorage,

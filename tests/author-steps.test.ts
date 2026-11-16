@@ -41,14 +41,14 @@ function input(over: Partial<StepsInput> = {}): StepsInput {
 }
 
 const step = (action: string, target: string, value = '') => ({ action, target, value });
-const answer = (steps: unknown[], done = false) => ({ done, steps, reason: 'because' });
+const answer = (steps: unknown[], done = false) => ({ done, steps });
 const lastOf = (req: ChatRequest): string => String(req.messages[req.messages.length - 1].content);
 
 describe('decideSteps', () => {
   it('builds the prompts from the settings and returns the steps', async () => {
     const client = new ScriptedClient([answer([step('fill', 'Search Pages', 'tool'), step('press', 'Search Pages', 'Enter')])]);
     const result = await decideSteps(client, input({ history: ['1. click button "Last 30 Days" -> the page changed'] }));
-    expect(result).toMatchObject({ done: false, attempts: 1, reason: 'because' });
+    expect(result).toMatchObject({ done: false, attempts: 1 });
     expect(result.steps).toEqual([step('fill', 'Search Pages', 'tool'), step('press', 'Search Pages', 'Enter')]);
     const [system, user] = client.requests[0].messages;
     expect(String(system.content)).toContain('You operate a web page to reach a goal');

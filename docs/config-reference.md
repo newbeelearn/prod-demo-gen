@@ -75,7 +75,7 @@ A commented template with every setting: `node bin/pdg.js config-docs --template
 | `ai.prompt.facts` | (2 lines; see config-docs --template) | question to the vision model, one line per element; placeholder: {{goal}} |
 | `ai.prompt.proposeSystem` | (9 lines; see config-docs --template) | system prompt of pdg propose, one line per element; placeholders: {{maxScenes}} {{minStatements}} {{product}} {{existing}} {{outline}} {{startNote}} |
 | `ai.prompt.propose` | (8 lines; see config-docs --template) | message of pdg propose, one line per element; placeholders: {{product}} {{existing}} {{outline}} {{startNote}} {{maxScenes}} {{minStatements}} (empty ones disappear) |
-| `ai.prompt.authorSystem` | (9 lines; see config-docs --template) | system prompt of pdg author-probe, one line per element |
+| `ai.prompt.authorSystem` | (10 lines; see config-docs --template) | system prompt of pdg author-probe, one line per element |
 | `ai.prompt.author` | (11 lines; see config-docs --template) | message of pdg author-probe, one line per element; placeholders: {{product}} {{goal}} {{title}} {{url}} {{view}} {{history}} {{elements}} (empty ones disappear) |
 | `ai.author.role` | `'narration'` | which model settings pdg author-probe uses: narration (default) or implementer |
 | `ai.author.maxElements` | `40` | most elements listed to the model in one step; all named elements of the page are candidates, the ones that fit the goal best come first, those in the visible part get a small bonus |

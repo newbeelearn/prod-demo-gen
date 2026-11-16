@@ -66,4 +66,19 @@ describe('parseSnapshot', () => {
     expect(visible('f1e1')).toBe(true);
     expect(visible('e5')).toBe(true);
   });
+
+  it('uses the placeholder of an unnamed field as its label', () => {
+    const entries = parseSnapshot(
+      ['- textbox [ref=e113] [box=673,809,571,30]:', '  - /placeholder: Search Pages...', '- button "Go" [ref=e114]'].join('\n'),
+    );
+    expect(entries.find((e) => e.ref === 'e113')).toMatchObject({ name: '', placeholder: 'Search Pages...', label: 'Search Pages...' });
+    expect(entries.find((e) => e.ref === 'e114')).toMatchObject({ placeholder: null, label: 'Go' });
+  });
+
+  it('numbers unnamed fields by role and leaves unnamed buttons without a label', () => {
+    const entries = parseSnapshot(
+      ['- combobox [ref=e1]: "8"', '- combobox [ref=e2]: "2026"', '- textbox [ref=e3]', '- button [ref=e4]'].join('\n'),
+    );
+    expect(entries.map((e) => e.label)).toEqual(['combobox 1', 'combobox 2', 'textbox 1', '']);
+  });
 });

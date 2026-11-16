@@ -29,7 +29,6 @@ export interface StepsInput {
 export interface StepsResult {
   done: boolean;
   steps: PlannedStep[];
-  reason: string;
   attempts: number;
   promptTokens: number;
   completionTokens: number;
@@ -62,13 +61,11 @@ export async function decideSteps(
   const forServer = z.object({
     done: z.boolean(),
     steps: z.array(z.object({ action: z.enum(ACTIONS), target: z.string(), value: z.string() })).max(4),
-    reason: z.string(),
   });
   const validating = z
     .object({
       done: z.boolean(),
       steps: z.array(z.object({ action: z.string(), target: z.string(), value: z.string() })),
-      reason: z.string(),
     })
     .superRefine((d, ctx) => {
       if (d.done) return;
@@ -130,7 +127,6 @@ export async function decideSteps(
   return {
     done: d.done,
     steps: d.done ? [] : d.steps.map((s) => ({ action: s.action as AuthorAction, target: s.target.trim(), value: s.value })),
-    reason: d.reason,
     attempts: result.attempts,
     promptTokens: result.promptTokens,
     completionTokens: result.completionTokens,

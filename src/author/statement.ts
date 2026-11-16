@@ -30,7 +30,7 @@ export function quote(text: string): string {
 }
 
 export function describeChoice(choice: ActionChoice, entry: SnapshotEntry | undefined): string {
-  const target = entry === undefined ? choice.ref : `${entry.role}${entry.name === '' ? '' : ` "${entry.name}"`}`;
+  const target = entry === undefined ? choice.ref : `${entry.role}${entry.label === '' ? '' : ` "${entry.label}"`}`;
   if (choice.action === 'fill') return `fill ${target} with "${choice.value}"`;
   if (choice.action === 'select') return `select "${choice.value}" in ${target}`;
   if (choice.action === 'press') return `press ${choice.value} in ${target}`;
@@ -46,15 +46,27 @@ export function statementFor(choice: ActionChoice, entries: SnapshotEntry[]): St
   const entry = entries.find((e) => e.ref === choice.ref);
   if (entry === undefined) return null;
   const approximate = entry.frame !== '';
-  const same = entries.filter((e) => e.ref !== null && e.frame === entry.frame && e.role === entry.role && e.name === entry.name);
-  const options: string[] = [];
-  if (entry.name !== '') options.push(`name: ${quote(entry.name)}`);
-  const contained = entries.some(
-    (e) => e.ref !== null && e.frame === entry.frame && e.role === entry.role && e.name !== entry.name && e.name.toLowerCase().includes(entry.name.toLowerCase()),
-  );
-  if (entry.name !== '' && contained) options.push('exact: true');
-  let locator = `${approximate ? "page.frameLocator('iframe').first()" : 'page'}.getByRole(${quote(entry.role)}${options.length > 0 ? `, { ${options.join(', ')} }` : ''})`;
-  if (same.length > 1) locator += `.nth(${same.findIndex((e) => e.ref === entry.ref)})`;
+  const base = approximate ? "page.frameLocator('iframe').first()" : 'page';
+  const inFrame = entries.filter((e) => e.ref !== null && e.frame === entry.frame);
+  let locator: string;
+  if (entry.name !== '') {
+    const same = inFrame.filter((e) => e.role === entry.role && e.name === entry.name);
+    const options = [`name: ${quote(entry.name)}`];
+    const contained = inFrame.some(
+      (e) => e.role === entry.role && e.name !== entry.name && e.name.toLowerCase().includes(entry.name.toLowerCase()),
+    );
+    if (contained) options.push('exact: true');
+    locator = `${base}.getByRole(${quote(entry.role)}, { ${options.join(', ')} })`;
+    if (same.length > 1) locator += `.nth(${same.findIndex((e) => e.ref === entry.ref)})`;
+  } else if (entry.placeholder !== null) {
+    const same = inFrame.filter((e) => e.name === '' && e.placeholder === entry.placeholder);
+    locator = `${base}.getByPlaceholder(${quote(entry.placeholder)})`;
+    if (same.length > 1) locator += `.nth(${same.findIndex((e) => e.ref === entry.ref)})`;
+  } else {
+    const same = inFrame.filter((e) => e.role === entry.role);
+    locator = `${base}.getByRole(${quote(entry.role)})`;
+    if (same.length > 1) locator += `.nth(${same.findIndex((e) => e.ref === entry.ref)})`;
+  }
   const call =
     choice.action === 'fill'
       ? `fill(${quote(choice.value)})`

@@ -7,7 +7,7 @@ import { resolveTarget } from '../author/resolve';
 import { parseSnapshot, type SnapshotEntry } from '../author/snapshot';
 import { decideSteps, type PlannedStep } from '../author/steps';
 import { describeChoice, statementFor, type ActionChoice } from '../author/statement';
-import { buildVocabulary } from '../author/vocabulary';
+import { buildVocabulary, isUsable } from '../author/vocabulary';
 import { loadConfig } from '../config-loader';
 import type { Config } from '../schemas/index';
 
@@ -24,6 +24,7 @@ export interface AuthorProbeOptions {
   headed?: boolean;
   loadStorage?: string;
   vision?: VisionMode;
+  codegen?: string;
   out?: string | null;
   client?: LlmClient;
   openPage?: (url: string, opts: OpenPageOptions) => Promise<ProbePage>;
@@ -42,6 +43,7 @@ export interface ProbeStep {
   approximate: boolean;
   outcome: StepOutcome;
   note: string | null;
+  appeared: string[];
 }
 
 export interface ProbeAsk {
@@ -52,7 +54,6 @@ export interface ProbeAsk {
   elements: string;
   image: string | null;
   done: boolean;
-  reason: string;
   planned: PlannedStep[];
   note: string | null;
 }
@@ -72,6 +73,7 @@ export interface ProbeResult {
   firstElements: string;
   firstSnapshot: string[];
   file: string | null;
+  codegenFile: string | null;
 }
 
 export function blockedReason(entry: SnapshotEntry, goal: string, words: string[]): string | null {
@@ -82,6 +84,19 @@ export function blockedReason(entry: SnapshotEntry, goal: string, words: string[
     if (name.includes(w) && !wanted.includes(w)) return `"${entry.name}" looks destructive ("${word}") and the goal does not mention it`;
   }
   return null;
+}
+
+export function newElements(before: SnapshotEntry[], after: SnapshotEntry[], limit: number = 8): string[] {
+  const key = (e: SnapshotEntry): string => `${e.role} "${e.label}"`;
+  const known = new Set(before.filter(isUsable).map(key));
+  const result: string[] = [];
+  for (const entry of after.filter(isUsable)) {
+    const k = key(entry);
+    if (known.has(k) || result.includes(k)) continue;
+    result.push(k);
+    if (result.length >= limit) break;
+  }
+  return result;
 }
 
 const hashOf = (text: string): string => createHash('sha1').update(text).digest('hex').slice(0, 12);
@@ -172,7 +187,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       } catch (e) {
         asks.push({
           n: ask, ms: Date.now() - t0, attempts: 0, promptTokens: 0, elements: '', image: imageFile,
-          done: false, reason: '', planned: [], note: shortMessage(e),
+          done: false, planned: [], note: shortMessage(e),
         });
         stopped = 'the model gave no valid answer';
         break;
@@ -180,7 +195,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       asks.push({
         n: ask, ms: Date.now() - t0, attempts: decided.attempts, promptTokens: decided.promptTokens,
         elements: `${view.shown}/${view.visible}/${view.total}`, image: imageFile,
-        done: decided.done, reason: decided.reason, planned: decided.steps, note: null,
+        done: decided.done, planned: decided.steps, note: null,
       });
       if (decided.done) {
         stopped = 'done';
@@ -193,7 +208,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
         const base = { n: steps.length + 1, ask, action: step.action, target: step.target, value: step.value };
         const resolved = resolveTarget(entries, step.action, step.target, viewport);
         if (resolved === null) {
-          steps.push({ ...base, description: `${step.action} "${step.target}"`, statement: null, approximate: false, outcome: 'unresolved', note: 'no element with that name on the page now' });
+          steps.push({ ...base, description: `${step.action} "${step.target}"`, statement: null, approximate: false, outcome: 'unresolved', note: 'no element with that name on the page now', appeared: [] });
           history.push(`${steps.length}. ${step.action} "${step.target}" -> no such element on the page`);
           failures++;
           break;
@@ -206,19 +221,19 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
 
         const blocked = blockedReason(resolved.entry, opts.goal, author.blockWords);
         if (blocked !== null) {
-          steps.push({ ...base, description, ...stmt, outcome: 'blocked', note: blocked });
+          steps.push({ ...base, description, ...stmt, outcome: 'blocked', note: blocked, appeared: [] });
           history.push(`${steps.length}. ${description} -> not done: ${blocked}`);
           failures++;
           break;
         }
         if (recent.slice(-4).filter((r) => sameChoice(r, choice)).length >= 2) {
-          steps.push({ ...base, description, ...stmt, outcome: 'repeat', note: 'the same action was already done twice' });
+          steps.push({ ...base, description, ...stmt, outcome: 'repeat', note: 'the same action was already done twice', appeared: [] });
           history.push(`${steps.length}. ${description} -> not done: it was already done twice, do something else`);
           failures++;
           break;
         }
         if (!execute) {
-          steps.push({ ...base, description, ...stmt, outcome: 'planned', note });
+          steps.push({ ...base, description, ...stmt, outcome: 'planned', note, appeared: [] });
           continue;
         }
         recent.push(choice);
@@ -227,7 +242,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
           await page.act(choice);
           await page.settle(author.settleMs);
         } catch (e) {
-          steps.push({ ...base, description, ...stmt, outcome: 'failed', note: shortMessage(e) });
+          steps.push({ ...base, description, ...stmt, outcome: 'failed', note: shortMessage(e), appeared: [] });
           history.push(`${steps.length}. ${description} -> failed: ${shortMessage(e)}`);
           failures++;
           text = await page.snapshot();
@@ -235,12 +250,16 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
         }
         const after = await page.snapshot();
         const changed = hashOf(after) !== hashOf(text);
-        steps.push({ ...base, description, ...stmt, outcome: changed ? 'changed' : 'unchanged', note });
+        const afterEntries = parseSnapshot(after);
+        const appeared = changed ? newElements(entries, afterEntries) : [];
+        steps.push({ ...base, description, ...stmt, outcome: changed ? 'changed' : 'unchanged', note, appeared });
         if (statement !== null) statements.push(statement.text);
-        history.push(`${steps.length}. ${description} -> ${changed ? 'the page changed' : 'nothing changed'}`);
+        history.push(
+          `${steps.length}. ${description} -> ${changed ? 'the page changed' : 'nothing changed'}${appeared.length > 0 ? `; new elements: ${appeared.join(', ')}` : ''}`,
+        );
         failures = 0;
         text = after;
-        entries = parseSnapshot(text);
+        entries = afterEntries;
         if (new URL(page.url()).origin !== startOrigin) {
           stopped = 'the page left the site';
           stopRound = true;
@@ -263,14 +282,31 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
 
   const result: ProbeResult = {
     url: opts.url, goal: opts.goal, execute, role, model: settings.model, vision,
-    asks, steps, stopped, totalMs: Date.now() - started, statements, firstElements, firstSnapshot, file: null,
+    asks, steps, stopped, totalMs: Date.now() - started, statements, firstElements, firstSnapshot, file: null, codegenFile: null,
   };
+  if (opts.codegen !== undefined && statements.length > 0) {
+    fs.mkdirSync(path.dirname(opts.codegen), { recursive: true });
+    fs.writeFileSync(opts.codegen, codegenText(opts.url, statements));
+    result.codegenFile = opts.codegen;
+  }
   if (out !== null) {
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
     result.file = out;
   }
   return result;
+}
+
+export function codegenText(url: string, statements: string[]): string {
+  return [
+    "import { test, expect } from '@playwright/test';",
+    '',
+    "test('test', async ({ page }) => {",
+    `  await page.goto(${JSON.stringify(url)});`,
+    ...statements.map((s) => `  ${s}`),
+    '});',
+    '',
+  ].join('\n');
 }
 
 export function formatProbe(result: ProbeResult): string {
@@ -283,16 +319,19 @@ export function formatProbe(result: ProbeResult): string {
     lines.push(
       `ask ${a.n}  ${a.done ? 'done' : `${a.planned.length} step${a.planned.length === 1 ? '' : 's'}`}  attempts ${a.attempts}  ${(a.ms / 1000).toFixed(1)} s  prompt ${a.promptTokens} tokens  elements shown/visible/total ${a.elements}`,
     );
-    if (a.reason !== '') lines.push(`  reason: ${a.reason}`);
     if (a.image !== null) lines.push(`  screenshot: ${path.relative(process.cwd(), a.image)}`);
     for (const s of result.steps.filter((x) => x.ask === a.n)) {
       lines.push(`  step ${s.n}  ${s.description}  ${s.outcome}`);
       if (s.statement !== null) lines.push(`      ${s.statement}${s.approximate ? '   // inside an iframe: approximate' : ''}`);
       if (s.note !== null) lines.push(`      note: ${s.note}`);
+      if (s.appeared.length > 0) lines.push(`      new: ${s.appeared.join(', ')}`);
     }
   }
   lines.push('', `stopped: ${result.stopped} after ${result.asks.length} ask${result.asks.length === 1 ? '' : 's'} and ${result.steps.length} step${result.steps.length === 1 ? '' : 's'}, ${(result.totalMs / 1000).toFixed(1)} s`);
   if (result.statements.length > 0) lines.push('', 'statements that worked:', ...result.statements.map((s) => `  ${s}`));
+  if (result.codegenFile !== null) {
+    lines.push('', `codegen file: ${path.relative(process.cwd(), result.codegenFile)} (insert it into a demo spec with: pdg stitch <demo>)`);
+  }
   if (result.file !== null) lines.push('', `details: ${path.relative(process.cwd(), result.file)}`);
   return lines.join('\n');
 }
