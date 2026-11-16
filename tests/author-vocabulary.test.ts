@@ -1,0 +1,50 @@
+import { describe, it, expect } from 'vitest';
+import { parseSnapshot } from '../src/author/snapshot';
+import { buildVocabulary, describeElement, relevance, wordsOf } from '../src/author/vocabulary';
+
+const viewport = { width: 1280, height: 800 };
+
+describe('buildVocabulary', () => {
+  it('offers every element, the best match for the goal first, also elements below the visible part', () => {
+    const entries = parseSnapshot(
+      [
+        '- button "Alpha" [ref=e1] [box=10,10,80,30]',
+        '- textbox "Search Pages..." [ref=e2] [box=10,2000,200,30]',
+        '- button "Beta" [ref=e3] [box=100,10,80,30]',
+        '- generic [ref=e4]',
+        '- iframe [ref=e5]',
+      ].join('\n'),
+    );
+    const view = buildVocabulary(entries, viewport, 'filter the pages by tool', 40);
+    expect(view.text.split('\n')).toEqual(['textbox "Search Pages..."', 'button "Alpha"', 'button "Beta"']);
+    expect(view.entries.map((e) => e.ref)).toEqual(['e2', 'e1', 'e3']);
+    expect(view).toMatchObject({ total: 3, visible: 2, shown: 3 });
+  });
+
+  it('cuts the list at maxElements and says how many are left out', () => {
+    const entries = parseSnapshot(Array.from({ length: 6 }, (_, i) => `- button "B${i}" [ref=e${i + 1}]`).join('\n'));
+    const view = buildVocabulary(entries, viewport, '', 4);
+    expect(view.text.split('\n')).toHaveLength(5);
+    expect(view.text.split('\n')[4]).toBe('... (2 less likely elements not shown)');
+    expect(view.shown).toBe(4);
+  });
+
+  it('describes flags and values and shortens long names', () => {
+    const [box, field, long] = parseSnapshot(
+      ['- checkbox "Compare previous" [checked] [ref=e1]', '- textbox "Queries": tool', `- button "${'x'.repeat(200)}" [ref=e3]`].join('\n'),
+    );
+    expect(describeElement(box)).toBe('checkbox "Compare previous" [checked]');
+    expect(describeElement(field)).toBe('textbox "Queries" = "tool"');
+    expect(describeElement(long).length).toBeLessThan(100);
+  });
+});
+
+describe('relevance', () => {
+  it('splits words, drops a plural s, and scores matches with the goal', () => {
+    expect(wordsOf('Filters the Pages!')).toEqual(['filter', 'the', 'page']);
+    const goal = new Set(wordsOf('compare previous data'));
+    const [box, button] = parseSnapshot('- checkbox "Compare previous" [ref=e1]\n- button "Apply" [ref=e2]');
+    expect(relevance(box, goal)).toBe(5);
+    expect(relevance(button, goal)).toBe(0);
+  });
+});

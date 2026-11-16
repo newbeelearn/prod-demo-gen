@@ -7,8 +7,6 @@ import {
   DEFAULT_SYSTEM_PROMPT,
   DEFAULT_USER_PROMPT,
   DEFAULT_AUTHOR_PROMPT,
-  DEFAULT_AUTHOR_PLAN_PROMPT,
-  DEFAULT_AUTHOR_PLAN_SYSTEM,
   DEFAULT_AUTHOR_SYSTEM,
   DEFAULT_BLOCK_WORDS,
 } from './prompt-defaults';
@@ -96,8 +94,6 @@ const PromptSchema = z.object({
   propose: z.array(z.string()).default(DEFAULT_PROPOSE_PROMPT),
   authorSystem: z.array(z.string()).default(DEFAULT_AUTHOR_SYSTEM),
   author: z.array(z.string()).default(DEFAULT_AUTHOR_PROMPT),
-  authorPlanSystem: z.array(z.string()).default(DEFAULT_AUTHOR_PLAN_SYSTEM),
-  authorPlan: z.array(z.string()).default(DEFAULT_AUTHOR_PLAN_PROMPT),
 });
 
 const AiSchema = z.object({
@@ -121,8 +117,7 @@ const AiSchema = z.object({
       settleMs: z.number().int().min(0).default(1500),
       maxSteps: z.number().int().min(1).default(12),
       blockWords: z.array(z.string()).default(DEFAULT_BLOCK_WORDS),
-      plan: z.boolean().default(true),
-      vision: z.enum(['off', 'screenshot', 'marks']).default('off'),
+      vision: z.enum(['off', 'screenshot']).default('off'),
       imageQuality: z.number().int().min(10).max(100).default(60),
     })
     .prefault({}),

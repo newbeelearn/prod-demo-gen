@@ -2,16 +2,16 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { OpenAiChatClient, type LlmClient } from '../ai/llm';
-import { buildCandidates } from '../author/candidates';
-import { decideNext } from '../author/decide';
 import type { OpenPageOptions, ProbePage } from '../author/page';
-import { makePlan } from '../author/plan';
+import { resolveTarget } from '../author/resolve';
 import { parseSnapshot, type SnapshotEntry } from '../author/snapshot';
+import { decideSteps, type PlannedStep } from '../author/steps';
 import { describeChoice, statementFor, type ActionChoice } from '../author/statement';
+import { buildVocabulary } from '../author/vocabulary';
 import { loadConfig } from '../config-loader';
 import type { Config } from '../schemas/index';
 
-export type VisionMode = 'off' | 'screenshot' | 'marks';
+export type VisionMode = 'off' | 'screenshot';
 
 export interface AuthorProbeOptions {
   url: string;
@@ -24,30 +24,36 @@ export interface AuthorProbeOptions {
   headed?: boolean;
   loadStorage?: string;
   vision?: VisionMode;
-  plan?: boolean;
   out?: string | null;
   client?: LlmClient;
   openPage?: (url: string, opts: OpenPageOptions) => Promise<ProbePage>;
 }
 
-export type StepOutcome = 'done' | 'not executed' | 'changed' | 'unchanged' | 'failed' | 'blocked';
+export type StepOutcome = 'planned' | 'changed' | 'unchanged' | 'failed' | 'blocked' | 'unresolved' | 'repeat';
 
 export interface ProbeStep {
   n: number;
+  ask: number;
   action: string;
-  element: number;
-  ref: string;
+  target: string;
   value: string;
-  reason: string;
   description: string;
   statement: string | null;
   approximate: boolean;
-  attempts: number;
+  outcome: StepOutcome;
+  note: string | null;
+}
+
+export interface ProbeAsk {
+  n: number;
   ms: number;
+  attempts: number;
   promptTokens: number;
   elements: string;
   image: string | null;
-  outcome: StepOutcome;
+  done: boolean;
+  reason: string;
+  planned: PlannedStep[];
   note: string | null;
 }
 
@@ -58,13 +64,13 @@ export interface ProbeResult {
   role: string;
   model: string;
   vision: VisionMode;
-  plan: string[];
-  planNote: string | null;
+  asks: ProbeAsk[];
   steps: ProbeStep[];
   stopped: string;
   totalMs: number;
   statements: string[];
   firstElements: string;
+  firstSnapshot: string[];
   file: string | null;
 }
 
@@ -79,7 +85,8 @@ export function blockedReason(entry: SnapshotEntry, goal: string, words: string[
 }
 
 const hashOf = (text: string): string => createHash('sha1').update(text).digest('hex').slice(0, 12);
-const shortMessage = (e: unknown): string => String((e as Error).message ?? e).split('\n')[0].slice(0, 160);
+const shortMessage = (e: unknown): string => String((e as Error).message ?? e).split('\n')[0].slice(0, 200);
+const sameChoice = (a: ActionChoice, b: ActionChoice): boolean => a.action === b.action && a.ref === b.ref && a.value === b.value;
 
 export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult> {
   const root = opts.root ?? process.cwd();
@@ -90,7 +97,6 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
   const client = opts.client ?? new OpenAiChatClient(settings);
   const execute = opts.execute === true;
   const vision: VisionMode = opts.vision ?? author.vision;
-  const usePlan = opts.plan ?? author.plan;
   const maxSteps = execute ? (opts.steps ?? author.maxSteps) : 1;
   const startOrigin = new URL(opts.url).origin;
   const product: string[] = [];
@@ -112,145 +118,142 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
     imageQuality: author.imageQuality,
   });
 
+  const asks: ProbeAsk[] = [];
   const steps: ProbeStep[] = [];
   const statements: string[] = [];
   const history: string[] = [];
   const recent: ActionChoice[] = [];
-  let plan: string[] = [];
-  let planNote: string | null = null;
   let failures = 0;
+  let executed = 0;
   let stopped = 'step limit';
   let firstElements = '';
+  let firstSnapshot: string[] = [];
   const started = Date.now();
 
   try {
     let text = await page.snapshot();
-    if (usePlan) {
-      try {
-        const made = await makePlan(
-          client,
-          {
-            goal: opts.goal,
-            title: await page.title(),
-            url: page.url(),
-            product: product.join('\n'),
-            system: config.ai.prompt.authorPlanSystem,
-            user: config.ai.prompt.authorPlan,
-          },
-          { retries: settings.retries, settingsPath: `ai.${role}` },
-        );
-        plan = made.steps;
-      } catch (e) {
-        planNote = `no plan: ${shortMessage(e)}`;
-      }
-    }
+    firstSnapshot = text.split('\n').slice(0, 60);
+    const viewport = page.viewport();
 
-    for (let n = 1; n <= maxSteps; n++) {
-      const entries = parseSnapshot(text);
-      const viewport = page.viewport();
-      const view = buildCandidates(entries, viewport, `${opts.goal} ${plan.join(' ')}`, author.maxElements);
+    for (let ask = 1; ask <= maxSteps && executed < maxSteps; ask++) {
+      let entries = parseSnapshot(text);
+      const view = buildVocabulary(entries, viewport, `${opts.goal} ${history.slice(-3).join(' ')}`, author.maxElements);
+      if (ask === 1) firstElements = view.text;
       let image: string | null = null;
       let imageFile: string | null = null;
-      if (vision !== 'off') {
-        const marks =
-          vision === 'marks'
-            ? view.candidates.flatMap((c) => (c.entry.absBox === null ? [] : [{ n: c.n, ...c.entry.absBox }]))
-            : [];
-        image = await page.screenshot(marks);
+      if (vision === 'screenshot') {
+        image = await page.screenshot();
         if (screensDir !== null) {
           fs.mkdirSync(screensDir, { recursive: true });
-          imageFile = path.join(screensDir, `step-${String(n).padStart(2, '0')}.jpg`);
+          imageFile = path.join(screensDir, `ask-${String(ask).padStart(2, '0')}.jpg`);
           fs.writeFileSync(imageFile, Buffer.from(image.slice(image.indexOf(',') + 1), 'base64'));
         }
       }
       const t0 = Date.now();
-      let result;
+      let decided;
       try {
-        result = await decideNext(
+        decided = await decideSteps(
           client,
           {
             goal: opts.goal,
             url: page.url(),
             title: await page.title(),
             product: product.join('\n'),
-            plan,
             history,
+            entries,
             view,
+            viewport,
             image,
-            imageNote:
-              vision === 'marks'
-                ? 'A screenshot of the page is attached. The red numbers on it are the numbers of the elements in the list.'
-                : 'A screenshot of the page is attached.',
-            recent: recent.slice(-4),
             system: config.ai.prompt.authorSystem,
             user: config.ai.prompt.author,
           },
           { retries: settings.retries, settingsPath: `ai.${role}` },
         );
       } catch (e) {
-        steps.push({
-          n, action: '', element: 0, ref: '', value: '', reason: '', description: '', statement: null, approximate: false,
-          attempts: 0, ms: Date.now() - t0, promptTokens: 0, elements: '', image: imageFile, outcome: 'failed', note: shortMessage(e),
+        asks.push({
+          n: ask, ms: Date.now() - t0, attempts: 0, promptTokens: 0, elements: '', image: imageFile,
+          done: false, reason: '', planned: [], note: shortMessage(e),
         });
         stopped = 'the model gave no valid answer';
         break;
       }
-      if (n === 1) firstElements = view.text;
-      const d = result.decision;
-      const base = {
-        n, action: d.action, element: d.element, ref: d.ref, value: d.value, reason: d.reason,
-        attempts: result.attempts, ms: Date.now() - t0, promptTokens: result.promptTokens,
+      asks.push({
+        n: ask, ms: Date.now() - t0, attempts: decided.attempts, promptTokens: decided.promptTokens,
         elements: `${view.shown}/${view.visible}/${view.total}`, image: imageFile,
-      };
-      if (d.action === 'done') {
-        steps.push({ ...base, description: 'done', statement: null, approximate: false, outcome: 'done', note: null });
+        done: decided.done, reason: decided.reason, planned: decided.steps, note: null,
+      });
+      if (decided.done) {
         stopped = 'done';
         break;
       }
-      const choice: ActionChoice = { action: d.action, ref: d.ref, value: d.value };
-      const entry = entries.find((e) => e.ref === d.ref);
-      const description = describeChoice(choice, entry);
-      const statement = statementFor(choice, entries);
-      const stmt = { statement: statement?.text ?? null, approximate: statement?.approximate ?? false };
 
-      const blocked = entry === undefined ? null : blockedReason(entry, opts.goal, author.blockWords);
-      if (blocked !== null) {
-        steps.push({ ...base, description, ...stmt, outcome: 'blocked', note: blocked });
-        history.push(`${n}. ${description} -> not done: ${blocked}`);
-        if (++failures >= 3) {
-          stopped = 'too many blocked or failed steps';
+      let stopRound = false;
+      for (const step of decided.steps) {
+        if (executed >= maxSteps) break;
+        const base = { n: steps.length + 1, ask, action: step.action, target: step.target, value: step.value };
+        const resolved = resolveTarget(entries, step.action, step.target, viewport);
+        if (resolved === null) {
+          steps.push({ ...base, description: `${step.action} "${step.target}"`, statement: null, approximate: false, outcome: 'unresolved', note: 'no element with that name on the page now' });
+          history.push(`${steps.length}. ${step.action} "${step.target}" -> no such element on the page`);
+          failures++;
           break;
         }
-        continue;
+        const choice: ActionChoice = { action: step.action, ref: resolved.entry.ref as string, value: step.value };
+        const description = describeChoice(choice, resolved.entry);
+        const statement = statementFor(choice, entries);
+        const stmt = { statement: statement?.text ?? null, approximate: statement?.approximate ?? false };
+        const note = resolved.ambiguous ? 'several elements fit this name; the best one was used' : null;
+
+        const blocked = blockedReason(resolved.entry, opts.goal, author.blockWords);
+        if (blocked !== null) {
+          steps.push({ ...base, description, ...stmt, outcome: 'blocked', note: blocked });
+          history.push(`${steps.length}. ${description} -> not done: ${blocked}`);
+          failures++;
+          break;
+        }
+        if (recent.slice(-4).filter((r) => sameChoice(r, choice)).length >= 2) {
+          steps.push({ ...base, description, ...stmt, outcome: 'repeat', note: 'the same action was already done twice' });
+          history.push(`${steps.length}. ${description} -> not done: it was already done twice, do something else`);
+          failures++;
+          break;
+        }
+        if (!execute) {
+          steps.push({ ...base, description, ...stmt, outcome: 'planned', note });
+          continue;
+        }
+        recent.push(choice);
+        executed++;
+        try {
+          await page.act(choice);
+          await page.settle(author.settleMs);
+        } catch (e) {
+          steps.push({ ...base, description, ...stmt, outcome: 'failed', note: shortMessage(e) });
+          history.push(`${steps.length}. ${description} -> failed: ${shortMessage(e)}`);
+          failures++;
+          text = await page.snapshot();
+          break;
+        }
+        const after = await page.snapshot();
+        const changed = hashOf(after) !== hashOf(text);
+        steps.push({ ...base, description, ...stmt, outcome: changed ? 'changed' : 'unchanged', note });
+        if (statement !== null) statements.push(statement.text);
+        history.push(`${steps.length}. ${description} -> ${changed ? 'the page changed' : 'nothing changed'}`);
+        failures = 0;
+        text = after;
+        entries = parseSnapshot(text);
+        if (new URL(page.url()).origin !== startOrigin) {
+          stopped = 'the page left the site';
+          stopRound = true;
+          break;
+        }
       }
+      if (stopRound) break;
       if (!execute) {
-        steps.push({ ...base, description, ...stmt, outcome: 'not executed', note: null });
-        stopped = 'decision only (add --execute to run it and continue)';
+        stopped = 'decision only (add --execute to run the steps and continue)';
         break;
       }
-      recent.push(choice);
-      try {
-        await page.act(choice);
-        await page.settle(author.settleMs);
-      } catch (e) {
-        steps.push({ ...base, description, ...stmt, outcome: 'failed', note: shortMessage(e) });
-        history.push(`${n}. ${description} -> failed: ${shortMessage(e)}`);
-        if (++failures >= 3) {
-          stopped = 'too many blocked or failed steps';
-          break;
-        }
-        text = await page.snapshot();
-        continue;
-      }
-      const after = await page.snapshot();
-      const changed = hashOf(after) !== hashOf(text);
-      steps.push({ ...base, description, ...stmt, outcome: changed ? 'changed' : 'unchanged', note: null });
-      if (statement !== null) statements.push(statement.text);
-      history.push(`${n}. ${description} -> ${changed ? 'the page changed' : 'nothing changed'}`);
-      failures = 0;
-      text = after;
-      if (new URL(page.url()).origin !== startOrigin) {
-        stopped = 'the page left the site';
+      if (failures >= 3) {
+        stopped = 'too many blocked, failed or unresolved steps';
         break;
       }
     }
@@ -259,8 +262,8 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
   }
 
   const result: ProbeResult = {
-    url: opts.url, goal: opts.goal, execute, role, model: settings.model, vision, plan, planNote,
-    steps, stopped, totalMs: Date.now() - started, statements, firstElements, file: null,
+    url: opts.url, goal: opts.goal, execute, role, model: settings.model, vision,
+    asks, steps, stopped, totalMs: Date.now() - started, statements, firstElements, firstSnapshot, file: null,
   };
   if (out !== null) {
     fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -271,24 +274,24 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
 }
 
 export function formatProbe(result: ProbeResult): string {
-  const lines: string[] = [`goal: ${result.goal}`, `model: ${result.model} (ai.${result.role}), vision: ${result.vision}`];
-  if (result.plan.length > 0) lines.push('plan:', ...result.plan.map((s, i) => `  ${i + 1}. ${s}`));
-  if (result.planNote !== null) lines.push(result.planNote);
-  lines.push('');
-  for (const s of result.steps) {
-    if (s.outcome === 'failed' && s.action === '') {
-      lines.push(`step ${s.n}  failed: ${s.note}`);
+  const lines: string[] = [`goal: ${result.goal}`, `model: ${result.model} (ai.${result.role}), vision: ${result.vision}`, ''];
+  for (const a of result.asks) {
+    if (a.note !== null) {
+      lines.push(`ask ${a.n}  failed: ${a.note}`);
       continue;
     }
     lines.push(
-      `step ${s.n}  ${s.description}  [element ${s.element}]  ${s.outcome}  attempts ${s.attempts}  ${(s.ms / 1000).toFixed(1)} s  prompt ${s.promptTokens} tokens  elements shown/visible/total ${s.elements}`,
+      `ask ${a.n}  ${a.done ? 'done' : `${a.planned.length} step${a.planned.length === 1 ? '' : 's'}`}  attempts ${a.attempts}  ${(a.ms / 1000).toFixed(1)} s  prompt ${a.promptTokens} tokens  elements shown/visible/total ${a.elements}`,
     );
-    if (s.statement !== null) lines.push(`        ${s.statement}${s.approximate ? '   // inside an iframe: approximate' : ''}`);
-    if (s.reason !== '') lines.push(`        reason: ${s.reason}`);
-    if (s.note !== null) lines.push(`        note: ${s.note}`);
-    if (s.image !== null) lines.push(`        screenshot: ${path.relative(process.cwd(), s.image)}`);
+    if (a.reason !== '') lines.push(`  reason: ${a.reason}`);
+    if (a.image !== null) lines.push(`  screenshot: ${path.relative(process.cwd(), a.image)}`);
+    for (const s of result.steps.filter((x) => x.ask === a.n)) {
+      lines.push(`  step ${s.n}  ${s.description}  ${s.outcome}`);
+      if (s.statement !== null) lines.push(`      ${s.statement}${s.approximate ? '   // inside an iframe: approximate' : ''}`);
+      if (s.note !== null) lines.push(`      note: ${s.note}`);
+    }
   }
-  lines.push('', `stopped: ${result.stopped} after ${result.steps.length} step${result.steps.length === 1 ? '' : 's'}, ${(result.totalMs / 1000).toFixed(1)} s`);
+  lines.push('', `stopped: ${result.stopped} after ${result.asks.length} ask${result.asks.length === 1 ? '' : 's'} and ${result.steps.length} step${result.steps.length === 1 ? '' : 's'}, ${(result.totalMs / 1000).toFixed(1)} s`);
   if (result.statements.length > 0) lines.push('', 'statements that worked:', ...result.statements.map((s) => `  ${s}`));
   if (result.file !== null) lines.push('', `details: ${path.relative(process.cwd(), result.file)}`);
   return lines.join('\n');

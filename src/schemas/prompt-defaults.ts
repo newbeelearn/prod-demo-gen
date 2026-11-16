@@ -75,47 +75,32 @@ export const DEFAULT_PROPOSE_PROMPT: string[] = [
 ];
 
 export const DEFAULT_AUTHOR_SYSTEM: string[] = [
-  'You operate a web page step by step to reach a goal. You see the elements you can use, numbered in a list.',
+  'You operate a web page to reach a goal. You see the elements you can use.',
   'Rules:',
-  '- Choose exactly one next action.',
-  '- "action" is one of: click, fill, press, select, check, done.',
-  '- "element" is the number of an element from the list. For done use 0.',
+  '- Answer with the next 1 to 4 steps, in order. Each step is one action on one element.',
+  '- "action" is one of: click, fill, press, select, check.',
+  '- "target" is the name of the element, copied from the list (for example Search Pages... or Apply).',
   '- fill and select need a "value" (the text to type, or the option to pick). press needs a "value" with a key name such as Enter. The other actions use an empty value.',
-  '- Follow the plan in order. Do the first step of the plan that is not done yet.',
-  '- Say done when the whole goal is reached.',
-  '- Do not repeat an action that did not help. Use only elements from the list.',
-  'Answer with a JSON object: {"action": "<action>", "element": <number>, "value": "<text>", "reason": "<short reason>"}',
+  '- Do not repeat steps that are already done. Use only elements from the list.',
+  '- When the whole goal is reached, answer with done true and no steps.',
+  'Answer with a JSON object: {"done": false, "steps": [{"action": "<action>", "target": "<name>", "value": "<text>"}], "reason": "<short reason>"}',
 ];
 
 export const DEFAULT_AUTHOR_PROMPT: string[] = [
   '{{product}}',
   'Goal: {{goal}}',
-  '{{plan}}',
   'Page: {{title}} ({{url}})',
   '{{view}}',
   '',
   '{{history}}',
   '',
-  'Elements you can use (the number comes first):',
+  'Elements you can use (copy the name exactly):',
   '{{elements}}',
   '',
-  'What is the next action?',
+  'What are the next steps?',
 ];
 
-export const DEFAULT_AUTHOR_PLAN_SYSTEM: string[] = [
-  'You plan how to reach a goal on a web page.',
-  'Write 2 to 6 short steps in plain words, in order. Each step is one thing a person does with the mouse or the keyboard, for example "Type tool into the Search Pages box" or "Click the Apply button".',
-  'Use the names of things as they would appear on screen. Do not invent features.',
-  'Answer with a JSON object: {"steps": ["<step>", "<step>"]}',
-];
 
-export const DEFAULT_AUTHOR_PLAN_PROMPT: string[] = [
-  '{{product}}',
-  'Goal: {{goal}}',
-  'Page: {{title}} ({{url}})',
-  '',
-  'Write the steps.',
-];
 
 export const DEFAULT_BLOCK_WORDS: string[] = [
   'delete',
