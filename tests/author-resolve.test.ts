@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { matchScore, parseTarget, resolveTarget, suggestNames } from '../src/author/resolve';
+import { isRoleWord, matchOption, matchScore, parseTarget, resolveTarget, suggestNames } from '../src/author/resolve';
 import { parseSnapshot } from '../src/author/snapshot';
 
 const viewport = { width: 1280, height: 800 };
@@ -74,5 +74,26 @@ describe('targets copied from the list', () => {
     expect(ref('check', 'checkbox "Compare previous"')).toBe('e5');
     expect(ref('click', 'button "Apply"')).toBe('e2');
     expect(ref('click', 'textbox "Last 30 Days"')).toBe('e1');
+  });
+});
+
+
+describe('matchOption', () => {
+  const months = ['January', 'February', 'September', 'October'];
+
+  it('finds an option by its name, ignoring case, or by a unique prefix in either direction', () => {
+    expect(matchOption(months, 'september')).toBe('September');
+    expect(matchOption(months, 'Sep')).toBe('September');
+    expect(matchOption(['Sep', 'Oct'], 'September')).toBe('Sep');
+    expect(matchOption(months, 'Smarch')).toBeNull();
+    expect(matchOption(['Jun', 'July'], 'Ju')).toBeNull();
+    expect(matchOption(['Jul', 'July'], 'Jul')).toBe('Jul');
+    expect(matchOption(months, '  ')).toBeNull();
+  });
+
+  it('knows a bare role word', () => {
+    expect(isRoleWord('textbox')).toBe(true);
+    expect(isRoleWord(' Button ')).toBe(true);
+    expect(isRoleWord('Search Pages')).toBe(false);
   });
 });

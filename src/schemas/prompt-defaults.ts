@@ -80,6 +80,8 @@ export const DEFAULT_AUTHOR_SYSTEM: string[] = [
   '- Answer with the next 1 to 4 steps, in order. Each step is one action on one element.',
   '- "action" is one of: click, fill, press, select, check.',
   '- "target" is the name of the element, copied from the list (for example Search Pages... or Apply).',
+  '- To type into a text field use fill with the text; do not click the field first.',
+  '- For a list that shows its options, use select with one of the options.',
   '- fill and select need a "value" (the text to type, or the option to pick). press needs a "value" with a key name such as Enter. The other actions use an empty value.',
   '- Do not repeat steps that are already done. Use only elements from the list.',
   '- The steps so far show what each step changed, including the new elements that appeared; use them.',

@@ -19,6 +19,7 @@ export interface SnapshotEntry {
   absBox: Box | null;
   placeholder: string | null;
   label: string;
+  options: string[] | null;
 }
 
 const LINE = /^(\s*)- (.*)$/;
@@ -128,6 +129,7 @@ export function parseSnapshot(text: string): SnapshotEntry[] {
       absBox,
       placeholder: null,
       label: '',
+      options: null,
     };
     entries.push(entry);
     stack[depth] = entry;

@@ -28,8 +28,11 @@ class FakePage implements ProbePage {
   private attempts = 0;
   constructor(
     private snapshots: string[],
-    private opts: { urls?: string[]; failActs?: number[] } = {},
+    private opts: { urls?: string[]; failActs?: number[]; options?: Record<string, string[]> } = {},
   ) {}
+  async options(ref: string): Promise<string[] | null> {
+    return this.opts.options?.[ref] ?? null;
+  }
   url(): string {
     const urls = this.opts.urls ?? ['http://app.test/'];
     return urls[Math.min(this.index, urls.length - 1)];
@@ -151,7 +154,7 @@ describe('authorProbe', () => {
     const page = new FakePage([S0, S1], { failActs: [1] });
     const client = new ScriptedClient([
       answer([step('click', 'Last 30 Days')]),
-      answer([step('click', 'Search Pages')]),
+      answer([step('fill', 'Search Pages', 'tool')]),
       answer([], true),
     ]);
     const result = await authorProbe(opts(page, client, { execute: true }));
@@ -257,5 +260,27 @@ describe('authorProbe', () => {
     );
     expect(result.codegenFile).toBe(file);
     expect(formatProbe(result)).toContain('codegen file: ');
+  });
+
+  it('reads the options of a select, shows them to the model and writes the exact option into the statement', async () => {
+    const snap = ['- button "Last 30 Days" [ref=e1]', '- combobox [ref=e2]: August'].join('\n');
+    const page = new FakePage([snap], { options: { e2: ['August', 'September', 'October'] } });
+    const client = new ScriptedClient([answer([step('select', 'combobox 1', 'Sep')])]);
+    const result = await authorProbe(opts(page, client));
+    expect(result.firstElements).toContain('combobox "combobox 1" = "August" [options: August | September | October]');
+    expect(String(client.requests[0].messages[1].content)).toContain('[options: August | September | October]');
+    expect(result.steps[0].statement).toBe("await page.getByRole('combobox').selectOption('September');");
+  });
+
+  it('a later step that clicks a text field is not done and the model is told', async () => {
+    const page = new FakePage([S0, S1, S2]);
+    const client = new ScriptedClient([
+      answer([step('click', 'Last 30 Days'), step('click', 'Search Pages')]),
+      answer([], true),
+    ]);
+    const result = await authorProbe(opts(page, client, { execute: true }));
+    expect(result.steps.map((s) => s.outcome)).toEqual(['changed', 'blocked']);
+    expect(result.steps[1].note).toContain('is a text field: do not click it, use fill');
+    expect(String(client.requests[1].messages[1].content)).toContain('not done: "Search Pages..." is a text field');
   });
 });

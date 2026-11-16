@@ -3,11 +3,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { OpenAiChatClient, type LlmClient } from '../ai/llm';
 import type { OpenPageOptions, ProbePage } from '../author/page';
-import { resolveTarget } from '../author/resolve';
+import { matchOption, resolveTarget } from '../author/resolve';
 import { parseSnapshot, type SnapshotEntry } from '../author/snapshot';
-import { decideSteps, type PlannedStep } from '../author/steps';
+import { decideSteps, stepProblem, type PlannedStep } from '../author/steps';
 import { describeChoice, statementFor, type ActionChoice } from '../author/statement';
-import { buildVocabulary, isUsable } from '../author/vocabulary';
+import { buildVocabulary, isUsable, renderVocabularyText } from '../author/vocabulary';
 import { loadConfig } from '../config-loader';
 import type { Config } from '../schemas/index';
 
@@ -99,6 +99,18 @@ export function newElements(before: SnapshotEntry[], after: SnapshotEntry[], lim
   return result;
 }
 
+const isList = (entry: SnapshotEntry): boolean => entry.role === 'combobox' || entry.role === 'listbox';
+
+// A native select hides its options from the snapshot; read them from the page.
+async function attachOptions(page: ProbePage, entries: SnapshotEntry[], limit: number): Promise<boolean> {
+  let changed = false;
+  for (const entry of entries.filter((e) => isList(e) && e.options === null).slice(0, limit)) {
+    entry.options = await page.options(entry.ref as string);
+    if (entry.options !== null) changed = true;
+  }
+  return changed;
+}
+
 const hashOf = (text: string): string => createHash('sha1').update(text).digest('hex').slice(0, 12);
 const shortMessage = (e: unknown): string => String((e as Error).message ?? e).split('\n')[0].slice(0, 200);
 const sameChoice = (a: ActionChoice, b: ActionChoice): boolean => a.action === b.action && a.ref === b.ref && a.value === b.value;
@@ -153,6 +165,8 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
     for (let ask = 1; ask <= maxSteps && executed < maxSteps; ask++) {
       let entries = parseSnapshot(text);
       const view = buildVocabulary(entries, viewport, `${opts.goal} ${history.slice(-3).join(' ')}`, author.maxElements);
+
+      if (await attachOptions(page, view.entries, 8)) view.text = renderVocabularyText(view.entries, view.hidden);
       if (ask === 1) firstElements = view.text;
       let image: string | null = null;
       let imageFile: string | null = null;
@@ -213,12 +227,24 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
           failures++;
           break;
         }
-        const choice: ActionChoice = { action: step.action, ref: resolved.entry.ref as string, value: step.value };
+        if (isList(resolved.entry)) await attachOptions(page, [resolved.entry], 1);
+        const problem = stepProblem(step.action, step.value, resolved.entry);
+        const value =
+          step.action === 'select' && resolved.entry.options !== null
+            ? (matchOption(resolved.entry.options, step.value) ?? step.value)
+            : step.value;
+        const choice: ActionChoice = { action: step.action, ref: resolved.entry.ref as string, value };
         const description = describeChoice(choice, resolved.entry);
         const statement = statementFor(choice, entries);
         const stmt = { statement: statement?.text ?? null, approximate: statement?.approximate ?? false };
         const note = resolved.ambiguous ? 'several elements fit this name; the best one was used' : null;
 
+        if (problem !== null) {
+          steps.push({ ...base, description, ...stmt, outcome: 'blocked', note: problem, appeared: [] });
+          history.push(`${steps.length}. ${description} -> not done: ${problem}`);
+          failures++;
+          break;
+        }
         const blocked = blockedReason(resolved.entry, opts.goal, author.blockWords);
         if (blocked !== null) {
           steps.push({ ...base, description, ...stmt, outcome: 'blocked', note: blocked, appeared: [] });

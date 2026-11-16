@@ -105,4 +105,32 @@ describe('decideSteps', () => {
     const result = await decideSteps(new ScriptedClient([answer([step('click', 'Apply')], true)]), input());
     expect(result).toMatchObject({ done: true, steps: [] });
   });
+
+  it('refuses a target that is only a role word, with a real name as example', async () => {
+    const client = new ScriptedClient([answer([step('click', 'textbox ')]), answer([step('click', 'Apply')])]);
+    await decideSteps(client, input());
+    expect(lastOf(client.requests[1])).toContain('target "textbox " is only a kind of element; write the name from the list');
+  });
+
+  it('refuses a click on a text field and asks for fill', async () => {
+    const client = new ScriptedClient([answer([step('click', 'Search Pages')]), answer([step('fill', 'Search Pages', 'tool')])]);
+    const result = await decideSteps(client, input());
+    expect(result.steps).toEqual([step('fill', 'Search Pages', 'tool')]);
+    expect(lastOf(client.requests[1])).toContain('"Search Pages..." is a text field: do not click it, use fill');
+  });
+
+  it('knows the options of a list: fill is refused, select needs one of them', async () => {
+    const withList = parseSnapshot(['- combobox [ref=e1]: "8"', '- button "Apply" [ref=e2]'].join('\n'));
+    withList[0].options = ['August', 'September', 'October'];
+    const custom = input({ entries: withList, view: buildVocabulary(withList, viewport, '', 40) });
+    const client = new ScriptedClient([
+      answer([step('fill', 'combobox 1', 'September')]),
+      answer([step('select', 'combobox 1', 'Smarch')]),
+      answer([step('select', 'combobox 1', 'Sep')]),
+    ]);
+    const result = await decideSteps(client, custom, { retries: 3 });
+    expect(result.steps).toEqual([step('select', 'combobox 1', 'Sep')]);
+    expect(lastOf(client.requests[1])).toContain('"combobox 1" is a list, not a text field; use select with one of its options: August, September, October');
+    expect(lastOf(client.requests[2])).toContain('"Smarch" is not an option of "combobox 1"; the options are: August, September, October');
+  });
 });

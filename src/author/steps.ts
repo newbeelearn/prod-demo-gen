@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { chatJson, toJsonSchema, type ChatMessage, type LlmClient } from '../ai/llm';
 import { renderTemplate } from '../ai/template';
-import { resolveTarget, suggestNames } from './resolve';
+import { TEXT_ROLES, isRoleWord, matchOption, parseTarget, resolveTarget, suggestNames } from './resolve';
 import type { SnapshotEntry } from './snapshot';
 import type { AuthorAction } from './statement';
 import type { VocabularyView } from './vocabulary';
@@ -36,6 +36,21 @@ export interface StepsResult {
 }
 
 const ACTIONS = ['click', 'fill', 'press', 'select', 'check'] as const;
+
+// Rules that depend on the element that was found; null when the step is fine.
+export function stepProblem(action: AuthorAction, value: string, entry: SnapshotEntry): string | null {
+  if (action === 'click' && TEXT_ROLES.includes(entry.role)) {
+    return `"${entry.label}" is a text field: do not click it, use fill with the text to type (fill focuses it by itself)`;
+  }
+  const isList = entry.options !== null && entry.options.length > 0;
+  if (action === 'fill' && isList) {
+    return `"${entry.label}" is a list, not a text field; use select with one of its options: ${(entry.options as string[]).slice(0, 15).join(', ')}`;
+  }
+  if (action === 'select' && isList && matchOption(entry.options as string[], value) === null) {
+    return `"${value}" is not an option of "${entry.label}"; the options are: ${(entry.options as string[]).slice(0, 15).join(', ')}`;
+  }
+  return null;
+}
 
 export function stepsVars(input: StepsInput): Record<string, string> {
   return {
@@ -94,10 +109,22 @@ export async function decideSteps(
           issue(`${label}: ${action} needs a non-empty value`);
           return;
         }
-        if (i === 0 && resolveTarget(input.entries, action, s.target, input.viewport) === null) {
-          const names = suggestNames(input.entries, action, s.target, 10);
-          issue(`${label}: no element for ${action} is called "${s.target}"; use one of these names: ${names.join(', ')}`);
+        if (isRoleWord(parseTarget(s.target).name)) {
+          issue(`${label}: target "${s.target}" is only a kind of element; write the name from the list, for example "${suggestNames(input.entries, action, '', 1)[0] ?? 'Apply'}"`);
           return;
+        }
+        if (i === 0) {
+          const found = resolveTarget(input.entries, action, s.target, input.viewport);
+          if (found === null) {
+            const names = suggestNames(input.entries, action, s.target, 10);
+            issue(`${label}: no element for ${action} is called "${s.target}"; use one of these names: ${names.join(', ')}`);
+            return;
+          }
+          const problem = stepProblem(action, s.value, found.entry);
+          if (problem !== null) {
+            issue(`${label}: ${problem}`);
+            return;
+          }
         }
       }
     });

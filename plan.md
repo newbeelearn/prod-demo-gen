@@ -1,29 +1,20 @@
-# prd-demo-gen — AI-10 (author-probe: fields without a name, copied lines, what a step changed)
+# prd-demo-gen — AI-11 (author-probe: the options of a select, fill instead of click)
 
-**What your nine runs showed** (the 2B omni model with and without screenshots, and Qwen 3.6 35B-A3B)
-
-1. **The most important finding is in your `firstSnapshot`:** the Search Pages field is
-   ```
-   - textbox [ref=e113] [box=673,809,571,30]:
-     - /placeholder: Search Pages...
-   ```
-   It has **no accessible name**, only a placeholder, and my snapshot reader skipped the placeholder line and the list dropped every element without a name. So the field you need (and the Queries and Countries search fields) was never offered to any model. That is why the 2B model kept clicking `Page Filters`, `Countries Filters` and, for "united", the table cells `United States` and `United Kingdom`: the right element did not exist for it. (The unnamed month and year selects of the date picker were dropped for the same reason.)
-2. **The list was mostly noise:** 193 entries, most of them headings, column headers and table cells. Only 5 elements are in the 800 px that are visible (the page is 3968 px tall), so the useful ones are below the fold, which the new list already includes, but the noise pushed the real controls out.
-3. **The models copy a whole line of the list into `target`** (`checkbox 'Compare previous'`, `input "Start Date"`), which then matched nothing (`unresolved`).
-4. **The history said only "changed".** After opening the date menu the model did not learn that `Custom Range...` and `Compare previous` had appeared; the 35B model guessed inputs that do not exist ("Start Date").
-5. **The 35B model works but is slow and wordy:** about 25 s per answer, and its `reason` field filled with thousands of words of deliberation (one answer took 101 s, the whole run 394 s). The reason field is not needed, so it is removed. If its server has thinking switched on, `ai.narration.extra` for that server can turn it off (`chat_template_kwargs: { enable_thinking: false }`).
-6. **Screenshots did not help** (+1000 tokens, +5 s per answer, decisions no better), so `--vision` stays off by default; the option remains.
-7. **The loop itself behaves:** the repeat guard stopped the toggle loops, blocked and failed steps are reported, the statements are well-formed.
+**What your runs showed**
+- **With the Search Pages field offered, the pipeline works end to end.** Qwen 3.6 35B-A3B (thinking switched off) completed the "filter pages by tool" and the Countries goals. The 2B omni model now finds the field (`await page.getByPlaceholder('Search Pages...')...`) and the new-elements list works (`new: button "All Time", ..., button "Custom Range...", checkbox "Compare previous"`). Thinking being on by default for the 35B model was the reason for its earlier slowness; the `reason` field is gone, which also helps.
+- **Why the date-range goal failed for the 35B model:** after `Custom Range...` the date picker shows two unnamed selects (`combobox 1`, `combobox 2`) and day buttons. The model wrote `selectOption('September')` and it timed out: **a native `<select>` shows only its selected option in the accessibility snapshot** (I checked how Playwright renders it), so the model could not know the option names (are they "September", "Sep", "9", or values like in your spec, `select "8"`?). It then tried `fill` on the select, which Playwright refuses ("Element is not an <input>").
+- **Why the 2B model fails:** it never uses `fill`; it clicks the Search Pages field again and again (`click textbox "Search Pages..."`, six times), and for the Countries goal it answered the target `textbox ` (only the role word) three times.
 
 **What this plan changes**
-- **Fields without a name:** the reader keeps `/placeholder:` lines; a field without a name is listed by its placeholder (`textbox "Search Pages..."`) and written like codegen does (`await page.getByPlaceholder('Search Pages...').fill('tool');`). A field with neither (the month and year selects) is listed as `combobox 1`, `combobox 2`, `textbox 1` ... and written as `getByRole('combobox').nth(1)`. Unnamed buttons are still left out.
-- **Only controls are offered:** buttons, links, text fields, checkboxes, radios, switches, selects, options, menu items, tabs, spin buttons, sliders, tree items, and cells or rows only when the page marks them clickable. Headings, column headers, plain cells and text are not offered.
-- **Copied lines are understood:** `checkbox "Compare previous"`, `"checkbox 'Compare previous'"` and `input "Start Date"` are read as the name plus a role hint; an element of that role wins, and if there is none the hint is ignored.
-- **The history says what appeared:** `1. click button "Last 30 Days" -> the page changed; new elements: button "Custom Range...", checkbox "Compare previous"` (up to 8), also shown in the output as `new: ...`. The system prompt tells the model to use them.
-- **No `reason` in the answer** (shorter, faster answers).
-- **`--codegen`** (with `--demo`): the statements that worked are written as `.build/<demo>/codegen.ts` in the format of Playwright's codegen, so `pdg stitch <demo>` inserts them into the spec; this connects the probe to the rest of the pipeline.
+1. **The options of a select are read from the page** (`el.options` of the element, for every list in the offered elements, at most 8 per question) and shown to the model: `combobox "combobox 1" = "August" [options: August | September | October | ...]` (at most 15). Custom (non-native) dropdowns have no options list and are not affected.
+2. **A `select` value must be one of the options.** An exact name (any case) or a unique prefix is accepted and written with the exact option (`Sep` becomes `September`); otherwise the model is told the options ("\"Smarch\" is not an option of \"combobox 1\"; the options are: ...") and asks again. `fill` on a list is refused ("is a list, not a text field; use select with one of its options: ...").
+3. **A click on a text field is refused** ("is a text field: do not click it, use fill with the text to type"). Playwright's `fill` focuses the field by itself, and the 2B model's repeated clicks are exactly this mistake. For steps after the first, the rule is applied when the step is executed (the step is not done, the reason goes into the history, the model is asked again).
+4. **A target that is only a role word** (`textbox`) is refused with a hint to write the name from the list, with a real name as example.
+5. **Two rules in the default prompt:** "To type into a text field use fill with the text; do not click the field first." and "For a list that shows its options, use select with one of the options."
 
-**Settings:** only the default text of `ai.prompt.authorSystem` changes (one new rule, no reason); there are no new settings.
+**No new settings.** Only the default text of `ai.prompt.authorSystem` grows by two lines (12 lines).
+
+**Not covered here, on purpose:** custom dropdowns made of divs and day grids that need several clicks per value are only as good as the model's steps; the date-range goal may still need two or three more rounds of improvement. The first four goals of your list are the realistic target for a first `pdg author`.
 
 ## Rules for the implementing model (read before every prompt)
 
@@ -33,31 +24,21 @@
 4. Run the Verify commands. If the output differs from "Expected", STOP and paste the full output.
 5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, zod 4, Playwright 1.64.1 is already installed.
 
-Prompts must be run in order. Between Prompt 2 and Prompt 9 `tsc` and some author tests fail until all author files are replaced; run the full suite only at the end.
+Prompts must be run in order. Between Prompt 3 and Prompt 8 `tsc` and some author tests fail until all author files are replaced; run the full suite only at the end.
 
 ---
 
 ## Prompt 1: src/schemas/prompt-defaults.ts
 
-**Context:** The default system prompt of the author: a rule about the new elements in the history, and no `reason` in the answer. One edit.
+**Context:** Two new rules in the default system prompt of the author. One edit.
 **Target File:** `src/schemas/prompt-defaults.ts` (edit)
 
 **Change 1:**
-Identifier: the whole block `export const DEFAULT_AUTHOR_SYSTEM: string[] = [ ... ];`
-Instruction: replace the whole block with exactly this.
+Identifier: the line that starts `  '- "target" is the name of the element, copied from the list`
+Instruction: add these two lines directly after it.
 ```ts
-export const DEFAULT_AUTHOR_SYSTEM: string[] = [
-  'You operate a web page to reach a goal. You see the elements you can use.',
-  'Rules:',
-  '- Answer with the next 1 to 4 steps, in order. Each step is one action on one element.',
-  '- "action" is one of: click, fill, press, select, check.',
-  '- "target" is the name of the element, copied from the list (for example Search Pages... or Apply).',
-  '- fill and select need a "value" (the text to type, or the option to pick). press needs a "value" with a key name such as Enter. The other actions use an empty value.',
-  '- Do not repeat steps that are already done. Use only elements from the list.',
-  '- The steps so far show what each step changed, including the new elements that appeared; use them.',
-  '- When the whole goal is reached, answer with done true and no steps.',
-  'Answer with a JSON object: {"done": false, "steps": [{"action": "<action>", "target": "<name>", "value": "<text>"}]}',
-];
+  '- To type into a text field use fill with the text; do not click the field first.',
+  '- For a list that shows its options, use select with one of the options.',
 ```
 
 **Verify:** `npx tsc --noEmit` → no output, exit 0.
@@ -76,13 +57,13 @@ Instruction: run this command in the repo root.
 node bin/pdg.js config-docs > docs/config-reference.md
 ```
 
-**Verify:** `npx vitest run tests/config-docs.test.ts tests/docs-drift.test.ts` → all pass; `node -e "require('tsx/cjs'); console.log(require('./src/schemas/index').resolveConfig({}).ai.prompt.authorSystem.length)"` prints `10`.
+**Verify:** `npx vitest run tests/config-docs.test.ts tests/docs-drift.test.ts` → all pass; `node -e "require('tsx/cjs'); console.log(require('./src/schemas/index').resolveConfig({}).ai.prompt.authorSystem.length)"` prints `12`.
 
 ---
 
 ## Prompt 3: src/author/snapshot.ts
 
-**Context:** The snapshot reader keeps `- /placeholder: text` lines (they belong to the element above them) and gives every entry a `label`: the name, else the placeholder, else for fields without anything (`textbox`, `searchbox`, `combobox`, `spinbutton`, `checkbox`, `radio`, `switch`, `slider`, `listbox` with a reference) the role with a number (`combobox 1`, `combobox 2`); other unnamed elements have an empty label.
+**Context:** Every entry gets `options: string[] | null` (null until the page is asked).
 **Target File:** `src/author/snapshot.ts` (replace whole file)
 
 **Change 1:**
@@ -110,6 +91,7 @@ export interface SnapshotEntry {
   absBox: Box | null;
   placeholder: string | null;
   label: string;
+  options: string[] | null;
 }
 
 const LINE = /^(\s*)- (.*)$/;
@@ -219,6 +201,7 @@ export function parseSnapshot(text: string): SnapshotEntry[] {
       absBox,
       placeholder: null,
       label: '',
+      options: null,
     };
     entries.push(entry);
     stack[depth] = entry;
@@ -247,316 +230,9 @@ export function isVisible(entry: SnapshotEntry, width: number, height: number): 
 
 ---
 
-## Prompt 4: tests/author-snapshot.test.ts
+## Prompt 4: src/author/vocabulary.ts
 
-**Context:** Tests for the snapshot reader, with placeholders and numbered labels.
-**Target File:** `tests/author-snapshot.test.ts` (replace whole file)
-
-**Change 1:**
-Identifier: whole file
-Instruction: replace the entire content with exactly this.
-```ts
-import { describe, it, expect } from 'vitest';
-import { frameOf, isVisible, parseSnapshot } from '../src/author/snapshot';
-
-const SNAPSHOT = [
-  '- generic [ref=e1]:',
-  '  - heading "GSC Insight" [level=1]',
-  '  - button "Last 30 Days" [ref=e2] [cursor=pointer]',
-  '  - textbox "Search Pages...": tool',
-  '  - textbox "Queries" [ref=e3]: tool',
-  '  - checkbox "Compare previous" [checked] [ref=e4] [cursor=pointer]',
-  '  - \'button "Save: now" [ref=e5] [cursor=pointer]\'',
-  '  - link "Docs" [ref=e6] [cursor=pointer]:',
-  '    - /url: /docs',
-  '  - text: Some text',
-  '  - iframe [ref=e7]:',
-  '    - button "Apply" [ref=f1e2] [cursor=pointer]',
-  '  - combobox "Month" [ref=e8]: "8: Aug"',
-].join('\n');
-
-const BOXED = [
-  '- generic [ref=e1] [box=0,0,1280,800]:',
-  '  - button "Last 30 Days" [ref=e2] [cursor=pointer] [box=100,50,120,32]',
-  '  - button "Below" [ref=e3] [box=100,900,80,30]',
-  '  - iframe [ref=e4] [box=10,200,600,400]:',
-  '    - button "Apply" [ref=f1e1] [box=20,30,60,24]',
-  '  - button "NoBox" [ref=e5]',
-].join('\n');
-
-describe('parseSnapshot', () => {
-  it('reads role, name, ref, flags, value and the frame of every line', () => {
-    const entries = parseSnapshot(SNAPSHOT);
-    const by = (ref: string) => entries.find((e) => e.ref === ref);
-    expect(by('e2')).toMatchObject({ role: 'button', name: 'Last 30 Days', pointer: true, frame: '', value: null, box: null });
-    expect(by('e3')).toMatchObject({ role: 'textbox', name: 'Queries', value: 'tool' });
-    expect(by('e4')?.attrs).toEqual(['checked']);
-    expect(by('f1e2')).toMatchObject({ role: 'button', name: 'Apply', frame: 'f1' });
-    expect(entries.find((e) => e.role === 'heading')).toMatchObject({ name: 'GSC Insight', ref: null, attrs: ['level=1'] });
-  });
-
-  it('handles quoted keys, quoted values and ignores property lines', () => {
-    const entries = parseSnapshot(SNAPSHOT);
-    expect(entries.find((e) => e.ref === 'e5')?.name).toBe('Save: now');
-    expect(entries.find((e) => e.ref === 'e8')?.value).toBe('8: Aug');
-    expect(entries.some((e) => e.role === '/url')).toBe(false);
-    expect(entries.find((e) => e.role === 'text')?.value).toBe('Some text');
-  });
-
-  it('knows the frame of a reference', () => {
-    expect(frameOf('e12')).toBe('');
-    expect(frameOf('f2e5')).toBe('f2');
-  });
-
-  it('reads bounding boxes and adds the position of the iframe to elements inside it', () => {
-    const entries = parseSnapshot(BOXED);
-    const by = (ref: string) => entries.find((e) => e.ref === ref)!;
-    expect(by('e2').box).toEqual({ x: 100, y: 50, width: 120, height: 32 });
-    expect(by('f1e1').box).toEqual({ x: 20, y: 30, width: 60, height: 24 });
-    expect(by('f1e1').absBox).toEqual({ x: 30, y: 230, width: 60, height: 24 });
-  });
-
-  it('tells which elements are inside the viewport; an element without a box counts as visible', () => {
-    const entries = parseSnapshot(BOXED);
-    const visible = (ref: string) => isVisible(entries.find((e) => e.ref === ref)!, 1280, 800);
-    expect(visible('e2')).toBe(true);
-    expect(visible('e3')).toBe(false);
-    expect(visible('f1e1')).toBe(true);
-    expect(visible('e5')).toBe(true);
-  });
-
-  it('uses the placeholder of an unnamed field as its label', () => {
-    const entries = parseSnapshot(
-      ['- textbox [ref=e113] [box=673,809,571,30]:', '  - /placeholder: Search Pages...', '- button "Go" [ref=e114]'].join('\n'),
-    );
-    expect(entries.find((e) => e.ref === 'e113')).toMatchObject({ name: '', placeholder: 'Search Pages...', label: 'Search Pages...' });
-    expect(entries.find((e) => e.ref === 'e114')).toMatchObject({ placeholder: null, label: 'Go' });
-  });
-
-  it('numbers unnamed fields by role and leaves unnamed buttons without a label', () => {
-    const entries = parseSnapshot(
-      ['- combobox [ref=e1]: "8"', '- combobox [ref=e2]: "2026"', '- textbox [ref=e3]', '- button [ref=e4]'].join('\n'),
-    );
-    expect(entries.map((e) => e.label)).toEqual(['combobox 1', 'combobox 2', 'textbox 1', '']);
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/author-snapshot.test.ts` → `7 passed`.
-
----
-
-## Prompt 5: src/author/statement.ts
-
-**Context:** Statements for fields without a name: `getByPlaceholder(...)` (with `.nth(k)` when several share the placeholder), and `getByRole(role)` with `.nth(k)` for fields with nothing at all; elements with a name are written as before. `describeChoice` uses the label.
-**Target File:** `src/author/statement.ts` (replace whole file)
-
-**Change 1:**
-Identifier: whole file
-Instruction: replace the entire content with exactly this.
-```ts
-import type { SnapshotEntry } from './snapshot';
-
-export type AuthorAction = 'click' | 'fill' | 'press' | 'select' | 'check';
-
-export interface ActionChoice {
-  action: AuthorAction;
-  ref: string;
-  value: string;
-}
-
-const ROLES: Record<AuthorAction, string[] | null> = {
-  click: null,
-  press: null,
-  fill: ['textbox', 'searchbox', 'spinbutton', 'combobox'],
-  select: ['combobox', 'listbox'],
-  check: ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'],
-};
-
-export function allowedRoles(action: AuthorAction): string[] | null {
-  return ROLES[action];
-}
-
-export function roleAllows(action: AuthorAction, role: string): boolean {
-  const roles = ROLES[action];
-  return roles === null || roles.includes(role);
-}
-
-export function quote(text: string): string {
-  return `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n')}'`;
-}
-
-export function describeChoice(choice: ActionChoice, entry: SnapshotEntry | undefined): string {
-  const target = entry === undefined ? choice.ref : `${entry.role}${entry.label === '' ? '' : ` "${entry.label}"`}`;
-  if (choice.action === 'fill') return `fill ${target} with "${choice.value}"`;
-  if (choice.action === 'select') return `select "${choice.value}" in ${target}`;
-  if (choice.action === 'press') return `press ${choice.value} in ${target}`;
-  return `${choice.action} ${target}`;
-}
-
-export interface StatementResult {
-  text: string;
-  approximate: boolean;
-}
-
-export function statementFor(choice: ActionChoice, entries: SnapshotEntry[]): StatementResult | null {
-  const entry = entries.find((e) => e.ref === choice.ref);
-  if (entry === undefined) return null;
-  const approximate = entry.frame !== '';
-  const base = approximate ? "page.frameLocator('iframe').first()" : 'page';
-  const inFrame = entries.filter((e) => e.ref !== null && e.frame === entry.frame);
-  let locator: string;
-  if (entry.name !== '') {
-    const same = inFrame.filter((e) => e.role === entry.role && e.name === entry.name);
-    const options = [`name: ${quote(entry.name)}`];
-    const contained = inFrame.some(
-      (e) => e.role === entry.role && e.name !== entry.name && e.name.toLowerCase().includes(entry.name.toLowerCase()),
-    );
-    if (contained) options.push('exact: true');
-    locator = `${base}.getByRole(${quote(entry.role)}, { ${options.join(', ')} })`;
-    if (same.length > 1) locator += `.nth(${same.findIndex((e) => e.ref === entry.ref)})`;
-  } else if (entry.placeholder !== null) {
-    const same = inFrame.filter((e) => e.name === '' && e.placeholder === entry.placeholder);
-    locator = `${base}.getByPlaceholder(${quote(entry.placeholder)})`;
-    if (same.length > 1) locator += `.nth(${same.findIndex((e) => e.ref === entry.ref)})`;
-  } else {
-    const same = inFrame.filter((e) => e.role === entry.role);
-    locator = `${base}.getByRole(${quote(entry.role)})`;
-    if (same.length > 1) locator += `.nth(${same.findIndex((e) => e.ref === entry.ref)})`;
-  }
-  const call =
-    choice.action === 'fill'
-      ? `fill(${quote(choice.value)})`
-      : choice.action === 'press'
-        ? `press(${quote(choice.value)})`
-        : choice.action === 'select'
-          ? `selectOption(${quote(choice.value)})`
-          : choice.action === 'check'
-            ? 'check()'
-            : 'click()';
-  return { text: `await ${locator}.${call};`, approximate };
-}
-```
-
-**Verify:** `npx tsc --noEmit` → may still report errors in other author files that are replaced by later prompts; they must name only files of this plan. The final check is after Prompt 10.
-
----
-
-## Prompt 6: tests/author-statement.test.ts
-
-**Context:** Tests for the statements.
-**Target File:** `tests/author-statement.test.ts` (replace whole file)
-
-**Change 1:**
-Identifier: whole file
-Instruction: replace the entire content with exactly this.
-```ts
-import { describe, it, expect } from 'vitest';
-import { parseSnapshot } from '../src/author/snapshot';
-import { describeChoice, quote, roleAllows, statementFor } from '../src/author/statement';
-
-const entries = parseSnapshot(
-  [
-    '- button "Day" [ref=e1] [cursor=pointer]',
-    '- button "Week" [ref=e2] [cursor=pointer]',
-    '- button "Weekday" [ref=e3] [cursor=pointer]',
-    '- textbox "Search Pages..." [ref=e4]',
-    '- combobox "Month" [ref=e5]',
-    '- checkbox "Compare previous" [ref=e6]',
-    '- button "Apply" [ref=e7]',
-    '- button "Apply" [ref=e8]',
-    '- iframe [ref=e9]:',
-    '  - button "Go" [ref=f1e1]',
-  ].join('\n'),
-);
-
-describe('statementFor', () => {
-  it('builds the statement for each action', () => {
-    expect(statementFor({ action: 'click', ref: 'e3', value: '' }, entries)?.text).toBe(
-      "await page.getByRole('button', { name: 'Weekday' }).click();",
-    );
-    expect(statementFor({ action: 'fill', ref: 'e4', value: "it's a tool" }, entries)?.text).toBe(
-      "await page.getByRole('textbox', { name: 'Search Pages...' }).fill('it\\'s a tool');",
-    );
-    expect(statementFor({ action: 'press', ref: 'e4', value: 'Enter' }, entries)?.text).toBe(
-      "await page.getByRole('textbox', { name: 'Search Pages...' }).press('Enter');",
-    );
-    expect(statementFor({ action: 'select', ref: 'e5', value: '8' }, entries)?.text).toBe(
-      "await page.getByRole('combobox', { name: 'Month' }).selectOption('8');",
-    );
-    expect(statementFor({ action: 'check', ref: 'e6', value: '' }, entries)?.text).toBe(
-      "await page.getByRole('checkbox', { name: 'Compare previous' }).check();",
-    );
-  });
-
-  it('adds exact when another name contains this one, and nth for identical elements', () => {
-    expect(statementFor({ action: 'click', ref: 'e1', value: '' }, entries)?.text).toBe(
-      "await page.getByRole('button', { name: 'Day', exact: true }).click();",
-    );
-    expect(statementFor({ action: 'click', ref: 'e8', value: '' }, entries)?.text).toBe(
-      "await page.getByRole('button', { name: 'Apply' }).nth(1).click();",
-    );
-  });
-
-  it('marks elements inside an iframe as approximate and returns null for an unknown reference', () => {
-    expect(statementFor({ action: 'click', ref: 'f1e1', value: '' }, entries)).toEqual({
-      text: "await page.frameLocator('iframe').first().getByRole('button', { name: 'Go' }).click();",
-      approximate: true,
-    });
-    expect(statementFor({ action: 'click', ref: 'e99', value: '' }, entries)).toBeNull();
-  });
-});
-
-describe('roles and words', () => {
-  it('checks which role an action fits', () => {
-    expect(roleAllows('click', 'button')).toBe(true);
-    expect(roleAllows('fill', 'textbox')).toBe(true);
-    expect(roleAllows('fill', 'button')).toBe(false);
-    expect(roleAllows('check', 'checkbox')).toBe(true);
-    expect(roleAllows('select', 'textbox')).toBe(false);
-  });
-
-  it('quotes text and words an action', () => {
-    expect(quote("a'b\\c")).toBe("'a\\'b\\\\c'");
-    const entry = entries.find((e) => e.ref === 'e4');
-    expect(describeChoice({ action: 'fill', ref: 'e4', value: 'tool' }, entry)).toBe('fill textbox "Search Pages..." with "tool"');
-    expect(describeChoice({ action: 'press', ref: 'e4', value: 'Enter' }, entry)).toBe('press Enter in textbox "Search Pages..."');
-    expect(describeChoice({ action: 'click', ref: 'e2', value: '' }, undefined)).toBe('click e2');
-  });
-
-  it('uses getByPlaceholder for a field without a name, and the role with nth for a field without anything', () => {
-    const fields = parseSnapshot(
-      [
-        '- textbox [ref=e1]:',
-        '  - /placeholder: Search Pages...',
-        '- textbox [ref=e2]:',
-        '  - /placeholder: Queries Search...',
-        '- combobox [ref=e3]: "8"',
-        '- combobox [ref=e4]: "2026"',
-      ].join('\n'),
-    );
-    expect(statementFor({ action: 'fill', ref: 'e1', value: 'tool' }, fields)?.text).toBe(
-      "await page.getByPlaceholder('Search Pages...').fill('tool');",
-    );
-    expect(statementFor({ action: 'select', ref: 'e4', value: '2026' }, fields)?.text).toBe(
-      "await page.getByRole('combobox').nth(1).selectOption('2026');",
-    );
-    const same = parseSnapshot(['- textbox [ref=e1]:', '  - /placeholder: Search', '- textbox [ref=e2]:', '  - /placeholder: Search'].join('\n'));
-    expect(statementFor({ action: 'press', ref: 'e2', value: 'Enter' }, same)?.text).toBe(
-      "await page.getByPlaceholder('Search').nth(1).press('Enter');",
-    );
-    expect(describeChoice({ action: 'fill', ref: 'e1', value: 'tool' }, fields[0])).toBe('fill textbox "Search Pages..." with "tool"');
-  });
-});
-```
-
-**Verify:** `npx vitest run tests/author-statement.test.ts` → `6 passed`.
-
----
-
-## Prompt 7: src/author/vocabulary.ts
-
-**Context:** What the model sees: only controls (`TARGET_ROLES`; cells, grid cells and rows only when they have a pointer cursor), identified by their label; the list shows `role "label"`.
+**Context:** `describeElement` shows `[options: A | B | ...]` for a list (at most 15, long ones shortened); `renderVocabularyText(entries, hidden)` writes the whole text (so that it can be rewritten after the options are read); the view has `hidden`.
 **Target File:** `src/author/vocabulary.ts` (replace whole file)
 
 **Change 1:**
@@ -571,6 +247,7 @@ export interface VocabularyView {
   total: number;
   visible: number;
   shown: number;
+  hidden: number;
 }
 
 const FILL_WORDS = ['type', 'search', 'enter', 'write', 'fill', 'find', 'filter', 'name'];
@@ -616,7 +293,17 @@ export function describeElement(entry: SnapshotEntry): string {
   const name = entry.label === '' ? '' : ` "${shorten(entry.label, 80)}"`;
   const flags = entry.attrs.filter((a) => FLAGS.includes(a)).map((a) => ` [${a}]`).join('');
   const value = entry.value !== null && entry.value !== '' ? ` = "${shorten(entry.value, 60)}"` : '';
-  return `${entry.role}${name}${flags}${value}`;
+  const options =
+    entry.options !== null && entry.options.length > 0
+      ? ` [options: ${entry.options.slice(0, 15).map((o) => shorten(o, 30)).join(' | ')}${entry.options.length > 15 ? ' | ...' : ''}]`
+      : '';
+  return `${entry.role}${name}${flags}${value}${options}`;
+}
+
+export function renderVocabularyText(entries: SnapshotEntry[], hidden: number): string {
+  const lines = entries.map(describeElement);
+  if (hidden > 0) lines.push(`... (${hidden} less likely elements not shown)`);
+  return lines.join('\n');
 }
 
 export function buildVocabulary(
@@ -636,10 +323,10 @@ export function buildVocabulary(
     .sort((a, b) => b.score - a.score || a.order - b.order)
     .slice(0, maxElements);
   const chosen = ranked.map((r) => r.entry);
-  const lines = chosen.map(describeElement);
-  if (usable.length > chosen.length) lines.push(`... (${usable.length - chosen.length} less likely elements not shown)`);
+  const hidden = usable.length - chosen.length;
   return {
-    text: lines.join('\n'),
+    text: renderVocabularyText(chosen, hidden),
+    hidden,
     entries: chosen,
     total: usable.length,
     visible: usable.filter((e) => isVisible(e, viewport.width, viewport.height)).length,
@@ -652,9 +339,9 @@ export function buildVocabulary(
 
 ---
 
-## Prompt 8: tests/author-vocabulary.test.ts
+## Prompt 5: tests/author-vocabulary.test.ts
 
-**Context:** Tests for the vocabulary.
+**Context:** Tests for the vocabulary, with options.
 **Target File:** `tests/author-vocabulary.test.ts` (replace whole file)
 
 **Change 1:**
@@ -663,7 +350,7 @@ Instruction: replace the entire content with exactly this.
 ```ts
 import { describe, it, expect } from 'vitest';
 import { parseSnapshot } from '../src/author/snapshot';
-import { buildVocabulary, describeElement, relevance, wordsOf } from '../src/author/vocabulary';
+import { buildVocabulary, describeElement, relevance, renderVocabularyText, wordsOf } from '../src/author/vocabulary';
 
 const viewport = { width: 1280, height: 800 };
 
@@ -737,15 +424,27 @@ describe('which elements are offered', () => {
     expect(view.text.split('\n')).toEqual(['textbox "Search Pages..."', 'combobox "combobox 1" = "8"']);
   });
 });
+
+describe('select options', () => {
+  it('shows the options of a list, at most 15, and the number of hidden elements', () => {
+    const [list] = parseSnapshot('- combobox [ref=e1]: "8"');
+    list.options = ['Jan', 'Feb', 'Mar'];
+    expect(describeElement(list)).toBe('combobox "combobox 1" = "8" [options: Jan | Feb | Mar]');
+    list.options = Array.from({ length: 20 }, (_, i) => `M${i + 1}`);
+    expect(describeElement(list)).toContain('M15 | ...]');
+    list.options = null;
+    expect(renderVocabularyText([list], 3)).toBe('combobox "combobox 1" = "8"\n... (3 less likely elements not shown)');
+  });
+});
 ```
 
-**Verify:** `npx vitest run tests/author-vocabulary.test.ts` → `6 passed`.
+**Verify:** `npx vitest run tests/author-vocabulary.test.ts` → `7 passed`.
 
 ---
 
-## Prompt 9: src/author/resolve.ts
+## Prompt 6: src/author/resolve.ts
 
-**Context:** Resolution works on labels; `parseTarget` reads a copied line (`role "name"`, with or without extra quotes, also `input` and `field`) into a name and a role hint; an element of the hinted role is preferred and the hint is dropped when that role has no match.
+**Context:** New: `matchOption(options, value)` (exact name in any case, or a unique prefix in either direction of at least 3 letters), `isRoleWord`, and `TEXT_ROLES`. The rest is as before.
 **Target File:** `src/author/resolve.ts` (replace whole file)
 
 **Change 1:**
@@ -877,15 +576,33 @@ export function suggestNames(entries: SnapshotEntry[], action: AuthorAction, tar
   }
   return names;
 }
+
+export function isRoleWord(text: string): boolean {
+  return ROLE_HINTS[text.trim().toLowerCase()] !== undefined;
+}
+
+export const TEXT_ROLES = ['textbox', 'searchbox', 'spinbutton'];
+
+export function matchOption(options: string[], value: string): string | null {
+  const wanted = value.trim().toLowerCase();
+  if (wanted === '') return null;
+  const exact = options.find((o) => o.trim().toLowerCase() === wanted);
+  if (exact !== undefined) return exact;
+  const near = options.filter((o) => {
+    const t = o.trim().toLowerCase();
+    return wanted.length >= 3 && t.length >= 3 && (t.startsWith(wanted) || wanted.startsWith(t));
+  });
+  return near.length === 1 ? near[0] : null;
+}
 ```
 
 **Verify:** `npx tsc --noEmit` → may still report errors in other author files that are replaced by later prompts; they must name only files of this plan. The final check is after Prompt 10.
 
 ---
 
-## Prompt 10: tests/author-resolve.test.ts
+## Prompt 7: tests/author-resolve.test.ts
 
-**Context:** Tests for the resolution, with copied lines.
+**Context:** Tests for the resolution and for `matchOption`.
 **Target File:** `tests/author-resolve.test.ts` (replace whole file)
 
 **Change 1:**
@@ -893,7 +610,7 @@ Identifier: whole file
 Instruction: replace the entire content with exactly this.
 ```ts
 import { describe, it, expect } from 'vitest';
-import { matchScore, parseTarget, resolveTarget, suggestNames } from '../src/author/resolve';
+import { isRoleWord, matchOption, matchScore, parseTarget, resolveTarget, suggestNames } from '../src/author/resolve';
 import { parseSnapshot } from '../src/author/snapshot';
 
 const viewport = { width: 1280, height: 800 };
@@ -970,15 +687,36 @@ describe('targets copied from the list', () => {
     expect(ref('click', 'textbox "Last 30 Days"')).toBe('e1');
   });
 });
+
+
+describe('matchOption', () => {
+  const months = ['January', 'February', 'September', 'October'];
+
+  it('finds an option by its name, ignoring case, or by a unique prefix in either direction', () => {
+    expect(matchOption(months, 'september')).toBe('September');
+    expect(matchOption(months, 'Sep')).toBe('September');
+    expect(matchOption(['Sep', 'Oct'], 'September')).toBe('Sep');
+    expect(matchOption(months, 'Smarch')).toBeNull();
+    expect(matchOption(['Jun', 'July'], 'Ju')).toBeNull();
+    expect(matchOption(['Jul', 'July'], 'Jul')).toBe('Jul');
+    expect(matchOption(months, '  ')).toBeNull();
+  });
+
+  it('knows a bare role word', () => {
+    expect(isRoleWord('textbox')).toBe(true);
+    expect(isRoleWord(' Button ')).toBe(true);
+    expect(isRoleWord('Search Pages')).toBe(false);
+  });
+});
 ```
 
-**Verify:** `npx vitest run tests/author-resolve.test.ts` → `7 passed`.
+**Verify:** `npx vitest run tests/author-resolve.test.ts` → `9 passed`.
 
 ---
 
-## Prompt 11: src/author/steps.ts
+## Prompt 8: src/author/steps.ts
 
-**Context:** The answer has no `reason` any more (schema, validation and result).
+**Context:** New `stepProblem(action, value, entry)` (click on a text field, fill on a list, select with a value that is not an option) used for the first step of an answer; a target that is only a role word gets its own message with a real name as example.
 **Target File:** `src/author/steps.ts` (replace whole file)
 
 **Change 1:**
@@ -988,7 +726,7 @@ Instruction: replace the entire content with exactly this.
 import { z } from 'zod';
 import { chatJson, toJsonSchema, type ChatMessage, type LlmClient } from '../ai/llm';
 import { renderTemplate } from '../ai/template';
-import { resolveTarget, suggestNames } from './resolve';
+import { TEXT_ROLES, isRoleWord, matchOption, parseTarget, resolveTarget, suggestNames } from './resolve';
 import type { SnapshotEntry } from './snapshot';
 import type { AuthorAction } from './statement';
 import type { VocabularyView } from './vocabulary';
@@ -1023,6 +761,21 @@ export interface StepsResult {
 }
 
 const ACTIONS = ['click', 'fill', 'press', 'select', 'check'] as const;
+
+// Rules that depend on the element that was found; null when the step is fine.
+export function stepProblem(action: AuthorAction, value: string, entry: SnapshotEntry): string | null {
+  if (action === 'click' && TEXT_ROLES.includes(entry.role)) {
+    return `"${entry.label}" is a text field: do not click it, use fill with the text to type (fill focuses it by itself)`;
+  }
+  const isList = entry.options !== null && entry.options.length > 0;
+  if (action === 'fill' && isList) {
+    return `"${entry.label}" is a list, not a text field; use select with one of its options: ${(entry.options as string[]).slice(0, 15).join(', ')}`;
+  }
+  if (action === 'select' && isList && matchOption(entry.options as string[], value) === null) {
+    return `"${value}" is not an option of "${entry.label}"; the options are: ${(entry.options as string[]).slice(0, 15).join(', ')}`;
+  }
+  return null;
+}
 
 export function stepsVars(input: StepsInput): Record<string, string> {
   return {
@@ -1081,10 +834,22 @@ export async function decideSteps(
           issue(`${label}: ${action} needs a non-empty value`);
           return;
         }
-        if (i === 0 && resolveTarget(input.entries, action, s.target, input.viewport) === null) {
-          const names = suggestNames(input.entries, action, s.target, 10);
-          issue(`${label}: no element for ${action} is called "${s.target}"; use one of these names: ${names.join(', ')}`);
+        if (isRoleWord(parseTarget(s.target).name)) {
+          issue(`${label}: target "${s.target}" is only a kind of element; write the name from the list, for example "${suggestNames(input.entries, action, '', 1)[0] ?? 'Apply'}"`);
           return;
+        }
+        if (i === 0) {
+          const found = resolveTarget(input.entries, action, s.target, input.viewport);
+          if (found === null) {
+            const names = suggestNames(input.entries, action, s.target, 10);
+            issue(`${label}: no element for ${action} is called "${s.target}"; use one of these names: ${names.join(', ')}`);
+            return;
+          }
+          const problem = stepProblem(action, s.value, found.entry);
+          if (problem !== null) {
+            issue(`${label}: ${problem}`);
+            return;
+          }
         }
       }
     });
@@ -1126,9 +891,9 @@ export async function decideSteps(
 
 ---
 
-## Prompt 12: tests/author-steps.test.ts
+## Prompt 9: tests/author-steps.test.ts
 
-**Context:** Tests for the step decision.
+**Context:** Tests for the step decision, with the new rules.
 **Target File:** `tests/author-steps.test.ts` (replace whole file)
 
 **Change 1:**
@@ -1242,16 +1007,160 @@ describe('decideSteps', () => {
     const result = await decideSteps(new ScriptedClient([answer([step('click', 'Apply')], true)]), input());
     expect(result).toMatchObject({ done: true, steps: [] });
   });
+
+  it('refuses a target that is only a role word, with a real name as example', async () => {
+    const client = new ScriptedClient([answer([step('click', 'textbox ')]), answer([step('click', 'Apply')])]);
+    await decideSteps(client, input());
+    expect(lastOf(client.requests[1])).toContain('target "textbox " is only a kind of element; write the name from the list');
+  });
+
+  it('refuses a click on a text field and asks for fill', async () => {
+    const client = new ScriptedClient([answer([step('click', 'Search Pages')]), answer([step('fill', 'Search Pages', 'tool')])]);
+    const result = await decideSteps(client, input());
+    expect(result.steps).toEqual([step('fill', 'Search Pages', 'tool')]);
+    expect(lastOf(client.requests[1])).toContain('"Search Pages..." is a text field: do not click it, use fill');
+  });
+
+  it('knows the options of a list: fill is refused, select needs one of them', async () => {
+    const withList = parseSnapshot(['- combobox [ref=e1]: "8"', '- button "Apply" [ref=e2]'].join('\n'));
+    withList[0].options = ['August', 'September', 'October'];
+    const custom = input({ entries: withList, view: buildVocabulary(withList, viewport, '', 40) });
+    const client = new ScriptedClient([
+      answer([step('fill', 'combobox 1', 'September')]),
+      answer([step('select', 'combobox 1', 'Smarch')]),
+      answer([step('select', 'combobox 1', 'Sep')]),
+    ]);
+    const result = await decideSteps(client, custom, { retries: 3 });
+    expect(result.steps).toEqual([step('select', 'combobox 1', 'Sep')]);
+    expect(lastOf(client.requests[1])).toContain('"combobox 1" is a list, not a text field; use select with one of its options: August, September, October');
+    expect(lastOf(client.requests[2])).toContain('"Smarch" is not an option of "combobox 1"; the options are: August, September, October');
+  });
 });
 ```
 
-**Verify:** `npx vitest run tests/author-steps.test.ts` → `6 passed`.
+**Verify:** `npx vitest run tests/author-steps.test.ts` → `9 passed`.
 
 ---
 
-## Prompt 13: src/stages/author-probe.ts
+## Prompt 10: src/author/page.ts
 
-**Context:** The loop with the new pieces: the history and the output list the new elements that appeared after a step (`newElements`), the answer has no reason, and the option `codegen` writes the statements that worked as a Playwright codegen file (`codegenText`; `result.codegenFile`).
+**Context:** The page gets `options(ref)`: the labels of the options of a native select, `null` otherwise.
+**Target File:** `src/author/page.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import type { ActionChoice } from './statement';
+
+export interface ProbePage {
+  url(): string;
+  title(): Promise<string>;
+  viewport(): { width: number; height: number };
+  snapshot(): Promise<string>;
+  screenshot(): Promise<string>;
+  options(ref: string): Promise<string[] | null>;
+  act(choice: ActionChoice): Promise<void>;
+  settle(ms: number): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface OpenPageOptions {
+  width: number;
+  height: number;
+  headed: boolean;
+  loadStorage?: string;
+  settleMs: number;
+  imageQuality: number;
+}
+```
+
+**Verify:** `npx tsc --noEmit` → may still report errors in other author files that are replaced by later prompts; they must name only files of this plan. The final check is after Prompt 10.
+
+---
+
+## Prompt 11: src/author/browser.ts
+
+**Context:** `options(ref)` reads `el.options` of the element through `locator.evaluate` with a plain string (2 s timeout, `null` on any error). The rest is as before. Not covered by tests (it needs a browser).
+**Target File:** `src/author/browser.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import { chromium } from '@playwright/test';
+import type { ActionChoice } from './statement';
+import type { OpenPageOptions, ProbePage } from './page';
+
+const STABLE_POLL_MS = 500;
+const STABLE_MAX_MS = 6000;
+
+export async function openPlaywrightPage(url: string, opts: OpenPageOptions): Promise<ProbePage> {
+  const browser = await chromium.launch({ headless: !opts.headed });
+  const context = await browser.newContext({
+    viewport: { width: opts.width, height: opts.height },
+    ...(opts.loadStorage !== undefined ? { storageState: opts.loadStorage } : {}),
+  });
+  const page = await context.newPage();
+  const snapshot = (): Promise<string> => page.locator('body').ariaSnapshot({ mode: 'ai', boxes: true });
+
+  // wait the minimum time, then until two snapshots in a row are the same (the page has stopped loading and moving)
+  const settle = async (ms: number): Promise<void> => {
+    await page.waitForLoadState('domcontentloaded').catch(() => undefined);
+    await page.waitForTimeout(ms);
+    let previous = await snapshot().catch(() => '');
+    for (let waited = 0; waited < STABLE_MAX_MS; waited += STABLE_POLL_MS) {
+      await page.waitForTimeout(STABLE_POLL_MS);
+      const current = await snapshot().catch(() => '');
+      if (current === previous) return;
+      previous = current;
+    }
+  };
+
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await settle(opts.settleMs);
+  return {
+    url: () => page.url(),
+    title: () => page.title(),
+    viewport: () => ({ width: opts.width, height: opts.height }),
+    snapshot,
+    screenshot: async (): Promise<string> => {
+      const buffer = await page.screenshot({ type: 'jpeg', quality: opts.imageQuality });
+      return `data:image/jpeg;base64,${buffer.toString('base64')}`;
+    },
+    options: async (ref: string): Promise<string[] | null> => {
+      try {
+        const labels = await page
+          .locator(`aria-ref=${ref}`)
+          .evaluate('(el) => (el.options ? Array.from(el.options).map((o) => (o.label || o.text || o.value).trim()) : null)', undefined, { timeout: 2000 });
+        return Array.isArray(labels) ? (labels as string[]) : null;
+      } catch {
+        return null;
+      }
+    },
+    act: async (choice: ActionChoice): Promise<void> => {
+      const locator = page.locator(`aria-ref=${choice.ref}`);
+      if (choice.action === 'click') await locator.click({ timeout: 5000 });
+      else if (choice.action === 'fill') await locator.fill(choice.value, { timeout: 5000 });
+      else if (choice.action === 'press') await locator.press(choice.value, { timeout: 5000 });
+      else if (choice.action === 'select') await locator.selectOption(choice.value, { timeout: 5000 });
+      else await locator.check({ timeout: 5000 });
+    },
+    settle,
+    close: async (): Promise<void> => {
+      await browser.close();
+    },
+  };
+}
+```
+
+**Verify:** `npx tsc --noEmit` → may still report errors in other author files that are replaced by later prompts; they must name only files of this plan. The final check is after Prompt 10.
+
+---
+
+## Prompt 12: src/stages/author-probe.ts
+
+**Context:** The loop reads the options of the lists it offers (at most 8 per question, and the list of a step that is about to run), rewrites the element text with them, applies `stepProblem` to every step when it is executed (a refused step is `blocked`, with the reason in the history), and writes the exact option into a `select` step.
 **Target File:** `src/stages/author-probe.ts` (replace whole file)
 
 **Change 1:**
@@ -1263,11 +1172,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { OpenAiChatClient, type LlmClient } from '../ai/llm';
 import type { OpenPageOptions, ProbePage } from '../author/page';
-import { resolveTarget } from '../author/resolve';
+import { matchOption, resolveTarget } from '../author/resolve';
 import { parseSnapshot, type SnapshotEntry } from '../author/snapshot';
-import { decideSteps, type PlannedStep } from '../author/steps';
+import { decideSteps, stepProblem, type PlannedStep } from '../author/steps';
 import { describeChoice, statementFor, type ActionChoice } from '../author/statement';
-import { buildVocabulary, isUsable } from '../author/vocabulary';
+import { buildVocabulary, isUsable, renderVocabularyText } from '../author/vocabulary';
 import { loadConfig } from '../config-loader';
 import type { Config } from '../schemas/index';
 
@@ -1359,6 +1268,18 @@ export function newElements(before: SnapshotEntry[], after: SnapshotEntry[], lim
   return result;
 }
 
+const isList = (entry: SnapshotEntry): boolean => entry.role === 'combobox' || entry.role === 'listbox';
+
+// A native select hides its options from the snapshot; read them from the page.
+async function attachOptions(page: ProbePage, entries: SnapshotEntry[], limit: number): Promise<boolean> {
+  let changed = false;
+  for (const entry of entries.filter((e) => isList(e) && e.options === null).slice(0, limit)) {
+    entry.options = await page.options(entry.ref as string);
+    if (entry.options !== null) changed = true;
+  }
+  return changed;
+}
+
 const hashOf = (text: string): string => createHash('sha1').update(text).digest('hex').slice(0, 12);
 const shortMessage = (e: unknown): string => String((e as Error).message ?? e).split('\n')[0].slice(0, 200);
 const sameChoice = (a: ActionChoice, b: ActionChoice): boolean => a.action === b.action && a.ref === b.ref && a.value === b.value;
@@ -1413,6 +1334,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
     for (let ask = 1; ask <= maxSteps && executed < maxSteps; ask++) {
       let entries = parseSnapshot(text);
       const view = buildVocabulary(entries, viewport, `${opts.goal} ${history.slice(-3).join(' ')}`, author.maxElements);
+      if (await attachOptions(page, view.entries, 8)) view.text = renderVocabularyText(view.entries, view.hidden);
       if (ask === 1) firstElements = view.text;
       let image: string | null = null;
       let imageFile: string | null = null;
@@ -1473,12 +1395,24 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
           failures++;
           break;
         }
-        const choice: ActionChoice = { action: step.action, ref: resolved.entry.ref as string, value: step.value };
+        if (isList(resolved.entry)) await attachOptions(page, [resolved.entry], 1);
+        const problem = stepProblem(step.action, step.value, resolved.entry);
+        const value =
+          step.action === 'select' && resolved.entry.options !== null
+            ? (matchOption(resolved.entry.options, step.value) ?? step.value)
+            : step.value;
+        const choice: ActionChoice = { action: step.action, ref: resolved.entry.ref as string, value };
         const description = describeChoice(choice, resolved.entry);
         const statement = statementFor(choice, entries);
         const stmt = { statement: statement?.text ?? null, approximate: statement?.approximate ?? false };
         const note = resolved.ambiguous ? 'several elements fit this name; the best one was used' : null;
 
+        if (problem !== null) {
+          steps.push({ ...base, description, ...stmt, outcome: 'blocked', note: problem, appeared: [] });
+          history.push(`${steps.length}. ${description} -> not done: ${problem}`);
+          failures++;
+          break;
+        }
         const blocked = blockedReason(resolved.entry, opts.goal, author.blockWords);
         if (blocked !== null) {
           steps.push({ ...base, description, ...stmt, outcome: 'blocked', note: blocked, appeared: [] });
@@ -1601,9 +1535,9 @@ export function formatProbe(result: ProbeResult): string {
 
 ---
 
-## Prompt 14: tests/author-probe.test.ts
+## Prompt 13: tests/author-probe.test.ts
 
-**Context:** Tests for the loop, including the new elements in the history, a field with a placeholder only, and the codegen file.
+**Context:** Tests for the loop, with select options and a refused click on a text field.
 **Target File:** `tests/author-probe.test.ts` (replace whole file)
 
 **Change 1:**
@@ -1640,8 +1574,11 @@ class FakePage implements ProbePage {
   private attempts = 0;
   constructor(
     private snapshots: string[],
-    private opts: { urls?: string[]; failActs?: number[] } = {},
+    private opts: { urls?: string[]; failActs?: number[]; options?: Record<string, string[]> } = {},
   ) {}
+  async options(ref: string): Promise<string[] | null> {
+    return this.opts.options?.[ref] ?? null;
+  }
   url(): string {
     const urls = this.opts.urls ?? ['http://app.test/'];
     return urls[Math.min(this.index, urls.length - 1)];
@@ -1763,7 +1700,7 @@ describe('authorProbe', () => {
     const page = new FakePage([S0, S1], { failActs: [1] });
     const client = new ScriptedClient([
       answer([step('click', 'Last 30 Days')]),
-      answer([step('click', 'Search Pages')]),
+      answer([step('fill', 'Search Pages', 'tool')]),
       answer([], true),
     ]);
     const result = await authorProbe(opts(page, client, { execute: true }));
@@ -1870,91 +1807,62 @@ describe('authorProbe', () => {
     expect(result.codegenFile).toBe(file);
     expect(formatProbe(result)).toContain('codegen file: ');
   });
+
+  it('reads the options of a select, shows them to the model and writes the exact option into the statement', async () => {
+    const snap = ['- button "Last 30 Days" [ref=e1]', '- combobox [ref=e2]: August'].join('\n');
+    const page = new FakePage([snap], { options: { e2: ['August', 'September', 'October'] } });
+    const client = new ScriptedClient([answer([step('select', 'combobox 1', 'Sep')])]);
+    const result = await authorProbe(opts(page, client));
+    expect(result.firstElements).toContain('combobox "combobox 1" = "August" [options: August | September | October]');
+    expect(String(client.requests[0].messages[1].content)).toContain('[options: August | September | October]');
+    expect(result.steps[0].statement).toBe("await page.getByRole('combobox').selectOption('September');");
+  });
+
+  it('a later step that clicks a text field is not done and the model is told', async () => {
+    const page = new FakePage([S0, S1, S2]);
+    const client = new ScriptedClient([
+      answer([step('click', 'Last 30 Days'), step('click', 'Search Pages')]),
+      answer([], true),
+    ]);
+    const result = await authorProbe(opts(page, client, { execute: true }));
+    expect(result.steps.map((s) => s.outcome)).toEqual(['changed', 'blocked']);
+    expect(result.steps[1].note).toContain('is a text field: do not click it, use fill');
+    expect(String(client.requests[1].messages[1].content)).toContain('not done: "Search Pages..." is a text field');
+  });
 });
 ```
 
-**Verify:** `npx vitest run tests/author-statement.test.ts tests/author-snapshot.test.ts tests/author-vocabulary.test.ts tests/author-resolve.test.ts tests/author-steps.test.ts tests/author-probe.test.ts` → `45 passed`.
+**Verify:** `npx vitest run tests/author-statement.test.ts tests/author-snapshot.test.ts tests/author-vocabulary.test.ts tests/author-resolve.test.ts tests/author-steps.test.ts tests/author-probe.test.ts` → `53 passed`.
 
 ---
 
-## Prompt 15: src/cli.ts
-
-**Context:** The option `--codegen` of `author-probe` (writes `.build/<demo>/codegen.ts`, needs `--demo`). Five edits.
-**Target File:** `src/cli.ts` (edit)
-
-**Change 1:**
-Identifier: the line `import { formatStitch, stitchDemo, stitchModeFromFlags } from './stages/stitch';`
-Instruction: replace it with:
-```ts
-import { formatStitch, recordedFileOf, stitchDemo, stitchModeFromFlags } from './stages/stitch';
-```
-
-**Change 2:**
-Identifier: the line that starts `  .option('--vision <mode>',`
-Instruction: add this line directly after it.
-```ts
-  .option('--codegen', 'write the statements that worked to .build/<demo>/codegen.ts (needs --demo); insert them with pdg stitch')
-```
-
-**Change 3:**
-Identifier: the line `        vision?: string;`
-Instruction: add this line directly after it.
-```ts
-        codegen?: boolean;
-```
-
-**Change 4:**
-Identifier: the line `      if (steps !== undefined && !(steps >= 1)) throw new Error('--steps must be a positive number');`
-Instruction: add this line directly after it.
-```ts
-      if (options.codegen === true && options.demo === undefined) throw new Error('--codegen needs --demo <name>');
-```
-
-**Change 5:**
-Identifier: the line `        vision: options.vision as 'off' | 'screenshot' | undefined,`
-Instruction: add this line directly after it.
-```ts
-        codegen: options.codegen === true && options.demo !== undefined ? recordedFileOf(options.demo) : undefined,
-```
-
-**Verify:**
-```
-npx tsc --noEmit
-node bin/pdg.js author-probe --help
-```
-Expected: `tsc` no output; the help lists `--codegen`.
-
----
-
-## Prompt 16: docs/ai.md
+## Prompt 14: docs/ai.md
 
 **Context:** Document the changes in the `author-probe` section. One edit.
 **Target File:** `docs/ai.md` (edit)
 
 **Change 1:**
-Identifier: the sentence `The tool does not scroll by itself; Playwright scrolls an element into view when it acts on it.` (the end of the `pdg author-probe` paragraph)
-Instruction: replace that sentence with the following text (the sentence stays at the end of the paragraph).
+Identifier: the sentence `After each step the history lists the new elements that appeared, so that the model can use a menu it just opened.`
+Instruction: replace that sentence with the following text.
 ````markdown
-Only controls are offered (buttons, links, text fields, checkboxes, selects, tabs, ...; cells only when the page marks them clickable). A field without a name is listed by its placeholder (`textbox "Search Pages..."`, written as `getByPlaceholder`), and a field with neither as `combobox 1`, `textbox 2` (written with the role and `.nth`); a target copied with its role word (`checkbox "Compare previous"`) is understood. After each step the history lists the new elements that appeared, so that the model can use a menu it just opened. `--codegen --demo <name>` also writes the statements that worked as `.build/<demo>/codegen.ts`; `pdg stitch <demo>` inserts them into the spec. The tool does not scroll by itself; Playwright scrolls an element into view when it acts on it.
+After each step the history lists the new elements that appeared, so that the model can use a menu it just opened. The options of a native select are read from the page and shown (`combobox "combobox 1" = "August" [options: August | September | ...]`), and a `select` value has to be one of them (an exact name in any case or a unique prefix is accepted and written exactly). `fill` on a list, and a click on a text field (use `fill`, it focuses the field by itself), are refused and explained to the model.
 ````
 
-**Verify:** `grep -n "getByPlaceholder" docs/ai.md` shows the line.
+**Verify:** `grep -n "options of a native select" docs/ai.md` shows the line.
 
 ---
 
 ## Review gate (human)
 
-1. `npm run check`: all tests pass. With AI-9 applied (101 test files, 539 tests), the totals are 101 test files and 549 tests (539 + 10).
-2. One answer, nothing touched, goal 1:
-```
-node bin/pdg.js author-probe $U --goal "filter the pages by the word tool" --demo gsc-demo
-```
-   Expected now: the first answer is a `fill` on `Search Pages...` (value `tool`), probably followed by `press Enter`, and the statements use `getByPlaceholder('Search Pages...')`. Look at `firstElements` in `.build/author-probe.json`: it should have buttons, text fields and clickable cells, no headings.
-3. With the browser, the three goals (add `--codegen` to the first):
+1. `npm run check`: all tests pass. With AI-10 applied (101 test files, 549 tests), the totals are 101 test files and 557 tests (549 + 8).
+2. The 2B model, goal 1 (it must now use `fill`): 
 ```
 node bin/pdg.js author-probe $U --goal "filter the pages by the word tool" --demo gsc-demo --execute --steps 6 --headed --codegen
-node bin/pdg.js author-probe $U --goal "open the Countries filter and search for united" --demo gsc-demo --execute --steps 8 --headed
-node bin/pdg.js author-probe $U --goal "set the date range to September 2026 and turn on compare previous" --demo gsc-demo --execute --steps 12 --headed
 ```
-4. If the first goal works, insert the recorded statements into a demo spec that has a `page.goto` (for example the bare demo `gsc-new` from before, or a copy of your GSC demo) and look at the result: `node bin/pdg.js stitch gsc-new --append --dry-run` first, then without `--dry-run`. The file it reads is the `.build/gsc-demo/codegen.ts` that `--codegen --demo gsc-demo` wrote; for another demo name give the file: `node bin/pdg.js stitch gsc-new .build/gsc-demo/codegen.ts --append`.
-5. Send me the printed output of the runs. For the larger model, tell me whether its server has thinking switched on; the answers should be much shorter without the `reason` field.
+3. The big model (thinking off) on the date-range goal, which failed:
+```
+node bin/pdg.js author-probe $U --goal "set the date range to September 2026 and turn on compare previous" --demo gsc-demo --execute --steps 14 --headed --codegen
+```
+   In `.build/author-probe.json` look at `firstElements` after the date picker opened (or in the printed `new:` lines) for the `[options: ...]` of the two selects: what are the month and year labels in your app?
+4. Send me the output of both runs and, for the second, the options of the two selects. If the app uses option values like `8` for September and labels like `Sep`, the exact option will be written; tell me what the generated statements look like next to your recorded `select "8" in combobox`.
+5. If goals 1 and 2 of your list work, the next step is `pdg author` as a real command (a goal in, a stitched spec out) with the guards and settings of the probe.

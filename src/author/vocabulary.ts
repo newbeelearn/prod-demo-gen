@@ -6,6 +6,7 @@ export interface VocabularyView {
   total: number;
   visible: number;
   shown: number;
+  hidden: number;
 }
 
 const FILL_WORDS = ['type', 'search', 'enter', 'write', 'fill', 'find', 'filter', 'name'];
@@ -51,7 +52,17 @@ export function describeElement(entry: SnapshotEntry): string {
   const name = entry.label === '' ? '' : ` "${shorten(entry.label, 80)}"`;
   const flags = entry.attrs.filter((a) => FLAGS.includes(a)).map((a) => ` [${a}]`).join('');
   const value = entry.value !== null && entry.value !== '' ? ` = "${shorten(entry.value, 60)}"` : '';
-  return `${entry.role}${name}${flags}${value}`;
+  const options =
+    entry.options !== null && entry.options.length > 0
+      ? ` [options: ${entry.options.slice(0, 15).map((o) => shorten(o, 30)).join(' | ')}${entry.options.length > 15 ? ' | ...' : ''}]`
+      : '';
+  return `${entry.role}${name}${flags}${value}${options}`;
+}
+
+export function renderVocabularyText(entries: SnapshotEntry[], hidden: number): string {
+  const lines = entries.map(describeElement);
+  if (hidden > 0) lines.push(`... (${hidden} less likely elements not shown)`);
+  return lines.join('\n');
 }
 
 export function buildVocabulary(
@@ -71,10 +82,10 @@ export function buildVocabulary(
     .sort((a, b) => b.score - a.score || a.order - b.order)
     .slice(0, maxElements);
   const chosen = ranked.map((r) => r.entry);
-  const lines = chosen.map(describeElement);
-  if (usable.length > chosen.length) lines.push(`... (${usable.length - chosen.length} less likely elements not shown)`);
+  const hidden = usable.length - chosen.length;
   return {
-    text: lines.join('\n'),
+    text: renderVocabularyText(chosen, hidden),
+    hidden,
     entries: chosen,
     total: usable.length,
     visible: usable.filter((e) => isVisible(e, viewport.width, viewport.height)).length,

@@ -123,3 +123,21 @@ export function suggestNames(entries: SnapshotEntry[], action: AuthorAction, tar
   }
   return names;
 }
+
+export function isRoleWord(text: string): boolean {
+  return ROLE_HINTS[text.trim().toLowerCase()] !== undefined;
+}
+
+export const TEXT_ROLES = ['textbox', 'searchbox', 'spinbutton'];
+
+export function matchOption(options: string[], value: string): string | null {
+  const wanted = value.trim().toLowerCase();
+  if (wanted === '') return null;
+  const exact = options.find((o) => o.trim().toLowerCase() === wanted);
+  if (exact !== undefined) return exact;
+  const near = options.filter((o) => {
+    const t = o.trim().toLowerCase();
+    return wanted.length >= 3 && t.length >= 3 && (t.startsWith(wanted) || wanted.startsWith(t));
+  });
+  return near.length === 1 ? near[0] : null;
+}

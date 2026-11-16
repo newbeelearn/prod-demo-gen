@@ -38,6 +38,16 @@ export async function openPlaywrightPage(url: string, opts: OpenPageOptions): Pr
       const buffer = await page.screenshot({ type: 'jpeg', quality: opts.imageQuality });
       return `data:image/jpeg;base64,${buffer.toString('base64')}`;
     },
+    options: async (ref: string): Promise<string[] | null> => {
+      try {
+        const labels = await page
+          .locator(`aria-ref=${ref}`)
+          .evaluate('(el) => (el.options ? Array.from(el.options).map((o) => (o.label || o.text || o.value).trim()) : null)', undefined, { timeout: 2000 });
+        return Array.isArray(labels) ? (labels as string[]) : null;
+      } catch {
+        return null;
+      }
+    },
     act: async (choice: ActionChoice): Promise<void> => {
       const locator = page.locator(`aria-ref=${choice.ref}`);
       if (choice.action === 'click') await locator.click({ timeout: 5000 });

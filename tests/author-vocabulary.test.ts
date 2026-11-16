@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parseSnapshot } from '../src/author/snapshot';
-import { buildVocabulary, describeElement, relevance, wordsOf } from '../src/author/vocabulary';
+import { buildVocabulary, describeElement, relevance, renderVocabularyText, wordsOf } from '../src/author/vocabulary';
 
 const viewport = { width: 1280, height: 800 };
 
@@ -72,5 +72,17 @@ describe('which elements are offered', () => {
     );
     const view = buildVocabulary(entries, viewport, 'search pages', 40);
     expect(view.text.split('\n')).toEqual(['textbox "Search Pages..."', 'combobox "combobox 1" = "8"']);
+  });
+});
+
+describe('select options', () => {
+  it('shows the options of a list, at most 15, and the number of hidden elements', () => {
+    const [list] = parseSnapshot('- combobox [ref=e1]: "8"');
+    list.options = ['Jan', 'Feb', 'Mar'];
+    expect(describeElement(list)).toBe('combobox "combobox 1" = "8" [options: Jan | Feb | Mar]');
+    list.options = Array.from({ length: 20 }, (_, i) => `M${i + 1}`);
+    expect(describeElement(list)).toContain('M15 | ...]');
+    list.options = null;
+    expect(renderVocabularyText([list], 3)).toBe('combobox "combobox 1" = "8"\n... (3 less likely elements not shown)');
   });
 });
