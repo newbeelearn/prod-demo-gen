@@ -270,6 +270,9 @@ describe('authorProbe', () => {
     expect(result.firstElements).toContain('combobox "combobox 1" = "August" [options: August | September | October]');
     expect(String(client.requests[0].messages[1].content)).toContain('[options: August | September | October]');
     expect(result.steps[0].statement).toBe("await page.getByRole('combobox').selectOption('September');");
+    expect(result.asks[0].lists).toEqual(['combobox "combobox 1" = "August" [options: August | September | October]']);
+    expect(result.asks[0].elementsText).toBe(result.firstElements);
+    expect(formatProbe(result)).toContain('  list: combobox "combobox 1" = "August" [options: August | September | October]');
   });
 
   it('a later step that clicks a text field is not done and the model is told', async () => {

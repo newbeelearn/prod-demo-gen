@@ -7,7 +7,7 @@ import { matchOption, resolveTarget } from '../author/resolve';
 import { parseSnapshot, type SnapshotEntry } from '../author/snapshot';
 import { decideSteps, stepProblem, type PlannedStep } from '../author/steps';
 import { describeChoice, statementFor, type ActionChoice } from '../author/statement';
-import { buildVocabulary, isUsable, renderVocabularyText } from '../author/vocabulary';
+import { buildVocabulary, describeElement, isUsable, renderVocabularyText } from '../author/vocabulary';
 import { loadConfig } from '../config-loader';
 import type { Config } from '../schemas/index';
 
@@ -56,6 +56,8 @@ export interface ProbeAsk {
   done: boolean;
   planned: PlannedStep[];
   note: string | null;
+  lists: string[];
+  elementsText: string;
 }
 
 export interface ProbeResult {
@@ -165,8 +167,8 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
     for (let ask = 1; ask <= maxSteps && executed < maxSteps; ask++) {
       let entries = parseSnapshot(text);
       const view = buildVocabulary(entries, viewport, `${opts.goal} ${history.slice(-3).join(' ')}`, author.maxElements);
-
       if (await attachOptions(page, view.entries, 8)) view.text = renderVocabularyText(view.entries, view.hidden);
+      const lists = view.entries.filter(isList).map(describeElement);
       if (ask === 1) firstElements = view.text;
       let image: string | null = null;
       let imageFile: string | null = null;
@@ -201,7 +203,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       } catch (e) {
         asks.push({
           n: ask, ms: Date.now() - t0, attempts: 0, promptTokens: 0, elements: '', image: imageFile,
-          done: false, planned: [], note: shortMessage(e),
+          done: false, planned: [], note: shortMessage(e), lists, elementsText: view.text,
         });
         stopped = 'the model gave no valid answer';
         break;
@@ -209,7 +211,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       asks.push({
         n: ask, ms: Date.now() - t0, attempts: decided.attempts, promptTokens: decided.promptTokens,
         elements: `${view.shown}/${view.visible}/${view.total}`, image: imageFile,
-        done: decided.done, planned: decided.steps, note: null,
+        done: decided.done, planned: decided.steps, note: null, lists, elementsText: view.text,
       });
       if (decided.done) {
         stopped = 'done';
@@ -345,6 +347,7 @@ export function formatProbe(result: ProbeResult): string {
     lines.push(
       `ask ${a.n}  ${a.done ? 'done' : `${a.planned.length} step${a.planned.length === 1 ? '' : 's'}`}  attempts ${a.attempts}  ${(a.ms / 1000).toFixed(1)} s  prompt ${a.promptTokens} tokens  elements shown/visible/total ${a.elements}`,
     );
+    for (const list of a.lists) lines.push(`  list: ${list}`);
     if (a.image !== null) lines.push(`  screenshot: ${path.relative(process.cwd(), a.image)}`);
     for (const s of result.steps.filter((x) => x.ask === a.n)) {
       lines.push(`  step ${s.n}  ${s.description}  ${s.outcome}`);
