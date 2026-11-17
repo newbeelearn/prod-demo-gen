@@ -20,6 +20,8 @@ export interface SnapshotEntry {
   placeholder: string | null;
   label: string;
   options: string[] | null;
+  optionsInfo: string | null;
+  line: number;
 }
 
 const LINE = /^(\s*)- (.*)$/;
@@ -75,7 +77,9 @@ function parseBox(text: string | undefined): Box | null {
 export function parseSnapshot(text: string): SnapshotEntry[] {
   const entries: SnapshotEntry[] = [];
   const stack: SnapshotEntry[] = [];
-  for (const line of text.split('\n')) {
+  const rawLines = text.split('\n');
+  for (let lineNo = 0; lineNo < rawLines.length; lineNo++) {
+    const line = rawLines[lineNo];
     const match = LINE.exec(line);
     if (match === null) continue;
     const { key, after } = splitKey(match[2]);
@@ -130,7 +134,15 @@ export function parseSnapshot(text: string): SnapshotEntry[] {
       placeholder: null,
       label: '',
       options: null,
+      optionsInfo: null,
+      line: lineNo,
     };
+    if (parts[1] === 'option' && name !== '') {
+      const owner = stack[depth - 1];
+      if (owner !== undefined && (owner.role === 'combobox' || owner.role === 'listbox')) {
+        (owner.options ??= []).push(name);
+      }
+    }
     entries.push(entry);
     stack[depth] = entry;
   }

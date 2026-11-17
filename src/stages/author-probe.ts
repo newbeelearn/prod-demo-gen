@@ -57,6 +57,7 @@ export interface ProbeAsk {
   planned: PlannedStep[];
   note: string | null;
   lists: string[];
+  listSnapshot: string[];
   elementsText: string;
 }
 
@@ -107,8 +108,10 @@ const isList = (entry: SnapshotEntry): boolean => entry.role === 'combobox' || e
 async function attachOptions(page: ProbePage, entries: SnapshotEntry[], limit: number): Promise<boolean> {
   let changed = false;
   for (const entry of entries.filter((e) => isList(e) && e.options === null).slice(0, limit)) {
-    entry.options = await page.options(entry.ref as string);
-    if (entry.options !== null) changed = true;
+    const read = await page.options(entry.ref as string);
+    entry.options = read.labels;
+    entry.optionsInfo = read.info;
+    if (read.labels !== null) changed = true;
   }
   return changed;
 }
@@ -168,7 +171,12 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       let entries = parseSnapshot(text);
       const view = buildVocabulary(entries, viewport, `${opts.goal} ${history.slice(-3).join(' ')}`, author.maxElements);
       if (await attachOptions(page, view.entries, 8)) view.text = renderVocabularyText(view.entries, view.hidden);
-      const lists = view.entries.filter(isList).map(describeElement);
+      const listEntries = view.entries.filter(isList);
+      const lists = listEntries.map(
+        (e) => describeElement(e) + (e.options === null && e.optionsInfo !== null ? `   [options not read: ${e.optionsInfo}]` : ''),
+      );
+      const rawLines = text.split('\n');
+      const listSnapshot = listEntries.slice(0, 2).flatMap((e) => rawLines.slice(e.line, e.line + 8));
       if (ask === 1) firstElements = view.text;
       let image: string | null = null;
       let imageFile: string | null = null;
@@ -203,7 +211,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       } catch (e) {
         asks.push({
           n: ask, ms: Date.now() - t0, attempts: 0, promptTokens: 0, elements: '', image: imageFile,
-          done: false, planned: [], note: shortMessage(e), lists, elementsText: view.text,
+          done: false, planned: [], note: shortMessage(e), lists, listSnapshot, elementsText: view.text,
         });
         stopped = 'the model gave no valid answer';
         break;
@@ -211,7 +219,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       asks.push({
         n: ask, ms: Date.now() - t0, attempts: decided.attempts, promptTokens: decided.promptTokens,
         elements: `${view.shown}/${view.visible}/${view.total}`, image: imageFile,
-        done: decided.done, planned: decided.steps, note: null, lists, elementsText: view.text,
+        done: decided.done, planned: decided.steps, note: null, lists, listSnapshot, elementsText: view.text,
       });
       if (decided.done) {
         stopped = 'done';

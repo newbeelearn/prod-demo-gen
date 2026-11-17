@@ -38,14 +38,19 @@ export async function openPlaywrightPage(url: string, opts: OpenPageOptions): Pr
       const buffer = await page.screenshot({ type: 'jpeg', quality: opts.imageQuality });
       return `data:image/jpeg;base64,${buffer.toString('base64')}`;
     },
-    options: async (ref: string): Promise<string[] | null> => {
+    options: async (ref: string): Promise<{ labels: string[] | null; info: string }> => {
+      const target = page.locator(`aria-ref=${ref}`);
+      let tag = 'unknown element';
       try {
-        const labels = await page
-          .locator(`aria-ref=${ref}`)
-          .evaluate('(el) => (el.options ? Array.from(el.options).map((o) => (o.label || o.text || o.value).trim()) : null)', undefined, { timeout: 2000 });
-        return Array.isArray(labels) ? (labels as string[]) : null;
-      } catch {
-        return null;
+        tag = String(await target.evaluate('(el) => el.tagName', undefined, { timeout: 2000 }));
+      } catch (e) {
+        return { labels: null, info: `could not read the element: ${String((e as Error).message).split('\n')[0].slice(0, 120)}` };
+      }
+      try {
+        const labels = (await target.locator('option').allTextContents()).map((t) => t.trim()).filter((t) => t !== '');
+        return { labels: labels.length > 0 ? labels : null, info: `${tag}, ${labels.length} options` };
+      } catch (e) {
+        return { labels: null, info: `${tag}, options not readable: ${String((e as Error).message).split('\n')[0].slice(0, 120)}` };
       }
     },
     act: async (choice: ActionChoice): Promise<void> => {

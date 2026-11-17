@@ -1,12 +1,13 @@
-# prd-demo-gen — AI-11-fixes-1 (see what the model saw: the lists with their options)
+# prd-demo-gen — AI-11-fixes-2 (read the options of a select in a way that shows why it fails)
 
-**Why:** In your date-range run the 35B model's `select "September 2026" in combobox "combobox 1"` timed out again (`locator.selectOption: Timeout 5000ms exceeded`). That is the symptom `AI-11-plan.md` fixes: Playwright's `selectOption` waits for an option that matches, and a native `<select>` does not list its options in the snapshot, so the model guessed. From your output I cannot tell whether AI-11 was already applied when you ran it, and the details file does not show the elements of the later questions (it keeps only `firstElements`, the first question), so I cannot see whether the options were read.
+**What your last run showed**
+- AI-11 and the diagnostics were applied. After `Custom Range...` the model is offered `combobox "combobox 1"` and `combobox "combobox 2"` **without options**, and `selectOption('September 2026')` times out. A timeout (not "Element is not a <select> element") means that Playwright found a native `<select>` and kept waiting for an option called "September 2026" that does not exist. So the selects are native, and my code that should read their options returned nothing **without saying why**: it used `locator.evaluate` with a function written as a string, and swallowed every error.
+- Also visible: the date picker replaces the first menu, so `Compare previous` is gone after `Custom Range...` was clicked (the step `click "checkbox "Compare previous""` was `unresolved`); that is correct behaviour, the checkbox is in the first menu and has to be checked before or after, which the model will learn from the history.
 
-**Check first:** `grep -c attachOptions src/stages/author-probe.ts` prints `0` when AI-11 is **not** applied: then apply `AI-11-plan.md` first, and then this plan. If it prints a number, apply this plan directly.
-
-**What this plan changes (diagnostics only):**
-- Every question (`asks[]` in `.build/author-probe.json`) now stores `elementsText`, the exact list the model was shown, and `lists`, the lines of the lists with their options.
-- The printed output shows them: `  list: combobox "combobox 1" = "August" [options: August | September | October]`. If a select has no `[options: ...]`, the options could not be read (a custom dropdown, not a native select), and the run says so by showing the list without them.
+**What this plan changes**
+1. **Options are read with ordinary Playwright calls:** `locator.evaluate('(el) => el.tagName')` for the kind of element and `locator('option').allTextContents()` for the labels of its `<option>` children (an empty list means "none").
+2. **Options listed in the snapshot are used too:** if Playwright's snapshot shows `- option "Jan"` lines under a select, they are collected without asking the page.
+3. **When the options cannot be read the output says why:** `list: combobox "combobox 1"   [options not read: SELECT, 0 options]` (or `DIV, 0 options`, or the error text). The details file also keeps, for every question, the raw snapshot lines around the first two lists (`listSnapshot`), so that we can see what the select really looks like to Playwright.
 
 ## Rules for the implementing model (read before every prompt)
 
@@ -14,13 +15,317 @@
 2. Copy content exactly. Do not rename, reformat or "improve".
 3. Do not change any other file. Do not install any package.
 4. Run the Verify commands. If the output differs from "Expected", STOP and paste the full output.
-5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, zod 4.
+5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, zod 4, Playwright 1.64.1 is already installed.
+
+Prompts must be run in order.
 
 ---
 
-## Prompt 1: src/stages/author-probe.ts
+## Prompt 1: src/author/snapshot.ts
 
-**Context:** `ProbeAsk` gets `lists` and `elementsText` (also for a question the model could not answer); `formatProbe` prints a `list:` line for every list of a question. This replaces the whole file.
+**Context:** Every entry also has `optionsInfo` and `line` (its line in the snapshot text); `option` lines under a `combobox` or `listbox` are collected into the `options` of that element.
+**Target File:** `src/author/snapshot.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface SnapshotEntry {
+  index: number;
+  depth: number;
+  role: string;
+  name: string;
+  ref: string | null;
+  frame: string;
+  attrs: string[];
+  pointer: boolean;
+  value: string | null;
+  box: Box | null;
+  absBox: Box | null;
+  placeholder: string | null;
+  label: string;
+  options: string[] | null;
+  optionsInfo: string | null;
+  line: number;
+}
+
+const LINE = /^(\s*)- (.*)$/;
+const KEY = /^([a-zA-Z][\w-]*)(?: ("(?:[^"\\]|\\.)*"))?((?: \[[^\]]*\])*)$/;
+export const FLAGS = ['checked', 'disabled', 'expanded', 'selected', 'pressed', 'active'];
+export const INPUT_ROLES = ['textbox', 'searchbox', 'combobox', 'spinbutton', 'checkbox', 'radio', 'switch', 'slider', 'listbox'];
+
+export function frameOf(ref: string): string {
+  const match = /^(f\d+)e\d+$/.exec(ref);
+  return match === null ? '' : match[1];
+}
+
+function splitKey(rest: string): { key: string; after: string } {
+  if (rest.startsWith("'")) {
+    let key = '';
+    let i = 1;
+    for (; i < rest.length; i++) {
+      if (rest[i] === "'") {
+        if (rest[i + 1] === "'") {
+          key += "'";
+          i++;
+          continue;
+        }
+        break;
+      }
+      key += rest[i];
+    }
+    return { key, after: rest.slice(i + 1) };
+  }
+  const colon = rest.search(/:(\s|$)/);
+  return colon < 0 ? { key: rest, after: '' } : { key: rest.slice(0, colon), after: rest.slice(colon) };
+}
+
+function unquoteValue(text: string): string {
+  if (text.startsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed === 'string') return parsed;
+    } catch {
+      // keep the raw text
+    }
+  }
+  return text;
+}
+
+function parseBox(text: string | undefined): Box | null {
+  if (text === undefined) return null;
+  const parts = text.split(',').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return null;
+  return { x: parts[0], y: parts[1], width: parts[2], height: parts[3] };
+}
+
+export function parseSnapshot(text: string): SnapshotEntry[] {
+  const entries: SnapshotEntry[] = [];
+  const stack: SnapshotEntry[] = [];
+  const rawLines = text.split('\n');
+  for (let lineNo = 0; lineNo < rawLines.length; lineNo++) {
+    const line = rawLines[lineNo];
+    const match = LINE.exec(line);
+    if (match === null) continue;
+    const { key, after } = splitKey(match[2]);
+    if (key === '/placeholder') {
+      const owner = stack[Math.floor(match[1].length / 2) - 1];
+      if (owner !== undefined && after.startsWith(': ')) owner.placeholder = unquoteValue(after.slice(2));
+      continue;
+    }
+    const parts = KEY.exec(key);
+    if (parts === null) continue;
+    const attrs: string[] = [];
+    let ref: string | null = null;
+    let pointer = false;
+    let box: Box | null = null;
+    for (const attr of parts[3].matchAll(/\[([^\]=]+)(?:=([^\]]*))?\]/g)) {
+      if (attr[1] === 'ref') ref = attr[2] ?? null;
+      else if (attr[1] === 'cursor') pointer = attr[2] === 'pointer';
+      else if (attr[1] === 'box') box = parseBox(attr[2]);
+      else if (attr[1] === 'level') attrs.push(`level=${attr[2]}`);
+      else if (FLAGS.includes(attr[1])) attrs.push(attr[1]);
+    }
+    let name = '';
+    if (parts[2] !== undefined) {
+      try {
+        name = JSON.parse(parts[2]) as string;
+      } catch {
+        name = parts[2].slice(1, -1);
+      }
+    }
+    const depth = Math.floor(match[1].length / 2);
+    stack.length = depth;
+    let absBox: Box | null = box;
+    if (box !== null) {
+      for (const ancestor of stack) {
+        if (ancestor !== undefined && ancestor.role === 'iframe' && ancestor.box !== null) {
+          absBox = { ...absBox!, x: absBox!.x + ancestor.box.x, y: absBox!.y + ancestor.box.y };
+        }
+      }
+    }
+    const entry: SnapshotEntry = {
+      index: entries.length,
+      depth,
+      role: parts[1],
+      name,
+      ref,
+      frame: ref === null ? '' : frameOf(ref),
+      attrs,
+      pointer,
+      value: after.startsWith(': ') ? unquoteValue(after.slice(2)) : null,
+      box,
+      absBox,
+      placeholder: null,
+      label: '',
+      options: null,
+      optionsInfo: null,
+      line: lineNo,
+    };
+    if (parts[1] === 'option' && name !== '') {
+      const owner = stack[depth - 1];
+      if (owner !== undefined && (owner.role === 'combobox' || owner.role === 'listbox')) {
+        (owner.options ??= []).push(name);
+      }
+    }
+    entries.push(entry);
+    stack[depth] = entry;
+  }
+  const unnamed = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.name !== '') entry.label = entry.name;
+    else if (entry.placeholder !== null) entry.label = entry.placeholder;
+    else if (entry.ref !== null && INPUT_ROLES.includes(entry.role)) {
+      const k = (unnamed.get(entry.role) ?? 0) + 1;
+      unnamed.set(entry.role, k);
+      entry.label = `${entry.role} ${k}`;
+    }
+  }
+  return entries;
+}
+
+export function isVisible(entry: SnapshotEntry, width: number, height: number): boolean {
+  const box = entry.absBox;
+  if (box === null) return true;
+  return box.width > 0 && box.height > 0 && box.x < width && box.y < height && box.x + box.width > 0 && box.y + box.height > 0;
+}
+```
+
+**Verify:** `npx tsc --noEmit` → may still report errors in other author files that are replaced by later prompts; they must name only files of this plan. The final check is after Prompt 4.
+
+---
+
+## Prompt 2: src/author/page.ts
+
+**Context:** `options(ref)` returns `{ labels, info }`: the labels of the options (or null) and a short text that says what was found.
+**Target File:** `src/author/page.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import type { ActionChoice } from './statement';
+
+export interface ProbePage {
+  url(): string;
+  title(): Promise<string>;
+  viewport(): { width: number; height: number };
+  snapshot(): Promise<string>;
+  screenshot(): Promise<string>;
+  options(ref: string): Promise<{ labels: string[] | null; info: string }>;
+  act(choice: ActionChoice): Promise<void>;
+  settle(ms: number): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface OpenPageOptions {
+  width: number;
+  height: number;
+  headed: boolean;
+  loadStorage?: string;
+  settleMs: number;
+  imageQuality: number;
+}
+```
+
+**Verify:** `npx tsc --noEmit` → may still report errors in other author files that are replaced by later prompts; they must name only files of this plan. The final check is after Prompt 4.
+
+---
+
+## Prompt 3: src/author/browser.ts
+
+**Context:** `options(ref)`: the tag name of the element through `locator.evaluate` (the error text when that fails), then the texts of its `<option>` children through `locator('option').allTextContents()`. Not covered by tests (it needs a browser).
+**Target File:** `src/author/browser.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import { chromium } from '@playwright/test';
+import type { ActionChoice } from './statement';
+import type { OpenPageOptions, ProbePage } from './page';
+
+const STABLE_POLL_MS = 500;
+const STABLE_MAX_MS = 6000;
+
+export async function openPlaywrightPage(url: string, opts: OpenPageOptions): Promise<ProbePage> {
+  const browser = await chromium.launch({ headless: !opts.headed });
+  const context = await browser.newContext({
+    viewport: { width: opts.width, height: opts.height },
+    ...(opts.loadStorage !== undefined ? { storageState: opts.loadStorage } : {}),
+  });
+  const page = await context.newPage();
+  const snapshot = (): Promise<string> => page.locator('body').ariaSnapshot({ mode: 'ai', boxes: true });
+
+  // wait the minimum time, then until two snapshots in a row are the same (the page has stopped loading and moving)
+  const settle = async (ms: number): Promise<void> => {
+    await page.waitForLoadState('domcontentloaded').catch(() => undefined);
+    await page.waitForTimeout(ms);
+    let previous = await snapshot().catch(() => '');
+    for (let waited = 0; waited < STABLE_MAX_MS; waited += STABLE_POLL_MS) {
+      await page.waitForTimeout(STABLE_POLL_MS);
+      const current = await snapshot().catch(() => '');
+      if (current === previous) return;
+      previous = current;
+    }
+  };
+
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await settle(opts.settleMs);
+  return {
+    url: () => page.url(),
+    title: () => page.title(),
+    viewport: () => ({ width: opts.width, height: opts.height }),
+    snapshot,
+    screenshot: async (): Promise<string> => {
+      const buffer = await page.screenshot({ type: 'jpeg', quality: opts.imageQuality });
+      return `data:image/jpeg;base64,${buffer.toString('base64')}`;
+    },
+    options: async (ref: string): Promise<{ labels: string[] | null; info: string }> => {
+      const target = page.locator(`aria-ref=${ref}`);
+      let tag = 'unknown element';
+      try {
+        tag = String(await target.evaluate('(el) => el.tagName', undefined, { timeout: 2000 }));
+      } catch (e) {
+        return { labels: null, info: `could not read the element: ${String((e as Error).message).split('\n')[0].slice(0, 120)}` };
+      }
+      try {
+        const labels = (await target.locator('option').allTextContents()).map((t) => t.trim()).filter((t) => t !== '');
+        return { labels: labels.length > 0 ? labels : null, info: `${tag}, ${labels.length} options` };
+      } catch (e) {
+        return { labels: null, info: `${tag}, options not readable: ${String((e as Error).message).split('\n')[0].slice(0, 120)}` };
+      }
+    },
+    act: async (choice: ActionChoice): Promise<void> => {
+      const locator = page.locator(`aria-ref=${choice.ref}`);
+      if (choice.action === 'click') await locator.click({ timeout: 5000 });
+      else if (choice.action === 'fill') await locator.fill(choice.value, { timeout: 5000 });
+      else if (choice.action === 'press') await locator.press(choice.value, { timeout: 5000 });
+      else if (choice.action === 'select') await locator.selectOption(choice.value, { timeout: 5000 });
+      else await locator.check({ timeout: 5000 });
+    },
+    settle,
+    close: async (): Promise<void> => {
+      await browser.close();
+    },
+  };
+}
+```
+
+**Verify:** `npx tsc --noEmit` → may still report errors in other author files that are replaced by later prompts; they must name only files of this plan. The final check is after Prompt 4.
+
+---
+
+## Prompt 4: src/stages/author-probe.ts
+
+**Context:** The loop keeps `optionsInfo`, prints `[options not read: ...]` for a list whose options are unknown, and stores `listSnapshot` (the raw lines around the first two lists of a question) in the details file.
 **Target File:** `src/stages/author-probe.ts` (replace whole file)
 
 **Change 1:**
@@ -86,6 +391,7 @@ export interface ProbeAsk {
   planned: PlannedStep[];
   note: string | null;
   lists: string[];
+  listSnapshot: string[];
   elementsText: string;
 }
 
@@ -136,8 +442,10 @@ const isList = (entry: SnapshotEntry): boolean => entry.role === 'combobox' || e
 async function attachOptions(page: ProbePage, entries: SnapshotEntry[], limit: number): Promise<boolean> {
   let changed = false;
   for (const entry of entries.filter((e) => isList(e) && e.options === null).slice(0, limit)) {
-    entry.options = await page.options(entry.ref as string);
-    if (entry.options !== null) changed = true;
+    const read = await page.options(entry.ref as string);
+    entry.options = read.labels;
+    entry.optionsInfo = read.info;
+    if (read.labels !== null) changed = true;
   }
   return changed;
 }
@@ -197,7 +505,12 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       let entries = parseSnapshot(text);
       const view = buildVocabulary(entries, viewport, `${opts.goal} ${history.slice(-3).join(' ')}`, author.maxElements);
       if (await attachOptions(page, view.entries, 8)) view.text = renderVocabularyText(view.entries, view.hidden);
-      const lists = view.entries.filter(isList).map(describeElement);
+      const listEntries = view.entries.filter(isList);
+      const lists = listEntries.map(
+        (e) => describeElement(e) + (e.options === null && e.optionsInfo !== null ? `   [options not read: ${e.optionsInfo}]` : ''),
+      );
+      const rawLines = text.split('\n');
+      const listSnapshot = listEntries.slice(0, 2).flatMap((e) => rawLines.slice(e.line, e.line + 8));
       if (ask === 1) firstElements = view.text;
       let image: string | null = null;
       let imageFile: string | null = null;
@@ -232,7 +545,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       } catch (e) {
         asks.push({
           n: ask, ms: Date.now() - t0, attempts: 0, promptTokens: 0, elements: '', image: imageFile,
-          done: false, planned: [], note: shortMessage(e), lists, elementsText: view.text,
+          done: false, planned: [], note: shortMessage(e), lists, listSnapshot, elementsText: view.text,
         });
         stopped = 'the model gave no valid answer';
         break;
@@ -240,7 +553,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
       asks.push({
         n: ask, ms: Date.now() - t0, attempts: decided.attempts, promptTokens: decided.promptTokens,
         elements: `${view.shown}/${view.visible}/${view.total}`, image: imageFile,
-        done: decided.done, planned: decided.steps, note: null, lists, elementsText: view.text,
+        done: decided.done, planned: decided.steps, note: null, lists, listSnapshot, elementsText: view.text,
       });
       if (decided.done) {
         stopped = 'done';
@@ -399,9 +712,117 @@ export function formatProbe(result: ProbeResult): string {
 
 ---
 
-## Prompt 2: tests/author-probe.test.ts
+## Prompt 5: tests/author-snapshot.test.ts
 
-**Context:** The select test also checks `lists`, `elementsText` and the printed `list:` line. This replaces the whole file.
+**Context:** Tests for the snapshot reader, with option children and line numbers.
+**Target File:** `tests/author-snapshot.test.ts` (replace whole file)
+
+**Change 1:**
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
+```ts
+import { describe, it, expect } from 'vitest';
+import { frameOf, isVisible, parseSnapshot } from '../src/author/snapshot';
+
+const SNAPSHOT = [
+  '- generic [ref=e1]:',
+  '  - heading "GSC Insight" [level=1]',
+  '  - button "Last 30 Days" [ref=e2] [cursor=pointer]',
+  '  - textbox "Search Pages...": tool',
+  '  - textbox "Queries" [ref=e3]: tool',
+  '  - checkbox "Compare previous" [checked] [ref=e4] [cursor=pointer]',
+  '  - \'button "Save: now" [ref=e5] [cursor=pointer]\'',
+  '  - link "Docs" [ref=e6] [cursor=pointer]:',
+  '    - /url: /docs',
+  '  - text: Some text',
+  '  - iframe [ref=e7]:',
+  '    - button "Apply" [ref=f1e2] [cursor=pointer]',
+  '  - combobox "Month" [ref=e8]: "8: Aug"',
+].join('\n');
+
+const BOXED = [
+  '- generic [ref=e1] [box=0,0,1280,800]:',
+  '  - button "Last 30 Days" [ref=e2] [cursor=pointer] [box=100,50,120,32]',
+  '  - button "Below" [ref=e3] [box=100,900,80,30]',
+  '  - iframe [ref=e4] [box=10,200,600,400]:',
+  '    - button "Apply" [ref=f1e1] [box=20,30,60,24]',
+  '  - button "NoBox" [ref=e5]',
+].join('\n');
+
+describe('parseSnapshot', () => {
+  it('reads role, name, ref, flags, value and the frame of every line', () => {
+    const entries = parseSnapshot(SNAPSHOT);
+    const by = (ref: string) => entries.find((e) => e.ref === ref);
+    expect(by('e2')).toMatchObject({ role: 'button', name: 'Last 30 Days', pointer: true, frame: '', value: null, box: null });
+    expect(by('e3')).toMatchObject({ role: 'textbox', name: 'Queries', value: 'tool' });
+    expect(by('e4')?.attrs).toEqual(['checked']);
+    expect(by('f1e2')).toMatchObject({ role: 'button', name: 'Apply', frame: 'f1' });
+    expect(entries.find((e) => e.role === 'heading')).toMatchObject({ name: 'GSC Insight', ref: null, attrs: ['level=1'] });
+  });
+
+  it('handles quoted keys, quoted values and ignores property lines', () => {
+    const entries = parseSnapshot(SNAPSHOT);
+    expect(entries.find((e) => e.ref === 'e5')?.name).toBe('Save: now');
+    expect(entries.find((e) => e.ref === 'e8')?.value).toBe('8: Aug');
+    expect(entries.some((e) => e.role === '/url')).toBe(false);
+    expect(entries.find((e) => e.role === 'text')?.value).toBe('Some text');
+  });
+
+  it('knows the frame of a reference', () => {
+    expect(frameOf('e12')).toBe('');
+    expect(frameOf('f2e5')).toBe('f2');
+  });
+
+  it('reads bounding boxes and adds the position of the iframe to elements inside it', () => {
+    const entries = parseSnapshot(BOXED);
+    const by = (ref: string) => entries.find((e) => e.ref === ref)!;
+    expect(by('e2').box).toEqual({ x: 100, y: 50, width: 120, height: 32 });
+    expect(by('f1e1').box).toEqual({ x: 20, y: 30, width: 60, height: 24 });
+    expect(by('f1e1').absBox).toEqual({ x: 30, y: 230, width: 60, height: 24 });
+  });
+
+  it('tells which elements are inside the viewport; an element without a box counts as visible', () => {
+    const entries = parseSnapshot(BOXED);
+    const visible = (ref: string) => isVisible(entries.find((e) => e.ref === ref)!, 1280, 800);
+    expect(visible('e2')).toBe(true);
+    expect(visible('e3')).toBe(false);
+    expect(visible('f1e1')).toBe(true);
+    expect(visible('e5')).toBe(true);
+  });
+
+  it('uses the placeholder of an unnamed field as its label', () => {
+    const entries = parseSnapshot(
+      ['- textbox [ref=e113] [box=673,809,571,30]:', '  - /placeholder: Search Pages...', '- button "Go" [ref=e114]'].join('\n'),
+    );
+    expect(entries.find((e) => e.ref === 'e113')).toMatchObject({ name: '', placeholder: 'Search Pages...', label: 'Search Pages...' });
+    expect(entries.find((e) => e.ref === 'e114')).toMatchObject({ placeholder: null, label: 'Go' });
+  });
+
+  it('numbers unnamed fields by role and leaves unnamed buttons without a label', () => {
+    const entries = parseSnapshot(
+      ['- combobox [ref=e1]: "8"', '- combobox [ref=e2]: "2026"', '- textbox [ref=e3]', '- button [ref=e4]'].join('\n'),
+    );
+    expect(entries.map((e) => e.label)).toEqual(['combobox 1', 'combobox 2', 'textbox 1', '']);
+  });
+
+  it('collects the options that are listed under a select and remembers the line of every element', () => {
+    const entries = parseSnapshot(
+      ['- combobox [ref=e1]: Jan', '  - option "Jan" [selected]', '  - option "Feb"', '- list [ref=e2]:', '  - option "x"'].join('\n'),
+    );
+    expect(entries[0].options).toEqual(['Jan', 'Feb']);
+    expect(entries.find((e) => e.ref === 'e2')?.options).toBeNull();
+    expect(entries.map((e) => e.line)).toEqual([0, 1, 2, 3, 4]);
+  });
+});
+```
+
+**Verify:** `npx vitest run tests/author-snapshot.test.ts` → `8 passed`.
+
+---
+
+## Prompt 6: tests/author-probe.test.ts
+
+**Context:** Tests for the loop, with unreadable options and options from the snapshot.
 **Target File:** `tests/author-probe.test.ts` (replace whole file)
 
 **Change 1:**
@@ -438,10 +859,11 @@ class FakePage implements ProbePage {
   private attempts = 0;
   constructor(
     private snapshots: string[],
-    private opts: { urls?: string[]; failActs?: number[]; options?: Record<string, string[]> } = {},
+    private opts: { urls?: string[]; failActs?: number[]; options?: Record<string, string[]>; infos?: Record<string, string> } = {},
   ) {}
-  async options(ref: string): Promise<string[] | null> {
-    return this.opts.options?.[ref] ?? null;
+  async options(ref: string): Promise<{ labels: string[] | null; info: string }> {
+    const labels = this.opts.options?.[ref] ?? null;
+    return { labels, info: this.opts.infos?.[ref] ?? (labels === null ? 'unknown' : `SELECT, ${labels.length} options`) };
   }
   url(): string {
     const urls = this.opts.urls ?? ['http://app.test/'];
@@ -696,19 +1118,36 @@ describe('authorProbe', () => {
     expect(result.steps[1].note).toContain('is a text field: do not click it, use fill');
     expect(String(client.requests[1].messages[1].content)).toContain('not done: "Search Pages..." is a text field');
   });
+
+  it('says why the options of a list could not be read, and keeps the raw lines around it', async () => {
+    const snap = ['- button "Last 30 Days" [ref=e1]', '- combobox [ref=e2]', '  - generic: x'].join('\n');
+    const page = new FakePage([snap], { infos: { e2: 'DIV, 0 options' } });
+    const result = await authorProbe(opts(page, new ScriptedClient([answer([step('click', 'Last 30 Days')])])));
+    expect(result.asks[0].lists).toEqual(['combobox "combobox 1"   [options not read: DIV, 0 options]']);
+    expect(result.asks[0].listSnapshot).toEqual(['- combobox [ref=e2]', '  - generic: x']);
+    expect(formatProbe(result)).toContain('  list: combobox "combobox 1"   [options not read: DIV, 0 options]');
+  });
+
+  it('uses the options that the snapshot itself lists under a select', async () => {
+    const snap = ['- button "Last 30 Days" [ref=e1]', '- combobox [ref=e2]: Jan', '  - option "Jan" [selected]', '  - option "Feb"'].join('\n');
+    const client = new ScriptedClient([answer([step('select', 'combobox 1', 'Feb')])]);
+    const result = await authorProbe(opts(new FakePage([snap]), client));
+    expect(result.firstElements).toContain('combobox "combobox 1" = "Jan" [options: Jan | Feb]');
+    expect(result.steps[0].statement).toBe("await page.getByRole('combobox').selectOption('Feb');");
+  });
 });
 ```
 
-**Verify:** `npx vitest run tests/author-probe.test.ts` → `15 passed`; `npm run check` → all pass, totals unchanged (101 test files, 557 tests).
+**Verify:** `npx vitest run tests/author-probe.test.ts` → `17 passed`; `npm run check` → all pass (101 test files, 560 tests: 557 + 3).
 
 ---
 
 ## Review gate (human)
 
-1. Run the date-range goal again with the big model (thinking off):
+1. Run the date goal again (the big model, thinking off):
 ```
 node bin/pdg.js author-probe $U --goal "set the date range to September 2026 and turn on compare previous" --demo gsc-demo --execute --steps 14 --headed --codegen
 ```
-2. In the printed output, after `Custom Range...` was clicked, look for the `list:` lines of the next question. Send them to me together with the whole output.
-   - With options (`[options: ...]`): the model has to choose one of them; tell me whether the run now gets further.
-   - Without options: the two selects are not native `<select>` elements; send me the `elementsText` of that ask from `.build/author-probe.json` (the 40 lines around the date picker) and I will handle custom dropdowns.
+2. Look at the `list:` lines after `Custom Range...`:
+   - `[options: ...]`: the model now sees the real options and has to pick one; send me the run.
+   - `[options not read: SELECT, 0 options]` or another text: send me that line and the `listSnapshot` lines of that ask from `.build/author-probe.json` (a few raw lines). They show what Playwright sees under the select.

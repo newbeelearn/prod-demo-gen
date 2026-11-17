@@ -6,7 +6,7 @@ export interface ProbePage {
   viewport(): { width: number; height: number };
   snapshot(): Promise<string>;
   screenshot(): Promise<string>;
-  options(ref: string): Promise<string[] | null>;
+  options(ref: string): Promise<{ labels: string[] | null; info: string }>;
   act(choice: ActionChoice): Promise<void>;
   settle(ms: number): Promise<void>;
   close(): Promise<void>;

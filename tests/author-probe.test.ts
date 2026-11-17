@@ -28,10 +28,11 @@ class FakePage implements ProbePage {
   private attempts = 0;
   constructor(
     private snapshots: string[],
-    private opts: { urls?: string[]; failActs?: number[]; options?: Record<string, string[]> } = {},
+    private opts: { urls?: string[]; failActs?: number[]; options?: Record<string, string[]>; infos?: Record<string, string> } = {},
   ) {}
-  async options(ref: string): Promise<string[] | null> {
-    return this.opts.options?.[ref] ?? null;
+  async options(ref: string): Promise<{ labels: string[] | null; info: string }> {
+    const labels = this.opts.options?.[ref] ?? null;
+    return { labels, info: this.opts.infos?.[ref] ?? (labels === null ? 'unknown' : `SELECT, ${labels.length} options`) };
   }
   url(): string {
     const urls = this.opts.urls ?? ['http://app.test/'];
@@ -285,5 +286,22 @@ describe('authorProbe', () => {
     expect(result.steps.map((s) => s.outcome)).toEqual(['changed', 'blocked']);
     expect(result.steps[1].note).toContain('is a text field: do not click it, use fill');
     expect(String(client.requests[1].messages[1].content)).toContain('not done: "Search Pages..." is a text field');
+  });
+
+  it('says why the options of a list could not be read, and keeps the raw lines around it', async () => {
+    const snap = ['- button "Last 30 Days" [ref=e1]', '- combobox [ref=e2]', '  - generic: x'].join('\n');
+    const page = new FakePage([snap], { infos: { e2: 'DIV, 0 options' } });
+    const result = await authorProbe(opts(page, new ScriptedClient([answer([step('click', 'Last 30 Days')])])));
+    expect(result.asks[0].lists).toEqual(['combobox "combobox 1"   [options not read: DIV, 0 options]']);
+    expect(result.asks[0].listSnapshot).toEqual(['- combobox [ref=e2]', '  - generic: x']);
+    expect(formatProbe(result)).toContain('  list: combobox "combobox 1"   [options not read: DIV, 0 options]');
+  });
+
+  it('uses the options that the snapshot itself lists under a select', async () => {
+    const snap = ['- button "Last 30 Days" [ref=e1]', '- combobox [ref=e2]: Jan', '  - option "Jan" [selected]', '  - option "Feb"'].join('\n');
+    const client = new ScriptedClient([answer([step('select', 'combobox 1', 'Feb')])]);
+    const result = await authorProbe(opts(new FakePage([snap]), client));
+    expect(result.firstElements).toContain('combobox "combobox 1" = "Jan" [options: Jan | Feb]');
+    expect(result.steps[0].statement).toBe("await page.getByRole('combobox').selectOption('Feb');");
   });
 });

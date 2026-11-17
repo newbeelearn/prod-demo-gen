@@ -81,4 +81,13 @@ describe('parseSnapshot', () => {
     );
     expect(entries.map((e) => e.label)).toEqual(['combobox 1', 'combobox 2', 'textbox 1', '']);
   });
+
+  it('collects the options that are listed under a select and remembers the line of every element', () => {
+    const entries = parseSnapshot(
+      ['- combobox [ref=e1]: Jan', '  - option "Jan" [selected]', '  - option "Feb"', '- list [ref=e2]:', '  - option "x"'].join('\n'),
+    );
+    expect(entries[0].options).toEqual(['Jan', 'Feb']);
+    expect(entries.find((e) => e.ref === 'e2')?.options).toBeNull();
+    expect(entries.map((e) => e.line)).toEqual([0, 1, 2, 3, 4]);
+  });
 });
