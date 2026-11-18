@@ -31,7 +31,7 @@ export interface CodegenResult {
   stitched: StitchStageResult | null;
 }
 
-function startUrlOf(spec: string): string | null {
+export function startUrlOf(spec: string): string | null {
   for (const item of outlineSpec(spec).items) {
     const match = /^open "(.*)"$/.exec(item.summary);
     if (match !== null) return match[1];

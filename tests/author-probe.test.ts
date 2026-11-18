@@ -304,4 +304,15 @@ describe('authorProbe', () => {
     expect(result.firstElements).toContain('combobox "combobox 1" = "Jan" [options: Jan | Feb]');
     expect(result.steps[0].statement).toBe("await page.getByRole('combobox').selectOption('Feb');");
   });
+
+  it('keeps statements without a visible effect out of the codegen file and shows them as comments and in the output', async () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-probe-')), 'codegen.ts');
+    const page = new FakePage([S0, S1, S1]);
+    const client = new ScriptedClient([answer([step('click', 'Last 30 Days'), step('click', 'Apply')]), answer([], true)]);
+    const result = await authorProbe(opts(page, client, { execute: true, codegen: file }));
+    expect(result.statements).toEqual(["await page.getByRole('button', { name: 'Last 30 Days' }).click();"]);
+    expect(result.noEffect).toEqual(["await page.getByRole('button', { name: 'Apply' }).click();"]);
+    expect(fs.readFileSync(file, 'utf8')).toContain("  // no visible effect, left out: await page.getByRole('button', { name: 'Apply' }).click();");
+    expect(formatProbe(result)).toContain('statements without a visible effect (left out of the codegen file):');
+  });
 });

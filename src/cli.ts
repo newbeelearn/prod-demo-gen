@@ -32,6 +32,7 @@ import { formatNarrate, narrateDemo } from './stages/narrate';
 import { formatPropose, proposeDemo } from './stages/propose';
 import { codegenDemo, formatCodegen } from './stages/codegen';
 import { authorProbe, formatProbe } from './stages/author-probe';
+import { authorDemo, formatAuthor, readGoals } from './stages/author';
 import { formatStitch, recordedFileOf, stitchDemo, stitchModeFromFlags } from './stages/stitch';
 import { evalNarration, listFixtures } from './stages/eval-narration';
 
@@ -488,6 +489,67 @@ program
         out: options.out,
       });
       console.log(formatProbe(result));
+    },
+  );
+
+program
+  .command('author <demo>')
+  .description('let the model operate the page for one or more goals, record the steps and stitch them into the demo spec (one scene per goal)')
+  .option('--url <url>', 'start URL (creates a bare demo when the demo does not exist yet)')
+  .option(
+    '--goal <text>',
+    'a goal in plain words (repeatable; each goal becomes a scene)',
+    (value: string, previous: string[]) => previous.concat([value]),
+    [] as string[],
+  )
+  .option('--goals-file <file>', 'a text file with one goal per line (empty lines and lines starting with # are ignored)')
+  .option('--steps <n>', 'most steps per goal (default: ai.author.maxSteps)')
+  .option('--vision <mode>', 'give the model a screenshot of the page: off or screenshot; default: ai.author.vision')
+  .option('--headed', 'show the browser')
+  .option('--load-storage <file>', 'start logged in with a storage state file')
+  .option('--append', 'insert before demo.end()')
+  .option('--after <scene>', 'insert at the end of that scene')
+  .option('--replace <scene>', 'replace the statements of that scene')
+  .option('--dry-run', 'record the steps but do not change the spec')
+  .option('--narrate', 'run pdg narrate afterwards (writes narrations for the new scenes)')
+  .action(
+    async (
+      demo: string,
+      options: {
+        url?: string;
+        goal: string[];
+        goalsFile?: string;
+        steps?: string;
+        vision?: string;
+        headed?: boolean;
+        loadStorage?: string;
+        append?: boolean;
+        after?: string;
+        replace?: string;
+        dryRun?: boolean;
+        narrate?: boolean;
+      },
+    ) => {
+      const goals = [...options.goal, ...(options.goalsFile !== undefined ? readGoals(options.goalsFile) : [])];
+      const steps = options.steps === undefined ? undefined : Number.parseInt(options.steps, 10);
+      if (steps !== undefined && !(steps >= 1)) throw new Error('--steps must be a positive number');
+      if (options.vision !== undefined && !['off', 'screenshot'].includes(options.vision)) {
+        throw new Error('--vision must be off or screenshot');
+      }
+      const result = await authorDemo(demo, {
+        goals,
+        url: options.url,
+        steps,
+        vision: options.vision as 'off' | 'screenshot' | undefined,
+        headed: options.headed,
+        loadStorage: options.loadStorage,
+        mode: stitchModeFromFlags(options),
+        dryRun: options.dryRun,
+      });
+      console.log(formatAuthor(result));
+      if (options.narrate === true && result.stitched !== null && !result.stitched.dryRun && !result.stitched.cancelled) {
+        console.log(formatNarrate(await narrateDemo(demo, {})));
+      }
     },
   );
 

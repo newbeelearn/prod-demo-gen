@@ -133,6 +133,15 @@ The model reads the statement outline (like `pdg outline`), the product descript
 
 A small model cannot be trusted with numbers, so the tool repairs the answer and prints a `note:` for every repair: steps that do not exist are dropped, the first scene starts at the first step after the page opening, a scene at an existing marker or at the same step as another is dropped, a scene with fewer than `minStatements` steps is merged into its neighbour (its start is dropped; a first scene absorbs the next one instead), ids are made kebab-case and unique, and an empty hint is replaced by the summary of the first step. The model is asked again only when nothing usable is left, and the question names the starts it gave and the valid range; when the spec already has scenes, "no new scenes were proposed" is a valid result and nothing is written. `ai.propose.minStatements` is the main knob for how finely the demo is split: a higher value gives fewer, longer scenes (default 2). Review the result with `git diff` after `--apply`.
 
+## pdg author
+
+```
+node bin/pdg.js author <demo> --url <url> --goal "set the date range to September 2026" --goal "filter the pages by the word tool"
+node bin/pdg.js author <demo> --goals-file goals.txt --narrate
+```
+
+The model operates the page for each goal (the same engine as `pdg author-probe`, see below), the goals run one after the other in one browser session, and every goal becomes a scene: `await demo.scene('<id>', null, { ai: '<the goal>' });` followed by the statements that had an effect. The recording is written to `.build/<demo>/codegen.ts` and stitched into the spec like `pdg codegen` does (a missing demo is created as a bare demo and needs `--url`; for a spec that already has statements give `--append`, `--after <scene>` or `--replace <scene>`, or the terminal asks; `--dry-run` records without changing the spec; the old spec is saved to `.build/<demo>/spec.before-stitch.ts`). The first goal that is not reached stops the run (the page is then in an unknown state); what it did before is kept, with a comment `// goal not reached (...)` in the recorded file. Steps that changed nothing are left out of the spec and shown as comments in the recorded file. The goals are the hints of the scenes, so `pdg narrate <demo>` (or `--narrate`) writes the narrations next. Details are in `.build/<demo>/author.json`. The model decides when a goal is done: say in the goal what the end state is (for example "from September 1 to September 30"), and look at the result before you make the video.
+
 ## pdg author-probe (experiment)
 
 ```
