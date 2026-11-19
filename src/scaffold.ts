@@ -86,11 +86,16 @@ export function bareSpecTemplate(name: string, url: string): string {
 export function scaffoldBareDemo(name: string, url: string, root: string = process.cwd()): string[] {
   assertDemoName(name);
   const dir = path.join(root, 'demos', name);
-  if (fs.existsSync(dir)) throw new Error(`demos/${name} already exists`);
-  fs.mkdirSync(dir, { recursive: true });
   const spec = path.join(dir, `${name}.spec.ts`);
   const config = path.join(dir, 'demo.config.ts');
+  if (fs.existsSync(spec)) throw new Error(`demos/${name} already exists`);
+  fs.mkdirSync(dir, { recursive: true });
+  const created: string[] = [];
   fs.writeFileSync(spec, bareSpecTemplate(name, url));
-  fs.writeFileSync(config, renderConfigTemplate('demo'));
-  return [spec, config];
+  created.push(spec);
+  if (!fs.existsSync(config)) {
+    fs.writeFileSync(config, renderConfigTemplate('demo'));
+    created.push(config);
+  }
+  return created;
 }

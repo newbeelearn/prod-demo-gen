@@ -210,7 +210,10 @@ export function formatAuthor(result: AuthorResult): string {
   if (result.stitched === null) {
     lines.push('no statements were recorded; the spec was not changed');
   } else {
-    lines.push(formatStitch(result.stitched));
+    lines.push(...formatStitch(result.stitched).split('\n').filter((line) => !line.startsWith('next:')));
+    if (!result.stitched.dryRun && !result.stitched.cancelled) {
+      lines.push(`next: pdg narrate ${result.demo} (writes the narrations from the goals), then pdg run ${result.demo}`);
+    }
   }
   lines.push(`details: ${path.relative(process.cwd(), result.detailsFile)}`);
   return lines.join('\n');

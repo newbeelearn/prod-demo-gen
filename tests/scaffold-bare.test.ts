@@ -26,4 +26,15 @@ describe('bare demo', () => {
     expect(() => scaffoldBareDemo('my-demo', 'http://x/', root)).toThrow(/already exists/);
     expect(() => scaffoldBareDemo('My_Demo', 'http://x/', root)).toThrow(/invalid demo name/);
   });
+
+  it('fills in a demo folder whose spec was deleted and keeps its config', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-bare-'));
+    const [spec, config] = scaffoldBareDemo('my-demo', 'http://x/', root);
+    fs.unlinkSync(spec);
+    fs.writeFileSync(config, '// my own settings\n');
+    const created = scaffoldBareDemo('my-demo', 'http://y/', root);
+    expect(created).toEqual([spec]);
+    expect(fs.readFileSync(config, 'utf8')).toBe('// my own settings\n');
+    expect(fs.readFileSync(spec, 'utf8')).toContain('await page.goto("http://y/");');
+  });
 });

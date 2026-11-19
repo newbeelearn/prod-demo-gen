@@ -191,6 +191,17 @@ describe('authorDemo', () => {
     expect(specOf(root)).toContain("  await demo.scene('open-the-date-menu-2', null, { ai: 'open the date menu' });");
   });
 
+  it('creates the spec of a demo folder whose spec file was deleted', async () => {
+    const root = makeRoot();
+    fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.ts'), '// mine\n');
+    const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
+    const result = await authorDemo('demo-a', { root, url: 'http://app.test/', goals: [GOAL1], ...base(new FakePage([S0, S1]), client) });
+    expect(result.created).toBe(true);
+    expect(specOf(root)).toContain("name: 'Last 30 Days'");
+    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.ts'), 'utf8')).toBe('// mine\n');
+  });
+
   it('--dry-run records the file but does not change the spec', async () => {
     const root = makeRoot();
     const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
@@ -234,6 +245,8 @@ describe('formatAuthor', () => {
     expect(text).toContain('goal 1 "open the date menu" -> scene open-the-date-menu: done, 2 questions, 1 statement');
     expect(text).toContain('inserted 2 statements before demo.end()');
     expect(text).toContain('details: ');
+    expect(text).toContain('next: pdg narrate demo-a (writes the narrations from the goals), then pdg run demo-a');
+    expect(text).not.toContain('pdg propose');
   });
 });
 
