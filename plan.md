@@ -1,9 +1,10 @@
-# prd-demo-gen — AI-12-fixes-1
+# prd-demo-gen — AI-12-fixes-2 (numbers in a goal)
 
-**What your two runs showed**
-- **Run 2 worked end to end:** `pdg author gsc-new-2 ...` created the bare demo, ran the three goals in one session (72 s, 6 s and 20 s), reached all three (`done`), and stitched 15 statements into the spec. This is the first time URL and goals have produced a spec by themselves.
-- **Run 1 failed with `demos/gsc-new already exists`:** you had deleted only the spec file, the demo folder (with its `demo.config.ts`) was still there, and the creation of a bare demo refuses a folder that exists. It is now tolerant: if the folder exists but the spec does not, only the spec is created (and `demo.config.ts` only if it is missing; an existing one is never touched). A demo that has a spec is still refused ("already exists"). This also applies to `pdg codegen`, which uses the same function.
-- **The line `next: pdg propose gsc-new-2 (scenes), then pdg narrate` was wrong for `author`:** the scenes already exist (one per goal, the goal is the hint). The output now says `next: pdg narrate <demo> (writes the narrations from the goals), then pdg run <demo>`.
+**What your spec shows:** the date scene of `gsc-new-2` ends with `click '3'` and the range button `2026-09-01 → 2026-09-03`, but the goal said "from September 1 to September 30". The model did not click `30`. The cause is mine, in the list of elements that the model is shown:
+- Words of one or two characters were thrown away when the elements were ranked against the goal, **also numbers**. So `1` and `30` in the goal counted for nothing, the 30 day buttons were ranked only by their position on the page, and with a budget of 40 elements the button `30` was probably cut off (the model could only see `3`).
+- (The resolver itself is fine: `30` matches the button `30` exactly; the model asked for something it could not see.)
+
+**What this plan changes:** numbers of any length count as words (`wordsOf('from September 1 to September 30')` is now `from, september, 1, september, 30`), so the buttons `1` and `30` rank first when the goal names them, in the same way as `Search Pages` ranks first for "filter the pages". Two tests show it: with 60 numbered buttons and a budget of 5, `1` and `30` are in the list first; and a target `30` resolves to the button `30`, `3` to the button `3`.
 
 ## Rules for the implementing model (read before every prompt)
 
@@ -17,147 +18,263 @@ Prompts must be run in order.
 
 ---
 
-## Prompt 1: src/scaffold.ts
+## Prompt 1: src/author/vocabulary.ts
 
-**Context:** `scaffoldBareDemo` creates only what is missing: the spec (refused when it exists) and `demo.config.ts` (only when it does not exist). One edit.
-**Target File:** `src/scaffold.ts` (edit)
-
-**Change 1:**
-Identifier: the whole function `export function scaffoldBareDemo(name: string, url: string, root: string = process.cwd()): string[] { ... }` (from its first line to its closing `}`)
-Instruction: replace the whole function with exactly this.
-```ts
-export function scaffoldBareDemo(name: string, url: string, root: string = process.cwd()): string[] {
-  assertDemoName(name);
-  const dir = path.join(root, 'demos', name);
-  const spec = path.join(dir, `${name}.spec.ts`);
-  const config = path.join(dir, 'demo.config.ts');
-  if (fs.existsSync(spec)) throw new Error(`demos/${name} already exists`);
-  fs.mkdirSync(dir, { recursive: true });
-  const created: string[] = [];
-  fs.writeFileSync(spec, bareSpecTemplate(name, url));
-  created.push(spec);
-  if (!fs.existsSync(config)) {
-    fs.writeFileSync(config, renderConfigTemplate('demo'));
-    created.push(config);
-  }
-  return created;
-}
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0; `npx vitest run tests/scaffold-bare.test.ts tests/codegen.test.ts` → all pass.
-
----
-
-## Prompt 2: src/stages/author.ts
-
-**Context:** `formatAuthor` leaves out the `next:` line of the stitch result (it suggests `pdg propose`) and gives its own. One edit.
-**Target File:** `src/stages/author.ts` (edit)
+**Context:** One edit: `wordsOf` also keeps numbers of one or two digits.
+**Target File:** `src/author/vocabulary.ts` (edit)
 
 **Change 1:**
-Identifier: the line `    lines.push(formatStitch(result.stitched));`
-Instruction: replace it with these lines.
+Identifier: the line `  return (text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []).map(stem);`
+Instruction: replace it with:
 ```ts
-    lines.push(...formatStitch(result.stitched).split('\n').filter((line) => !line.startsWith('next:')));
-    if (!result.stitched.dryRun && !result.stitched.cancelled) {
-      lines.push(`next: pdg narrate ${result.demo} (writes the narrations from the goals), then pdg run ${result.demo}`);
-    }
+  return (text.toLowerCase().match(/[a-z0-9]{3,}|[0-9]+/g) ?? []).map(stem);
 ```
 
 **Verify:** `npx tsc --noEmit` → no output, exit 0.
 
 ---
 
-## Prompt 3: tests/scaffold-bare.test.ts
+## Prompt 2: tests/author-vocabulary.test.ts
 
-**Context:** One more test: a demo folder whose spec was deleted. This replaces the whole file.
-**Target File:** `tests/scaffold-bare.test.ts` (replace whole file)
+**Context:** Tests for the vocabulary, with numbers in the goal. This replaces the whole file.
+**Target File:** `tests/author-vocabulary.test.ts` (replace whole file)
 
 **Change 1:**
 Identifier: whole file
 Instruction: replace the entire content with exactly this.
 ```ts
 import { describe, it, expect } from 'vitest';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { parseSpec } from '../src/ast/source';
-import { bareSpecTemplate, scaffoldBareDemo } from '../src/scaffold';
+import { parseSnapshot } from '../src/author/snapshot';
+import { buildVocabulary, describeElement, relevance, renderVocabularyText, wordsOf } from '../src/author/vocabulary';
 
-describe('bare demo', () => {
-  it('the template is a valid spec without placeholder scenes', () => {
-    const text = bareSpecTemplate('my-demo', 'http://x/');
-    expect(text).not.toContain('TODO');
-    expect(text).toContain('await page.goto("http://x/");');
-    expect(parseSpec(text, 'bare.ts').statements).toHaveLength(2);
+const viewport = { width: 1280, height: 800 };
+
+describe('buildVocabulary', () => {
+  it('offers every element, the best match for the goal first, also elements below the visible part', () => {
+    const entries = parseSnapshot(
+      [
+        '- button "Alpha" [ref=e1] [box=10,10,80,30]',
+        '- textbox "Search Pages..." [ref=e2] [box=10,2000,200,30]',
+        '- button "Beta" [ref=e3] [box=100,10,80,30]',
+        '- generic [ref=e4]',
+        '- iframe [ref=e5]',
+      ].join('\n'),
+    );
+    const view = buildVocabulary(entries, viewport, 'filter the pages by tool', 40);
+    expect(view.text.split('\n')).toEqual(['textbox "Search Pages..."', 'button "Alpha"', 'button "Beta"']);
+    expect(view.entries.map((e) => e.ref)).toEqual(['e2', 'e1', 'e3']);
+    expect(view).toMatchObject({ total: 3, visible: 2, shown: 3 });
   });
 
-  it('scaffoldBareDemo creates the spec and the demo config', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-bare-'));
-    const files = scaffoldBareDemo('my-demo', 'http://x/', root);
-    expect(files.map((f) => path.basename(f))).toEqual(['my-demo.spec.ts', 'demo.config.ts']);
-    for (const file of files) expect(fs.existsSync(file)).toBe(true);
+  it('cuts the list at maxElements and says how many are left out', () => {
+    const entries = parseSnapshot(Array.from({ length: 6 }, (_, i) => `- button "B${i}" [ref=e${i + 1}]`).join('\n'));
+    const view = buildVocabulary(entries, viewport, '', 4);
+    expect(view.text.split('\n')).toHaveLength(5);
+    expect(view.text.split('\n')[4]).toBe('... (2 less likely elements not shown)');
+    expect(view.shown).toBe(4);
   });
 
-  it('refuses an existing demo and an invalid name', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-bare-'));
-    scaffoldBareDemo('my-demo', 'http://x/', root);
-    expect(() => scaffoldBareDemo('my-demo', 'http://x/', root)).toThrow(/already exists/);
-    expect(() => scaffoldBareDemo('My_Demo', 'http://x/', root)).toThrow(/invalid demo name/);
+  it('describes flags and values and shortens long names', () => {
+    const [box, field, long] = parseSnapshot(
+      ['- checkbox "Compare previous" [checked] [ref=e1]', '- textbox "Queries": tool', `- button "${'x'.repeat(200)}" [ref=e3]`].join('\n'),
+    );
+    expect(describeElement(box)).toBe('checkbox "Compare previous" [checked]');
+    expect(describeElement(field)).toBe('textbox "Queries" = "tool"');
+    expect(describeElement(long).length).toBeLessThan(100);
+  });
+});
+
+describe('relevance', () => {
+  it('splits words, drops a plural s, and scores matches with the goal', () => {
+    expect(wordsOf('Filters the Pages!')).toEqual(['filter', 'the', 'page']);
+    expect(wordsOf('from September 1 to September 30')).toEqual(['from', 'september', '1', 'september', '30']);
+    const goal = new Set(wordsOf('compare previous data'));
+    const [box, button] = parseSnapshot('- checkbox "Compare previous" [ref=e1]\n- button "Apply" [ref=e2]');
+    expect(relevance(box, goal)).toBe(5);
+    expect(relevance(button, goal)).toBe(0);
+  });
+});
+
+describe('which elements are offered', () => {
+  it('offers interactive roles only: no headings or column headers, cells only when they are clickable', () => {
+    const entries = parseSnapshot(
+      [
+        '- heading "Pages" [level=3] [ref=e1]',
+        '- columnheader "Clicks" [ref=e2]',
+        '- cell "United States" [ref=e3]',
+        '- cell "Germany" [ref=e4] [cursor=pointer]',
+        '- link "Docs" [ref=e5] [cursor=pointer]',
+        '- generic [ref=e6] [cursor=pointer]: E',
+        '- tab "Overview" [ref=e7]',
+      ].join('\n'),
+    );
+    const view = buildVocabulary(entries, viewport, '', 40);
+    expect(view.text.split('\n')).toEqual(['cell "Germany"', 'link "Docs"', 'tab "Overview"']);
   });
 
-  it('fills in a demo folder whose spec was deleted and keeps its config', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-bare-'));
-    const [spec, config] = scaffoldBareDemo('my-demo', 'http://x/', root);
-    fs.unlinkSync(spec);
-    fs.writeFileSync(config, '// my own settings\n');
-    const created = scaffoldBareDemo('my-demo', 'http://y/', root);
-    expect(created).toEqual([spec]);
-    expect(fs.readFileSync(config, 'utf8')).toBe('// my own settings\n');
-    expect(fs.readFileSync(spec, 'utf8')).toContain('await page.goto("http://y/");');
+  it('lists fields by placeholder or by a numbered label', () => {
+    const entries = parseSnapshot(
+      ['- textbox [ref=e1]:', '  - /placeholder: Search Pages...', '- combobox [ref=e2]: "8"', '- button [ref=e3]'].join('\n'),
+    );
+    const view = buildVocabulary(entries, viewport, 'search pages', 40);
+    expect(view.text.split('\n')).toEqual(['textbox "Search Pages..."', 'combobox "combobox 1" = "8"']);
+  });
+});
+
+describe('select options', () => {
+  it('shows the options of a list, at most 15, and the number of hidden elements', () => {
+    const [list] = parseSnapshot('- combobox [ref=e1]: "8"');
+    list.options = ['Jan', 'Feb', 'Mar'];
+    expect(describeElement(list)).toBe('combobox "combobox 1" = "8" [options: Jan | Feb | Mar]');
+    list.options = Array.from({ length: 20 }, (_, i) => `M${i + 1}`);
+    expect(describeElement(list)).toContain('M15 | ...]');
+    list.options = null;
+    expect(renderVocabularyText([list], 3)).toBe('combobox "combobox 1" = "8"\n... (3 less likely elements not shown)');
+  });
+});
+
+describe('numbers in the goal', () => {
+  it('keeps the buttons whose names are numbers from the goal, also when many other buttons compete', () => {
+    const entries = parseSnapshot(Array.from({ length: 60 }, (_, i) => `- button "${i + 1}" [ref=e${i + 1}]`).join('\n'));
+    const view = buildVocabulary(entries, viewport, 'set the range from September 1 to September 30', 5);
+    expect(view.text.split('\n').slice(0, 5)).toEqual(['button "1"', 'button "30"', 'button "2"', 'button "3"', 'button "4"']);
   });
 });
 ```
 
-**Verify:** `npx vitest run tests/scaffold-bare.test.ts` → `4 passed`.
+**Verify:** `npx vitest run tests/author-vocabulary.test.ts` → `8 passed`.
 
 ---
 
-## Prompt 4: tests/author.test.ts
+## Prompt 3: tests/author-resolve.test.ts
 
-**Context:** Two edits: the wording test also checks the new `next:` line, and a new test for a demo folder without a spec.
-**Target File:** `tests/author.test.ts` (edit)
+**Context:** Tests for the resolution, with numbers. This replaces the whole file.
+**Target File:** `tests/author-resolve.test.ts` (replace whole file)
 
 **Change 1:**
-Identifier: the line `    expect(text).toContain('details: ');`
-Instruction: add these two lines directly after it.
+Identifier: whole file
+Instruction: replace the entire content with exactly this.
 ```ts
-    expect(text).toContain('next: pdg narrate demo-a (writes the narrations from the goals), then pdg run demo-a');
-    expect(text).not.toContain('pdg propose');
-```
+import { describe, it, expect } from 'vitest';
+import { isRoleWord, matchOption, matchScore, parseTarget, resolveTarget, suggestNames } from '../src/author/resolve';
+import { parseSnapshot } from '../src/author/snapshot';
 
-**Change 2:**
-Identifier: the line `  it('--dry-run records the file but does not change the spec', async () => {`
-Instruction: insert this block directly BEFORE that line (leave a blank line between the blocks).
-```ts
-  it('creates the spec of a demo folder whose spec file was deleted', async () => {
-    const root = makeRoot();
-    fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.ts'), '// mine\n');
-    const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
-    const result = await authorDemo('demo-a', { root, url: 'http://app.test/', goals: [GOAL1], ...base(new FakePage([S0, S1]), client) });
-    expect(result.created).toBe(true);
-    expect(specOf(root)).toContain("name: 'Last 30 Days'");
-    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.ts'), 'utf8')).toBe('// mine\n');
+const viewport = { width: 1280, height: 800 };
+const entries = parseSnapshot(
+  [
+    '- button "Last 30 Days" [ref=e1]',
+    '- button "Apply" [ref=e2]',
+    '- textbox "Search Pages..." [ref=e3]',
+    '- textbox "Queries Search..." [ref=e4]',
+    '- checkbox "Compare previous" [ref=e5]',
+    '- combobox "Month" [ref=e6]',
+    '- button "Apply" [ref=e7]',
+    '- button "Go" [ref=e8]',
+  ].join('\n'),
+);
+const ref = (action: 'click' | 'fill' | 'check', target: string): string | null =>
+  resolveTarget(entries, action, target, viewport)?.entry.ref ?? null;
+
+describe('matchScore', () => {
+  it('scores exact, partial and unrelated names', () => {
+    const [apply] = parseSnapshot('- button "Apply" [ref=e1]');
+    expect(matchScore(apply, 'apply')).toBe(100);
+    expect(matchScore(apply, 'Apply button')).toBeGreaterThan(40);
+    expect(matchScore(apply, 'Download report')).toBe(0);
+    const [go, search] = parseSnapshot('- button "Go" [ref=e1]\n- textbox "Search Pages..." [ref=e2]');
+    expect(matchScore(go, 'go')).toBe(100);
+    expect(matchScore(search, 'Search Pages')).toBe(100);
+  });
+});
+
+describe('resolveTarget', () => {
+  it('finds the element by its name, also when the plan adds words like box or checkbox', () => {
+    expect(ref('fill', 'Search Pages')).toBe('e3');
+    expect(ref('fill', 'Search Pages box')).toBe('e3');
+    expect(ref('check', 'the Compare previous checkbox')).toBe('e5');
+    expect(ref('click', 'Last 30 Days')).toBe('e1');
   });
 
+  it('only considers elements the action fits, and gives up on weak matches', () => {
+    expect(ref('fill', 'Apply')).toBeNull();
+    expect(ref('click', 'Download report')).toBeNull();
+    expect(ref('click', 'Search Pages')).toBe('e3');
+  });
+
+  it('uses the first of several equal matches and says so', () => {
+    const result = resolveTarget(entries, 'click', 'Apply', viewport);
+    expect(result?.entry.ref).toBe('e2');
+    expect(result?.ambiguous).toBe(true);
+    expect(resolveTarget(entries, 'click', 'Last 30 Days', viewport)?.ambiguous).toBe(false);
+  });
+});
+
+describe('suggestNames', () => {
+  it('lists the closest names the action can use, without duplicates', () => {
+    expect(suggestNames(entries, 'fill', 'search', 2)).toEqual(['Search Pages...', 'Queries Search...']);
+    expect(suggestNames(entries, 'click', 'apply', 3)[0]).toBe('Apply');
+    expect(suggestNames(entries, 'click', 'apply', 10).filter((n) => n === 'Apply')).toHaveLength(1);
+  });
+});
+
+describe('targets copied from the list', () => {
+  it('takes the name out of a copied line and remembers the role', () => {
+    expect(parseTarget('checkbox "Compare previous"')).toEqual({ name: 'Compare previous', roles: ['checkbox', 'switch'] });
+    expect(parseTarget(`"checkbox 'Compare previous'"`)).toEqual({ name: 'Compare previous', roles: ['checkbox', 'switch'] });
+    expect(parseTarget('input "Start Date"')).toEqual({ name: 'Start Date', roles: ['textbox', 'searchbox', 'spinbutton'] });
+    expect(parseTarget('Search Pages...')).toEqual({ name: 'Search Pages...', roles: null });
+    expect(parseTarget('"Apply"')).toEqual({ name: 'Apply', roles: null });
+    expect(parseTarget('Save "now"')).toEqual({ name: 'Save "now"', roles: null });
+  });
+
+  it('resolves a copied line, prefers the named role, and falls back when that role has no match', () => {
+    expect(ref('check', 'checkbox "Compare previous"')).toBe('e5');
+    expect(ref('click', 'button "Apply"')).toBe('e2');
+    expect(ref('click', 'textbox "Last 30 Days"')).toBe('e1');
+  });
+});
+
+
+describe('matchOption', () => {
+  const months = ['January', 'February', 'September', 'October'];
+
+  it('finds an option by its name, ignoring case, or by a unique prefix in either direction', () => {
+    expect(matchOption(months, 'september')).toBe('September');
+    expect(matchOption(months, 'Sep')).toBe('September');
+    expect(matchOption(['Sep', 'Oct'], 'September')).toBe('Sep');
+    expect(matchOption(months, 'Smarch')).toBeNull();
+    expect(matchOption(['Jun', 'July'], 'Ju')).toBeNull();
+    expect(matchOption(['Jul', 'July'], 'Jul')).toBe('Jul');
+    expect(matchOption(months, '  ')).toBeNull();
+  });
+
+  it('knows a bare role word', () => {
+    expect(isRoleWord('textbox')).toBe(true);
+    expect(isRoleWord(' Button ')).toBe(true);
+    expect(isRoleWord('Search Pages')).toBe(false);
+  });
+});
+
+describe('numbers', () => {
+  it('a number matches only the element with exactly that number', () => {
+    const days = parseSnapshot(['- button "3" [ref=e1]', '- button "30" [ref=e2]', '- button "Last 30 Days" [ref=e3]'].join('\n'));
+    const which = (target: string): string | null => resolveTarget(days, 'click', target, viewport)?.entry.ref ?? null;
+    expect(which('30')).toBe('e2');
+    expect(which('3')).toBe('e1');
+    expect(which('button "30"')).toBe('e2');
+    expect(which('Last 30 Days')).toBe('e3');
+  });
+});
 ```
 
-**Verify:** `npx vitest run tests/author.test.ts` → `11 passed`; `npm run check` → all pass (102 test files, 573 tests: 571 + 2).
+**Verify:** `npx vitest run tests/author-resolve.test.ts` → `10 passed`; `npm run check` → all pass (102 test files, 575 tests: 573 + 2).
 
 ---
 
 ## Review gate (human)
 
-1. Delete the spec of the demo again and run the same command as in your first run; it must now say `created demos/gsc-new/ (bare spec)` and keep your `demos/gsc-new/demo.config.ts`.
-2. Open `demos/gsc-new-2/gsc-new-2.spec.ts` (the demo from your second run) and send it to me: I want to see the three scenes with their hints and the statements, next to your recorded `gsc-demo`.
-3. Then the rest of the chain on that demo: `node bin/pdg.js narrate gsc-new-2 --samples 2 --dry-run`, `node bin/pdg.js narrate gsc-new-2`, `node bin/pdg.js run gsc-new-2 --draft`, and tell me how the draft video compares with the manual one (timing of the clicks, whether every step shows what the narration says, anything that has to be fixed by hand).
+1. Rerun the date goal on a fresh demo (delete the old demo folder first, or use a new name):
+```
+node bin/pdg.js author gsc-new-3 --url $U --goal "set the date range to September 2026, from September 1 to September 30, and turn on compare previous" --headed
+```
+   Expected in the spec: `click '1'`, then `click '30'` (not `3`), and the range button `2026-09-01 → 2026-09-30`.

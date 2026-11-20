@@ -42,6 +42,7 @@ describe('buildVocabulary', () => {
 describe('relevance', () => {
   it('splits words, drops a plural s, and scores matches with the goal', () => {
     expect(wordsOf('Filters the Pages!')).toEqual(['filter', 'the', 'page']);
+    expect(wordsOf('from September 1 to September 30')).toEqual(['from', 'september', '1', 'september', '30']);
     const goal = new Set(wordsOf('compare previous data'));
     const [box, button] = parseSnapshot('- checkbox "Compare previous" [ref=e1]\n- button "Apply" [ref=e2]');
     expect(relevance(box, goal)).toBe(5);
@@ -84,5 +85,13 @@ describe('select options', () => {
     expect(describeElement(list)).toContain('M15 | ...]');
     list.options = null;
     expect(renderVocabularyText([list], 3)).toBe('combobox "combobox 1" = "8"\n... (3 less likely elements not shown)');
+  });
+});
+
+describe('numbers in the goal', () => {
+  it('keeps the buttons whose names are numbers from the goal, also when many other buttons compete', () => {
+    const entries = parseSnapshot(Array.from({ length: 60 }, (_, i) => `- button "${i + 1}" [ref=e${i + 1}]`).join('\n'));
+    const view = buildVocabulary(entries, viewport, 'set the range from September 1 to September 30', 5);
+    expect(view.text.split('\n').slice(0, 5)).toEqual(['button "1"', 'button "30"', 'button "2"', 'button "3"', 'button "4"']);
   });
 });

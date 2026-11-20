@@ -97,3 +97,14 @@ describe('matchOption', () => {
     expect(isRoleWord('Search Pages')).toBe(false);
   });
 });
+
+describe('numbers', () => {
+  it('a number matches only the element with exactly that number', () => {
+    const days = parseSnapshot(['- button "3" [ref=e1]', '- button "30" [ref=e2]', '- button "Last 30 Days" [ref=e3]'].join('\n'));
+    const which = (target: string): string | null => resolveTarget(days, 'click', target, viewport)?.entry.ref ?? null;
+    expect(which('30')).toBe('e2');
+    expect(which('3')).toBe('e1');
+    expect(which('button "30"')).toBe('e2');
+    expect(which('Last 30 Days')).toBe('e3');
+  });
+});

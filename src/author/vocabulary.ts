@@ -17,7 +17,7 @@ function stem(word: string): string {
 }
 
 export function wordsOf(text: string): string[] {
-  return (text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []).map(stem);
+  return (text.toLowerCase().match(/[a-z0-9]{3,}|[0-9]+/g) ?? []).map(stem);
 }
 
 export function relevance(entry: SnapshotEntry, goalWords: Set<string>): number {
