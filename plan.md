@@ -1,280 +1,205 @@
-# prd-demo-gen — AI-12-fixes-2 (numbers in a goal)
+# prd-demo-gen — AI-13 (documentation and sign-off of the AI phase)
 
-**What your spec shows:** the date scene of `gsc-new-2` ends with `click '3'` and the range button `2026-09-01 → 2026-09-03`, but the goal said "from September 1 to September 30". The model did not click `30`. The cause is mine, in the list of elements that the model is shown:
-- Words of one or two characters were thrown away when the elements were ranked against the goal, **also numbers**. So `1` and `30` in the goal counted for nothing, the 30 day buttons were ranked only by their position on the page, and with a budget of 40 elements the button `30` was probably cut off (the model could only see `3`).
-- (The resolver itself is fine: `30` matches the button `30` exactly; the model asked for something it could not see.)
+**Scope:** two new documents, no code. `docs/ai-quickstart.md` is the whole AI path in one place (what to configure, which commands in which order, what to check by hand, what the tools cannot do). `docs/acceptance-ai.md` is the sign-off form of the AI phase, with the measurements you already took filled in.
 
-**What this plan changes:** numbers of any length count as words (`wordsOf('from September 1 to September 30')` is now `from, september, 1, september, 30`), so the buttons `1` and `30` rank first when the goal names them, in the same way as `Search Pages` ranks first for "filter the pages". Two tests show it: with 60 numbered buttons and a budget of 5, `1` and `30` are in the list first; and a target `30` resolves to the button `30`, `3` to the button `3`.
+**Numbers used (from your runs):** `pdg author` with three goals on the GSC demo: 72.2 s + 6.1 s + 20.5 s = 98.8 s (model `01_qwen35-3.6`, the 35B-A3B model, thinking switched off); the date goal alone: 100.3 s (8 statements); `pdg narrate` on one scene: 15.0 s (including the 2.7 s observation run); first full `pdg run` of that demo: 31.6 s (recording 14.8 s, voice 13.1 s of audio).
 
 ## Rules for the implementing model (read before every prompt)
 
-1. Do exactly what the prompt says. Create or edit only the Target File.
+1. Do exactly what the prompt says. Create only the Target File.
 2. Copy content exactly. Do not rename, reformat or "improve".
-3. Do not change any other file. Do not install any package.
-4. Run the Verify commands. If the output differs from "Expected", STOP and paste the full output.
-5. Project facts: Linux, Node 24, npm, CommonJS, TypeScript run through `tsx`, tests with Vitest, zod 4.
+3. Do not change any other file.
+4. Run the Verify command. If the output differs from "Expected", STOP and paste the full output.
 
 Prompts must be run in order.
 
 ---
 
-## Prompt 1: src/author/vocabulary.ts
+## Prompt 1: docs/ai-quickstart.md
 
-**Context:** One edit: `wordsOf` also keeps numbers of one or two digits.
-**Target File:** `src/author/vocabulary.ts` (edit)
-
-**Change 1:**
-Identifier: the line `  return (text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []).map(stem);`
-Instruction: replace it with:
-```ts
-  return (text.toLowerCase().match(/[a-z0-9]{3,}|[0-9]+/g) ?? []).map(stem);
-```
-
-**Verify:** `npx tsc --noEmit` → no output, exit 0.
-
----
-
-## Prompt 2: tests/author-vocabulary.test.ts
-
-**Context:** Tests for the vocabulary, with numbers in the goal. This replaces the whole file.
-**Target File:** `tests/author-vocabulary.test.ts` (replace whole file)
+**Context:** The AI path in one document.
+**Target File:** `docs/ai-quickstart.md` (new)
 
 **Change 1:**
 Identifier: whole file
-Instruction: replace the entire content with exactly this.
-```ts
-import { describe, it, expect } from 'vitest';
-import { parseSnapshot } from '../src/author/snapshot';
-import { buildVocabulary, describeElement, relevance, renderVocabularyText, wordsOf } from '../src/author/vocabulary';
+Instruction: create the file with exactly this content.
+````markdown
+# The AI path in one page
 
-const viewport = { width: 1280, height: 800 };
+From a URL and a few goals to a narrated video:
 
-describe('buildVocabulary', () => {
-  it('offers every element, the best match for the goal first, also elements below the visible part', () => {
-    const entries = parseSnapshot(
-      [
-        '- button "Alpha" [ref=e1] [box=10,10,80,30]',
-        '- textbox "Search Pages..." [ref=e2] [box=10,2000,200,30]',
-        '- button "Beta" [ref=e3] [box=100,10,80,30]',
-        '- generic [ref=e4]',
-        '- iframe [ref=e5]',
-      ].join('\n'),
-    );
-    const view = buildVocabulary(entries, viewport, 'filter the pages by tool', 40);
-    expect(view.text.split('\n')).toEqual(['textbox "Search Pages..."', 'button "Alpha"', 'button "Beta"']);
-    expect(view.entries.map((e) => e.ref)).toEqual(['e2', 'e1', 'e3']);
-    expect(view).toMatchObject({ total: 3, visible: 2, shown: 3 });
-  });
-
-  it('cuts the list at maxElements and says how many are left out', () => {
-    const entries = parseSnapshot(Array.from({ length: 6 }, (_, i) => `- button "B${i}" [ref=e${i + 1}]`).join('\n'));
-    const view = buildVocabulary(entries, viewport, '', 4);
-    expect(view.text.split('\n')).toHaveLength(5);
-    expect(view.text.split('\n')[4]).toBe('... (2 less likely elements not shown)');
-    expect(view.shown).toBe(4);
-  });
-
-  it('describes flags and values and shortens long names', () => {
-    const [box, field, long] = parseSnapshot(
-      ['- checkbox "Compare previous" [checked] [ref=e1]', '- textbox "Queries": tool', `- button "${'x'.repeat(200)}" [ref=e3]`].join('\n'),
-    );
-    expect(describeElement(box)).toBe('checkbox "Compare previous" [checked]');
-    expect(describeElement(field)).toBe('textbox "Queries" = "tool"');
-    expect(describeElement(long).length).toBeLessThan(100);
-  });
-});
-
-describe('relevance', () => {
-  it('splits words, drops a plural s, and scores matches with the goal', () => {
-    expect(wordsOf('Filters the Pages!')).toEqual(['filter', 'the', 'page']);
-    expect(wordsOf('from September 1 to September 30')).toEqual(['from', 'september', '1', 'september', '30']);
-    const goal = new Set(wordsOf('compare previous data'));
-    const [box, button] = parseSnapshot('- checkbox "Compare previous" [ref=e1]\n- button "Apply" [ref=e2]');
-    expect(relevance(box, goal)).toBe(5);
-    expect(relevance(button, goal)).toBe(0);
-  });
-});
-
-describe('which elements are offered', () => {
-  it('offers interactive roles only: no headings or column headers, cells only when they are clickable', () => {
-    const entries = parseSnapshot(
-      [
-        '- heading "Pages" [level=3] [ref=e1]',
-        '- columnheader "Clicks" [ref=e2]',
-        '- cell "United States" [ref=e3]',
-        '- cell "Germany" [ref=e4] [cursor=pointer]',
-        '- link "Docs" [ref=e5] [cursor=pointer]',
-        '- generic [ref=e6] [cursor=pointer]: E',
-        '- tab "Overview" [ref=e7]',
-      ].join('\n'),
-    );
-    const view = buildVocabulary(entries, viewport, '', 40);
-    expect(view.text.split('\n')).toEqual(['cell "Germany"', 'link "Docs"', 'tab "Overview"']);
-  });
-
-  it('lists fields by placeholder or by a numbered label', () => {
-    const entries = parseSnapshot(
-      ['- textbox [ref=e1]:', '  - /placeholder: Search Pages...', '- combobox [ref=e2]: "8"', '- button [ref=e3]'].join('\n'),
-    );
-    const view = buildVocabulary(entries, viewport, 'search pages', 40);
-    expect(view.text.split('\n')).toEqual(['textbox "Search Pages..."', 'combobox "combobox 1" = "8"']);
-  });
-});
-
-describe('select options', () => {
-  it('shows the options of a list, at most 15, and the number of hidden elements', () => {
-    const [list] = parseSnapshot('- combobox [ref=e1]: "8"');
-    list.options = ['Jan', 'Feb', 'Mar'];
-    expect(describeElement(list)).toBe('combobox "combobox 1" = "8" [options: Jan | Feb | Mar]');
-    list.options = Array.from({ length: 20 }, (_, i) => `M${i + 1}`);
-    expect(describeElement(list)).toContain('M15 | ...]');
-    list.options = null;
-    expect(renderVocabularyText([list], 3)).toBe('combobox "combobox 1" = "8"\n... (3 less likely elements not shown)');
-  });
-});
-
-describe('numbers in the goal', () => {
-  it('keeps the buttons whose names are numbers from the goal, also when many other buttons compete', () => {
-    const entries = parseSnapshot(Array.from({ length: 60 }, (_, i) => `- button "${i + 1}" [ref=e${i + 1}]`).join('\n'));
-    const view = buildVocabulary(entries, viewport, 'set the range from September 1 to September 30', 5);
-    expect(view.text.split('\n').slice(0, 5)).toEqual(['button "1"', 'button "30"', 'button "2"', 'button "3"', 'button "4"']);
-  });
-});
+```
+pdg author  <demo> --url <url> --goal "..." --goal "..."    # operate the page, record the steps, one scene per goal
+pdg narrate <demo>                                          # write the narration of every scene from its goal
+pdg run     <demo>                                          # voice, recording, captions, video
 ```
 
-**Verify:** `npx vitest run tests/author-vocabulary.test.ts` → `8 passed`.
+Every step can also be done by hand; the AI commands only write into the spec (`demos/<demo>/<demo>.spec.ts`), which you review with `git diff` and can edit at any time. Details of each command are in `docs/ai.md`; the settings are in `docs/config-reference.md`.
+
+## 1. Configure once
+
+- **Models** (`pdg.config.ts`, or per demo in `demos/<demo>/demo.config.ts`): `ai.narration` is the model that writes the narration and, unless `ai.author.role` says `implementer`, operates the page. Any server with an OpenAI compatible `/v1/chat/completions` works (`baseURL`, `model`). `pdg config-show ai.narration --demo <demo>` prints what a command will really use; `pdg llm-check --role narration --demo <demo>` tests the server.
+- **Thinking models:** switch thinking off for these tasks (`ai.narration.extra: { chat_template_kwargs: { enable_thinking: false } }` on llama.cpp servers). With thinking on, answers take minutes and the request may hit `timeoutMs`.
+- **Describe the product** in the demo config: `ai: { title: '...', description: '...' }`. Without it the narration prompt says so and the writing is generic (`pdg narrate` prints a warning).
+- **Style and length of the narration:** `ai.style` (`concise`, `caption`, `explainer`, `tutorial`, or your own under `ai.styles`), with its own `maxChars` if needed.
+
+## 2. Which model for which job (measured on the GSC demo, CPU server)
+
+| Job | 2B omni model | 35B-A3B model (thinking off) |
+|---|---|---|
+| `pdg narrate` | good (about 3 s per scene) | good |
+| `pdg propose` | good (about 1 minute) | not needed |
+| `pdg author`, simple goals ("filter the pages by the word tool") | works, but needs several questions and repeats itself | works, about 6 s |
+| `pdg author`, goals with menus, selects and a date picker | did not reach the goal | reached the goal in 7 to 8 questions, about 100 s |
+
+The 2B model is enough for writing and for splitting a recorded test into scenes; use a larger model for `pdg author`. A screenshot of the page did not improve the choices of either model (`--vision screenshot` exists but is off by default).
+
+## 3. Author a demo
+
+```
+pdg author gsc-demo --url http://localhost:8000/tools/gsc-insight/app/index.html \
+  --goal "set the date range to September 2026, from September 1 to September 30, and turn on compare previous" \
+  --goal "filter the pages by the word tool" \
+  --goal "open the Countries filter and search for united"
+```
+
+or `--goals-file goals.txt` (one goal per line; empty lines and lines starting with `#` are ignored).
+
+- A demo that does not exist is created as a bare demo (`--url` needed); a spec that already has statements needs `--append`, `--after <scene>` or `--replace <scene>` (or the terminal asks). The old spec is saved to `.build/<demo>/spec.before-stitch.ts`. `--dry-run` records without changing the spec.
+- The goals run in one browser session, in order. The first goal that is not reached stops the run; what it did is kept with a comment in `.build/<demo>/codegen.ts`.
+- **Write the end state into the goal** ("from September 1 to September 30"). The model decides itself when a goal is done, and it can be wrong.
+- Logged-in pages: save a storage state with `pdg codegen <demo> --save-storage auth.json` once, then `--load-storage auth.json`. The tool never types passwords.
+- Actions on elements whose name contains a destructive word (delete, remove, pay, sign out, ...) are not performed unless the goal contains that word (`ai.author.blockWords`).
+
+## 4. Check the spec (always, 5 minutes)
+
+Open the spec and read it like a recorded test:
+
+1. Does every scene end in the state its goal describes? Read the values (dates, search words, counts) and the order of the steps.
+2. Remove or fix what is wrong by hand, or run the goal again on a new demo name and compare.
+3. `pdg outline <demo>` shows the statements with their numbers; `npx playwright test demos/<demo>/<demo>.spec.ts` must pass as a normal test.
+
+## 5. Narrate and render
+
+```
+pdg narrate <demo> --samples 3          # three alternatives per scene, nothing written
+pdg narrate <demo>                      # writes the narration into the markers; review with git diff
+pdg run <demo> --draft                  # quick draft; then pdg run <demo> for the final video
+```
+
+- `pdg narrate <demo> --rewrite` rewrites scenes that already have a narration, using the old text as the hint.
+- `pdg run <demo> --narrate` narrates first, then runs the pipeline.
+- To change the narration of one scene, edit it in the spec; `pdg run` then re-runs only what depends on it.
+
+## 6. If you already have a recorded test
+
+```
+pdg codegen <demo> --url <url>          # record by hand with Playwright codegen; the steps are stitched into the spec
+pdg propose <demo> --apply              # the model splits the steps into scenes (ids and hints)
+pdg narrate <demo>
+```
+
+`pdg stitch <demo> [file]` does the stitching for any codegen file you recorded yourself.
+
+## 7. What the tools do not do
+
+- No scrolling by themselves (Playwright scrolls an element into view when it acts on it), no drag and drop, no canvas charts, no hover-only menus.
+- The model sees the page through its accessibility tree: an element without a name, placeholder or role is listed as `textbox 1`, `combobox 2` and is written with `getByRole(...).nth(...)`; buttons without any name are not offered.
+- Elements inside an iframe get an approximate locator (`page.frameLocator('iframe').first()...`) that you may have to adjust.
+- Re-recording one scene in an existing demo is not automated: add new scenes with `--after <scene>`, or delete the scene by hand first.
+
+## 8. When something fails
+
+- `pdg config-show ai.narration --demo <demo>`: which server, model and limits are used.
+- `... failed: timed out after N s`: raise `timeoutMs` of that role (a thinking model needs minutes).
+- `... connect ECONNREFUSED ...`: wrong `baseURL`, or the server is not running.
+- The author stops with `the model gave no valid answer`: look at `.build/<demo>/author.json` (the element list of every question and the steps); a bigger model, or a more concrete goal, usually helps.
+- More: `docs/ai.md`, section Troubleshooting.
+````
+
+**Verify:** `grep -c "^## " docs/ai-quickstart.md` prints `8`.
 
 ---
 
-## Prompt 3: tests/author-resolve.test.ts
+## Prompt 2: docs/acceptance-ai.md
 
-**Context:** Tests for the resolution, with numbers. This replaces the whole file.
-**Target File:** `tests/author-resolve.test.ts` (replace whole file)
+**Context:** The sign-off form of the AI phase. The owner fills in the empty cells, ticks the boxes and signs; this file is committed. The measurements of Phase 1 are in `docs/acceptance.md` (the manual baseline).
+**Target File:** `docs/acceptance-ai.md` (new)
 
 **Change 1:**
 Identifier: whole file
-Instruction: replace the entire content with exactly this.
-```ts
-import { describe, it, expect } from 'vitest';
-import { isRoleWord, matchOption, matchScore, parseTarget, resolveTarget, suggestNames } from '../src/author/resolve';
-import { parseSnapshot } from '../src/author/snapshot';
+Instruction: create the file with exactly this content.
+````markdown
+# AI phase acceptance
 
-const viewport = { width: 1280, height: 800 };
-const entries = parseSnapshot(
-  [
-    '- button "Last 30 Days" [ref=e1]',
-    '- button "Apply" [ref=e2]',
-    '- textbox "Search Pages..." [ref=e3]',
-    '- textbox "Queries Search..." [ref=e4]',
-    '- checkbox "Compare previous" [ref=e5]',
-    '- combobox "Month" [ref=e6]',
-    '- button "Apply" [ref=e7]',
-    '- button "Go" [ref=e8]',
-  ].join('\n'),
-);
-const ref = (action: 'click' | 'fill' | 'check', target: string): string | null =>
-  resolveTarget(entries, action, target, viewport)?.entry.ref ?? null;
+The AI path (`docs/ai-quickstart.md`) is accepted when two demos of different types, the GSC feature demo (A) and a tutorial (B), were produced with it and compared with the manual baseline in `docs/acceptance.md`.
 
-describe('matchScore', () => {
-  it('scores exact, partial and unrelated names', () => {
-    const [apply] = parseSnapshot('- button "Apply" [ref=e1]');
-    expect(matchScore(apply, 'apply')).toBe(100);
-    expect(matchScore(apply, 'Apply button')).toBeGreaterThan(40);
-    expect(matchScore(apply, 'Download report')).toBe(0);
-    const [go, search] = parseSnapshot('- button "Go" [ref=e1]\n- textbox "Search Pages..." [ref=e2]');
-    expect(matchScore(go, 'go')).toBe(100);
-    expect(matchScore(search, 'Search Pages')).toBe(100);
-  });
-});
+## How to produce each demo
 
-describe('resolveTarget', () => {
-  it('finds the element by its name, also when the plan adds words like box or checkbox', () => {
-    expect(ref('fill', 'Search Pages')).toBe('e3');
-    expect(ref('fill', 'Search Pages box')).toBe('e3');
-    expect(ref('check', 'the Compare previous checkbox')).toBe('e5');
-    expect(ref('click', 'Last 30 Days')).toBe('e1');
-  });
+1. A new demo name (the demos of Phase 1 stay as they are, for comparison).
+2. `pdg author <name> --url <start url> --goal "..." ...` with 3 to 6 goals that describe what the demo shows, each with its end state.
+3. Read and, where needed, correct the spec (section 4 of `docs/ai-quickstart.md`).
+4. `pdg narrate <name>`; review the narration, edit sentences by hand where needed.
+5. `pdg run <name> --draft`, then `pdg run <name>`; watch the final video once with sound.
 
-  it('only considers elements the action fits, and gives up on weak matches', () => {
-    expect(ref('fill', 'Apply')).toBeNull();
-    expect(ref('click', 'Download report')).toBeNull();
-    expect(ref('click', 'Search Pages')).toBe('e3');
-  });
+For demo B set the pace in `demos/<name>/demo.config.ts` (for example `slowMo`, `padMs`, `captions.fontSize`), as in Phase 1; write down every setting.
 
-  it('uses the first of several equal matches and says so', () => {
-    const result = resolveTarget(entries, 'click', 'Apply', viewport);
-    expect(result?.entry.ref).toBe('e2');
-    expect(result?.ambiguous).toBe(true);
-    expect(resolveTarget(entries, 'click', 'Last 30 Days', viewport)?.ambiguous).toBe(false);
-  });
-});
+## Acceptance criteria
 
-describe('suggestNames', () => {
-  it('lists the closest names the action can use, without duplicates', () => {
-    expect(suggestNames(entries, 'fill', 'search', 2)).toEqual(['Search Pages...', 'Queries Search...']);
-    expect(suggestNames(entries, 'click', 'apply', 3)[0]).toBe('Apply');
-    expect(suggestNames(entries, 'click', 'apply', 10).filter((n) => n === 'Apply')).toHaveLength(1);
-  });
-});
+For each demo (A and B):
+- [ ] `pdg author` reached every goal, or each goal that was not reached is understood and was repeated or fixed by hand
+- [ ] I read the spec: every scene ends in the state its goal describes (dates, search words, order of steps)
+- [ ] `npx playwright test demos/<name>/<name>.spec.ts` passes as a normal test
+- [ ] `pdg narrate <name>` wrote the narration; I reviewed it (and edited what I did not like)
+- [ ] `pdg run <name>` finishes without errors and produces `demo.mp4` with voice and burned captions
+- [ ] I watched the final video once with sound; voice, captions and actions match
+- [ ] I approve the video for use
 
-describe('targets copied from the list', () => {
-  it('takes the name out of a copied line and remembers the role', () => {
-    expect(parseTarget('checkbox "Compare previous"')).toEqual({ name: 'Compare previous', roles: ['checkbox', 'switch'] });
-    expect(parseTarget(`"checkbox 'Compare previous'"`)).toEqual({ name: 'Compare previous', roles: ['checkbox', 'switch'] });
-    expect(parseTarget('input "Start Date"')).toEqual({ name: 'Start Date', roles: ['textbox', 'searchbox', 'spinbutton'] });
-    expect(parseTarget('Search Pages...')).toEqual({ name: 'Search Pages...', roles: null });
-    expect(parseTarget('"Apply"')).toEqual({ name: 'Apply', roles: null });
-    expect(parseTarget('Save "now"')).toEqual({ name: 'Save "now"', roles: null });
-  });
+Overall:
+- [ ] The total time of the AI path (author, review, narrate, run) is lower than the manual baseline for the same demo, or the difference is understood and accepted
+- [ ] `npm run check` passes
+- [ ] `scripts/fresh-clone-check.sh` printed `fresh clone check: OK`
+- [ ] The two demos are different in type and both worked with settings only (no tool code changes), or the needed changes were made and re-accepted
 
-  it('resolves a copied line, prefers the named role, and falls back when that role has no match', () => {
-    expect(ref('check', 'checkbox "Compare previous"')).toBe('e5');
-    expect(ref('click', 'button "Apply"')).toBe('e2');
-    expect(ref('click', 'textbox "Last 30 Days"')).toBe('e1');
-  });
-});
+## Measurements
 
+Demo A: measured on the GSC demo, November 2026. Cells marked (owner) are filled in by the owner.
 
-describe('matchOption', () => {
-  const months = ['January', 'February', 'September', 'October'];
+| Item | Demo A (GSC) | Demo B (tutorial) |
+|---|---|---|
+| Model that operates the page (`ai.narration` or `ai.implementer`) | 01_qwen35-3.6 (35B-A3B, thinking off) | (owner) |
+| Model that writes the narration | (owner) | (owner) |
+| Number of goals | 3 | (owner) |
+| `pdg author`, seconds per goal | 72.2, 6.1, 20.5 | (owner) |
+| `pdg author`, total seconds | 98.8 | (owner) |
+| Goals reached without help | 3 of 3 (after the fix for numbers in goals, see below) | (owner) |
+| Statements in the spec | 15 | (owner) |
+| Minutes to read and correct the spec | (owner) | (owner) |
+| Seconds of `pdg narrate` (all scenes) | 15.0 (one scene) | (owner) |
+| Minutes to review and edit the narration | (owner) | (owner) |
+| Seconds of the first full `pdg run` | 31.6 | (owner) |
+| Number of scenes | 3 | (owner) |
+| Manual baseline for the same demo (minutes: markers, narration, runs) | see `docs/acceptance.md` | see `docs/acceptance.md` |
+| Total minutes of the AI path | (owner) | (owner) |
+| Settings changed in `demo.config.ts` | `ai.title`, `ai.description` | (owner) |
+| Problems found (and whether fixed) | the date goal ended on September 3 instead of 30 (the button `30` was cut from the element list; fixed: numbers in the goal count when the list is built); `Page Filters` and similar toggles are clicked again and again when the model is unsure (guard: an action done twice is refused) | (owner) |
 
-  it('finds an option by its name, ignoring case, or by a unique prefix in either direction', () => {
-    expect(matchOption(months, 'september')).toBe('September');
-    expect(matchOption(months, 'Sep')).toBe('September');
-    expect(matchOption(['Sep', 'Oct'], 'September')).toBe('Sep');
-    expect(matchOption(months, 'Smarch')).toBeNull();
-    expect(matchOption(['Jun', 'July'], 'Ju')).toBeNull();
-    expect(matchOption(['Jul', 'July'], 'Jul')).toBe('Jul');
-    expect(matchOption(months, '  ')).toBeNull();
-  });
+Known limits accepted for this phase (`docs/ai-quickstart.md`, section 7): the model decides when a goal is done; no scrolling by itself, drag and drop, canvas charts or hover-only menus; approximate locators inside iframes; re-recording one scene is not automated; the 2B model is not enough for `pdg author` on pages with menus and a date picker.
 
-  it('knows a bare role word', () => {
-    expect(isRoleWord('textbox')).toBe(true);
-    expect(isRoleWord(' Button ')).toBe(true);
-    expect(isRoleWord('Search Pages')).toBe(false);
-  });
-});
+## Sign-off
 
-describe('numbers', () => {
-  it('a number matches only the element with exactly that number', () => {
-    const days = parseSnapshot(['- button "3" [ref=e1]', '- button "30" [ref=e2]', '- button "Last 30 Days" [ref=e3]'].join('\n'));
-    const which = (target: string): string | null => resolveTarget(days, 'click', target, viewport)?.entry.ref ?? null;
-    expect(which('30')).toBe('e2');
-    expect(which('3')).toBe('e1');
-    expect(which('button "30"')).toBe('e2');
-    expect(which('Last 30 Days')).toBe('e3');
-  });
-});
-```
+- Owner: ______________________
+- Date: ______________________
+- Demo A approved: [ ]  Demo B approved: [ ]
+- Notes: ______________________________________________________________
+````
 
-**Verify:** `npx vitest run tests/author-resolve.test.ts` → `10 passed`; `npm run check` → all pass (102 test files, 575 tests: 573 + 2).
+**Verify:** `grep -c "^- \[ \]" docs/acceptance-ai.md` prints `13` (seven criteria for each of A and B are written once, four overall, and the two approvals are on the sign-off line).
 
 ---
 
 ## Review gate (human)
 
-1. Rerun the date goal on a fresh demo (delete the old demo folder first, or use a new name):
-```
-node bin/pdg.js author gsc-new-3 --url $U --goal "set the date range to September 2026, from September 1 to September 30, and turn on compare previous" --headed
-```
-   Expected in the spec: `click '1'`, then `click '30'` (not `3`), and the range button `2026-09-01 → 2026-09-30`.
+1. Read `docs/ai-quickstart.md` once from the top as if you were a new user and tell me every place where a command or a flag in it is wrong or missing.
+2. Produce demo B with the AI path (a tutorial of your choice) and fill in the `(owner)` cells.
+3. When both demos are approved and the boxes are ticked and signed, the AI phase is done.
