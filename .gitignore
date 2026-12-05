@@ -3,6 +3,7 @@ node_modules/
 storage-state*.json
 auth/
 .build/
+ui/dist/
 test-results/
 playwright-report/
 *.log

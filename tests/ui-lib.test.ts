@@ -1,0 +1,83 @@
+import { describe, it, expect } from 'vitest';
+import { renderConfigSchema } from '../src/config-docs';
+import { duration, goalsFromText, isKebab, sceneChange } from '../ui/src/lib/format';
+import {
+  formatValue,
+  getPath,
+  matchesFilter,
+  parseInput,
+  setPath,
+  settingFields,
+  unsetPath,
+  type SchemaNode,
+  type SettingField,
+} from '../ui/src/lib/settings';
+
+const fields = settingFields(JSON.parse(renderConfigSchema()) as SchemaNode);
+const field = (path: string): SettingField => fields.find((f) => f.path === path) as SettingField;
+
+describe('settings form', () => {
+  it('turns the schema into one field per setting with the right kind', () => {
+    expect(fields.find((f) => f.path === '$schema')).toBeUndefined();
+    expect(field('padMs')).toMatchObject({ group: 'general', kind: 'integer', defaultValue: 400, min: 0 });
+    expect(field('tts.speed')).toMatchObject({ group: 'tts', kind: 'number' });
+    expect(field('trace').kind).toBe('boolean');
+    expect(field('ai.level')).toMatchObject({ kind: 'enum', options: ['steps', 'hint', 'text', 'facts', 'images'] });
+    expect(field('tts.format')).toMatchObject({ kind: 'enum', options: ['wav'] });
+    expect(field('ai.prompt.system').kind).toBe('lines');
+    expect(field('pronunciations').kind).toBe('json');
+    expect(field('ai.styles').kind).toBe('json');
+    expect(field('ai.narration.model').group).toBe('ai.narration');
+    expect(field('ai.narration.model').description).toContain('model name');
+  });
+
+  it('parses and formats input', () => {
+    expect(parseInput(field('padMs'), '650')).toEqual({ ok: true, value: 650 });
+    expect(parseInput(field('padMs'), '6.5')).toEqual({ ok: false, error: 'enter a whole number' });
+    expect(parseInput(field('padMs'), '-1')).toEqual({ ok: false, error: 'must be at least 0' });
+    expect(parseInput(field('ai.narration.temperature'), '3')).toEqual({ ok: false, error: 'must be at most 2' });
+    expect(parseInput(field('trace'), 'true')).toEqual({ ok: true, value: true });
+    expect(parseInput(field('pronunciations'), '{"GSC":"G S C"}')).toEqual({ ok: true, value: { GSC: 'G S C' } });
+    expect(parseInput(field('pronunciations'), '{GSC}')).toEqual({ ok: false, error: 'not valid JSON' });
+    expect(parseInput(field('ai.prompt.system'), 'a\nb')).toEqual({ ok: true, value: ['a', 'b'] });
+    expect(formatValue(field('ai.prompt.system'), ['a', 'b'])).toBe('a\nb');
+    expect(formatValue(field('padMs'), undefined)).toBe('');
+  });
+
+  it('sets and removes values by path and drops empty objects', () => {
+    const a = setPath({}, 'ai.narration.model', 'qwen');
+    expect(a).toEqual({ ai: { narration: { model: 'qwen' } } });
+    expect(getPath(a, 'ai.narration.model')).toBe('qwen');
+    expect(getPath(a, 'ai.vision.model')).toBeUndefined();
+    const b = setPath(a, 'padMs', 500);
+    expect(unsetPath(b, 'ai.narration.model')).toEqual({ padMs: 500 });
+    expect(unsetPath(b, 'video.fps')).toBe(b);
+  });
+
+  it('filters by path and description', () => {
+    expect(fields.filter((f) => matchesFilter(f, 'loudness')).map((f) => f.path)).toEqual(['audio.loudnessLUFS']);
+    expect(fields.filter((f) => matchesFilter(f, '')).length).toBe(fields.length);
+  });
+});
+
+describe('format helpers', () => {
+  it('reads goals and checks names', () => {
+    expect(goalsFromText(' open the menu \n\n# a comment\nsearch for x\n')).toEqual(['open the menu', 'search for x']);
+    expect(isKebab('my-demo-2')).toBe(true);
+    expect(isKebab('My_Demo')).toBe(false);
+    expect(duration('2026-01-01T00:00:00.000Z', '2026-01-01T00:00:12.340Z')).toBe('12.3 s');
+  });
+
+  it('sceneChange sends only what changed', () => {
+    const before = { id: 'intro', narration: 'Hi.', caption: 'Hello', padMs: 300 };
+    const same = { id: 'intro', narration: 'Hi.', caption: 'Hello', tts: '', padMs: '300', offsetMs: '', ai: '' };
+    expect(sceneChange(before, same)).toEqual({ change: {}, error: null });
+    expect(sceneChange(before, { ...same, narration: 'Hello there.', caption: '', padMs: '', ai: 'greet' })).toEqual({
+      change: { narration: 'Hello there.', ai: 'greet', clear: ['caption', 'padMs'] },
+      error: null,
+    });
+    expect(sceneChange(before, { ...same, narration: '  ', id: 'start' }).change).toEqual({ rename: 'start', silent: true });
+    expect(sceneChange(before, { ...same, id: 'Bad Id' }).error).toMatch(/kebab-case/);
+    expect(sceneChange(before, { ...same, offsetMs: '1.5' }).error).toMatch(/offsetMs must be a whole number/);
+  });
+});

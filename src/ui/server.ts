@@ -32,7 +32,7 @@ const PLACEHOLDER = [
   '<html lang="en"><head><meta charset="utf-8"><title>pdg ui</title></head>',
   '<body style="font-family:sans-serif;margin:24px">',
   '<h1>pdg ui</h1>',
-  '<p>The server is running, but the user interface is not built yet. The API is under <code>/api/</code>.</p>',
+  '<p>The server is running, but the user interface is not built yet. Build it once with <code>npm --prefix ui install</code> and <code>npm run ui:build</code>, then reload this page. The API is under <code>/api/</code>.</p>',
   '</body></html>',
   '',
 ].join('\n');

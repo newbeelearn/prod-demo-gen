@@ -10,7 +10,9 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "check": "tsc --noEmit && vitest run",
-    "pdg": "tsx src/cli.ts"
+    "pdg": "tsx src/cli.ts",
+    "ui:build": "npm --prefix ui run build",
+    "ui:dev": "npm --prefix ui run dev"
   },
   "dependencies": {
     "@babel/parser": "8.0.8",

@@ -1,0 +1,131 @@
+// Types and calls of the pdg ui API (docs/ui.md).
+
+export interface DemoSummary {
+  name: string;
+  hasSpec: boolean;
+  hasConfig: boolean;
+  video: string | null;
+}
+
+export interface OutlineItem {
+  index: number;
+  line: number;
+  kind: 'marker' | 'statement';
+  markerId: string | null;
+  text: string;
+  summary: string;
+  anchor: string;
+  warning?: string;
+}
+
+export interface SceneFields {
+  id: string;
+  narration: string | null;
+  caption?: string;
+  tts?: string;
+  padMs?: number;
+  offsetMs?: number;
+  ai?: string;
+}
+
+export interface SceneEntry {
+  id: string;
+  line: number;
+  editable: boolean;
+  fields: SceneFields | null;
+  reason: string | null;
+}
+
+export interface DemoDetail {
+  name: string;
+  file: string;
+  text: string;
+  fileHash: string;
+  items: OutlineItem[];
+  scenes: SceneEntry[];
+  parseError: string | null;
+}
+
+export interface ConfigData {
+  global: Record<string, unknown> | null;
+  demo: Record<string, unknown> | null;
+  effective: Record<string, unknown> | null;
+  error: string | null;
+}
+
+export type JobState = 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface JobInfo {
+  id: string;
+  command: string;
+  demo: string | null;
+  argv: string[];
+  state: JobState;
+  startedAt: string;
+  endedAt: string | null;
+  exitCode: number | null;
+  result: unknown;
+  error: string | null;
+}
+
+export interface PreviewScene {
+  id: string;
+  order: number;
+  narration: string | null;
+  caption?: string | null;
+  tts?: string | null;
+}
+
+export interface PreviewData {
+  demo: string;
+  narration: { scenes: PreviewScene[] };
+  durations: { scenes: Record<string, { file: string; durationMs: number }> } | null;
+  timeline: { scenes: { id: string; startMs: number; endMs: number }[] } | null;
+  issues: { code: string; scene: string; message: string }[];
+  video: string | null;
+  syncOffsetMs: number;
+}
+
+export type Placement = { kind: 'append' } | { kind: 'after'; scene: string } | { kind: 'replace'; scene: string };
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+  constructor(status: number, body: Record<string, unknown>) {
+    super(typeof body.error === 'string' ? body.error : `request failed (${status})`);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new ApiError(res.status, data);
+  return data as T;
+}
+
+const enc = encodeURIComponent;
+
+export const api = {
+  demos: () => call<DemoSummary[]>('GET', '/api/demos'),
+  demo: (demo: string) => call<DemoDetail>('GET', `/api/demos/${enc(demo)}`),
+  saveSpec: (demo: string, text: string, basedOn: string) =>
+    call<{ fileHash: string }>('PUT', `/api/demos/${enc(demo)}/spec`, { text, basedOn }),
+  editScene: (demo: string, id: string, change: Record<string, unknown>) =>
+    call<{ result: unknown; detail: DemoDetail }>('POST', `/api/demos/${enc(demo)}/scenes/${enc(id)}`, change),
+  preview: (demo: string) => call<{ preview: PreviewData | null }>('GET', `/api/demos/${enc(demo)}/preview`),
+  fileUrl: (demo: string, file: string) => `/api/demos/${enc(demo)}/files/${file.split('/').map(enc).join('/')}`,
+  schema: () => call<Record<string, unknown>>('GET', '/api/schema'),
+  config: (demo: string | null) => call<ConfigData>('GET', demo === null ? '/api/config' : `/api/config?demo=${enc(demo)}`),
+  saveConfig: (scope: 'global' | 'demo', demo: string | null, settings: Record<string, unknown>) =>
+    call<ConfigData>('PUT', '/api/config', { scope, demo: demo ?? undefined, settings }),
+  jobs: () => call<{ current: JobInfo | null; jobs: JobInfo[] }>('GET', '/api/jobs'),
+  job: (id: string) => call<JobInfo & { lines: string[] }>('GET', `/api/jobs/${enc(id)}`),
+  startJob: (command: string, options: Record<string, unknown>) => call<JobInfo>('POST', '/api/jobs', { command, options }),
+  cancelJob: (id: string) => call<{ cancelled: boolean }>('POST', `/api/jobs/${enc(id)}/cancel`, {}),
+};
