@@ -47,6 +47,22 @@ node bin/pdg.js llm-check --role vision --image .build/<demo>/observe/00-<scene>
 
 A model that thinks before answering needs `extra: { chat_template_kwargs: { enable_thinking: false } }` (check with `llm-check`). Images are sent as base64 data URLs; keep `ai.observe.imageWidth` small, because every image costs tokens.
 
+## Tool calling (for the chat of phase 2)
+
+The chat lets the model act through tools (`src/ai/chat-tools.ts`: list and show scenes, set or rewrite a narration, set or write a caption, set a pause, record a scene again, add or remove a scene, render). Before the chat is built on them, measure whether your model calls them correctly:
+
+```
+node bin/pdg.js llm-check --tools --thinking off          # ten typical requests, one run
+node bin/pdg.js llm-check --tools --thinking on --runs 3  # the same with thinking, three runs each
+node bin/pdg.js llm-check --tools --case reauthor,add     # only some requests
+```
+
+Each request ("Make the intro narration shorter and friendlier.", "Redo the date filter scene, it has to end with September 1 to September 30 selected.", ...) is sent with all tools and a short scene list; the answer passes when the first tool call is the right tool with the right arguments. Every failure is listed with what went wrong: `wrong-tool`, `wrong-args` (with the arguments that were off), `no-tool` (the model answered in words), `text-tool-call` (the model wrote the call as text instead of a tool call) or `error`. The details are in `.build/tool-check-<role>-<thinking>.json`.
+
+- llama.cpp needs `--jinja` on `llama-server` for tool calls; without it the answers end up as `text-tool-call` or `no-tool`.
+- `--thinking on|off` sets `chat_template_kwargs.enable_thinking` for this check only (with thinking: at least 8192 tokens and ten minutes per request); `config` (the default) uses your settings as they are.
+- The requests and the expected calls are in `src/stages/tool-check.ts`.
+
 ## Seeing what the model is told
 
 ```node bin/pdg.js brief <demo> [--scene <id>] [--level steps|hint|text|facts|images]

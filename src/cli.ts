@@ -35,6 +35,7 @@ import { DEFAULT_CHECK_TEXT, formatTtsCheck, ttsCheck } from './stages/tts-check
 import { MockProvider } from './tts/mock-provider';
 import { formatObserveSummary, observeStage } from './stages/observe';
 import { formatLlmCheck, llmCheck } from './stages/llm-check';
+import { formatToolCheck, toolCheck, type Thinking } from './stages/tool-check';
 import { LEVELS, type Level } from './ai/brief';
 import { formatEvalSummary } from './ai/eval';
 import { briefDemo } from './stages/brief';
@@ -671,19 +672,51 @@ program
   .option('--prompt <text>', 'your own question (the answer must be a JSON object with reply and words)')
   .option('--image <file>', 'send this image (png, jpg or webp) with the question; use with --role vision')
   .option('--demo <name>', 'use the settings of this demo (demo.config.json)')
-  .action(async (options: { role: string; prompt?: string; image?: string; demo?: string }) => {
-    if (options.role !== 'narration' && options.role !== 'implementer' && options.role !== 'vision') {
-      throw new Error('--role must be narration, implementer or vision');
-    }
-    const root = process.cwd();
-    const result = await llmCheck({
-      config: loadConfig(root, options.demo),
-      role: options.role,
-      prompt: options.prompt,
-      imagePath: options.image,
-    });
-    console.log(formatLlmCheck(result));
-  });
+  .option('--tools', 'instead: send ten typical chat requests with the chat tools and report how many the model answers with the right tool call')
+  .option('--thinking <mode>', 'with --tools: on, off, or config (as configured)', 'config')
+  .option('--runs <n>', 'with --tools: how often to send each request', '1')
+  .option('--case <ids>', 'with --tools: only these requests, comma separated')
+  .action(
+    async (options: {
+      role: string;
+      prompt?: string;
+      image?: string;
+      demo?: string;
+      tools?: boolean;
+      thinking: string;
+      runs: string;
+      case?: string;
+    }) => {
+      if (options.role !== 'narration' && options.role !== 'implementer' && options.role !== 'vision') {
+        throw new Error('--role must be narration, implementer or vision');
+      }
+      const root = process.cwd();
+      if (options.tools === true) {
+        if (!['on', 'off', 'config'].includes(options.thinking)) throw new Error('--thinking must be on, off or config');
+        const runs = Number(options.runs);
+        if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a positive whole number');
+        const outcome = await toolCheck({
+          root,
+          config: loadConfig(root, options.demo),
+          role: options.role,
+          thinking: options.thinking as Thinking,
+          runs,
+          cases: options.case === undefined ? undefined : options.case.split(',').map((c) => c.trim()),
+          log: (line) => console.error(`  ${line}`),
+        });
+        setResult(outcome);
+        console.log(formatToolCheck(outcome));
+        return;
+      }
+      const result = await llmCheck({
+        config: loadConfig(root, options.demo),
+        role: options.role,
+        prompt: options.prompt,
+        imagePath: options.image,
+      });
+      console.log(formatLlmCheck(result));
+    },
+  );
 
 program
   .command('observe <demo>')

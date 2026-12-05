@@ -11,14 +11,30 @@ export type ContentPart =
   | { type: 'image_url'; image_url: { url: string } }
   | { type: 'input_audio'; input_audio: { data: string; format: string } };
 
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | ContentPart[];
+  tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+}
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
 }
 
 export interface ChatRequest {
   messages: ChatMessage[];
   jsonSchema?: { name: string; schema: Record<string, unknown> };
+  tools?: ToolDefinition[];
+  toolChoice?: 'auto' | 'required' | 'none';
   temperature?: number;
   maxTokens?: number;
 }
@@ -30,6 +46,7 @@ export interface ChatResponse {
   finishReason?: string;
   reasoningChars?: number;
   reasoning?: string;
+  toolCalls?: ToolCall[];
 }
 
 export interface LlmClient {
@@ -52,6 +69,13 @@ function parseChatResponse(text: string, url: string): ChatResponse {
         ? raw.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('')
         : '';
   const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning;
+  const calls = Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls : [];
+  const toolCalls: ToolCall[] = calls.map((c: any, i: number) => ({
+    id: typeof c?.id === 'string' ? c.id : `call-${i}`,
+    name: String(c?.function?.name ?? ''),
+    arguments:
+      typeof c?.function?.arguments === 'string' ? c.function.arguments : JSON.stringify(c?.function?.arguments ?? {}),
+  }));
   return {
     content,
     promptTokens: json?.usage?.prompt_tokens,
@@ -59,6 +83,7 @@ function parseChatResponse(text: string, url: string): ChatResponse {
     finishReason: choice?.finish_reason,
     reasoningChars: typeof reasoning === 'string' ? reasoning.length : undefined,
     reasoning: typeof reasoning === 'string' ? reasoning : undefined,
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
   };
 }
 
@@ -152,6 +177,10 @@ export class OpenAiChatClient implements LlmClient {
       max_tokens: req.maxTokens ?? this.settings.maxTokens,
       stream: false,
     };
+    if (req.tools !== undefined && req.tools.length > 0) {
+      body.tools = req.tools.map((t) => ({ type: 'function', function: t }));
+      body.tool_choice = req.toolChoice ?? 'auto';
+    }
     if (req.jsonSchema !== undefined) {
       if (this.mode === 'json_schema') {
         body.response_format = {
