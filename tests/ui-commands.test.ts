@@ -1,0 +1,48 @@
+import { describe, it, expect } from 'vitest';
+import { jobRequest, sceneArgv } from '../src/ui/commands';
+
+describe('jobRequest', () => {
+  it('builds the argv of each authoring command', () => {
+    expect(jobRequest('run', { demo: 'my-demo', from: 'record', draft: true }).argv).toEqual(['run', 'my-demo', '--from=record', '--draft']);
+    expect(jobRequest('new', { demo: 'my-demo', url: 'http://localhost:3000/' }).argv).toEqual(['new', 'my-demo', '--url=http://localhost:3000/']);
+    expect(jobRequest('narrate', { demo: 'd', regenerate: ['a', 'b'], samples: 3 }).argv).toEqual(['narrate', 'd', '--samples=3', '--regenerate=a,b']);
+    expect(jobRequest('stitch', { demo: 'd', placement: { kind: 'after', scene: 'intro' } }).argv).toEqual(['stitch', 'd', '--after=intro']);
+    expect(jobRequest('codegen', { demo: 'd', placement: { kind: 'append' }, noStitch: true }).argv).toEqual(['codegen', 'd', '--append', '--no-stitch']);
+    expect(jobRequest('author', { demo: 'd', goals: ['open the menu', '-x'], headed: true }).argv).toEqual([
+      'author',
+      'd',
+      '--goal=open the menu',
+      '--goal=-x',
+      '--headed',
+    ]);
+    expect(jobRequest('lint', { demo: 'd' })).toEqual({ command: 'lint', demo: 'd', argv: ['lint', 'd'] });
+  });
+
+  it('refuses unknown commands, unknown options and bad values', () => {
+    expect(() => jobRequest('doctor', {})).toThrow(/unknown command "doctor"/);
+    expect(() => jobRequest('run', { demo: 'd', shell: 'rm' })).toThrow(/run: .*Unrecognized key/);
+    expect(() => jobRequest('run', { demo: 'D_1' })).toThrow(/demo: must be kebab-case/);
+    expect(() => jobRequest('run', { demo: 'd', from: 'nope' })).toThrow(/from:/);
+    expect(() => jobRequest('author', { demo: 'd', goals: [] })).toThrow(/goals:/);
+    expect(() => jobRequest('new', { demo: 'd', url: 'javascript:alert(1)' })).toThrow(/url: must start with/);
+  });
+});
+
+describe('sceneArgv', () => {
+  it('builds the argv of pdg scene', () => {
+    expect(sceneArgv('d', 'intro', { narration: 'Hi.', padMs: 300, clear: ['caption', 'ai'] })).toEqual([
+      'scene',
+      'd',
+      'intro',
+      '--narration=Hi.',
+      '--pad-ms=300',
+      '--clear=caption,ai',
+    ]);
+    expect(sceneArgv('d', 'intro', { remove: true, narration: 'ignored' })).toEqual(['scene', 'd', 'intro', '--remove']);
+  });
+
+  it('refuses unknown fields', () => {
+    expect(() => sceneArgv('d', 'intro', { voice: 'x' })).toThrow(/scene: .*Unrecognized key/);
+    expect(() => sceneArgv('d', 'intro', { clear: ['voice'] })).toThrow(/clear\.0/);
+  });
+});

@@ -137,3 +137,27 @@ export function removeScene(file: string, id: string, opts: { dryRun?: boolean }
   if (opts.dryRun !== true) fs.writeFileSync(file, out);
   return { text: out, statement: null };
 }
+
+export interface SceneEntry {
+  id: string;
+  line: number;
+  editable: boolean;
+  fields: SceneFields | null;
+  reason: string | null;
+}
+
+export function sceneListOf(source: string, file: string): SceneEntry[] {
+  const spec = parseSpec(source, file);
+  const out: SceneEntry[] = [];
+  for (const statement of spec.statements) {
+    const id = markerIdOf(statement);
+    if (id === null) continue;
+    const line = statement.loc.start.line as number;
+    try {
+      out.push({ id, line, editable: true, fields: sceneFields(statement, id), reason: null });
+    } catch (e) {
+      out.push({ id, line, editable: false, fields: null, reason: (e as Error).message });
+    }
+  }
+  return out;
+}

@@ -1,8 +1,10 @@
+import * as path from 'node:path';
 import { Command } from 'commander';
 import { loadConfig } from './config-loader';
 import { renderConfigReference, renderConfigSchema } from './config-docs';
 import { formatMigrate, migrateConfigs } from './config-migrate';
 import { setResult, writeResultFile } from './result-file';
+import { createUiServer } from './ui/server';
 import { runChecks, checkTts, formatChecks, doctorExitCode } from './doctor';
 import { buildDir } from './io';
 import { appendLog } from './pipeline/manifest';
@@ -630,6 +632,27 @@ program
       console.log(options.dryRun ? result.text : `${demo}: ${result.statement}`);
     },
   );
+
+program
+  .command('ui')
+  .description('start the local web interface on http://127.0.0.1:<port>/ (Ctrl-C stops it)')
+  .option('--port <n>', 'port to listen on', '4321')
+  .action(async (options: { port: string }) => {
+    const port = Number(options.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('--port must be a number from 0 to 65535');
+    const ui = createUiServer({
+      root: process.cwd(),
+      cliPath: path.resolve(__dirname, '..', 'bin', 'pdg.js'),
+      staticDir: path.resolve(__dirname, '..', 'ui', 'dist'),
+    });
+    const actual = await ui.listen(port);
+    console.log(`pdg ui: http://127.0.0.1:${actual}/  (Ctrl-C stops it)`);
+    await new Promise<void>((resolve) => {
+      process.once('SIGINT', resolve);
+      process.once('SIGTERM', resolve);
+    });
+    await ui.close();
+  });
 
 program
   .command('doctor')

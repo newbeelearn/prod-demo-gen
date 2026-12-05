@@ -1,16 +1,16 @@
-# prd-demo-gen — UI-1 (prepare the core for the UI)
+# prd-demo-gen — UI-2 (local server: `pdg ui`)
 
-**Scope:** the first of the UI steps. No UI code yet: this step changes the core so that a local UI server (UI-2) can drive every authoring operation through the CLI, and the CLI keeps working exactly as before for everything else.
+**Scope:** the local server of the web interface, no frontend yet. `pdg ui` starts an HTTP server on `127.0.0.1` with a JSON API for every authoring operation: demos and their specs, scene edits, settings, preview data and build files, jobs with live output and cancel, and change notifications when files change on disk. UI-3 (the Preact frontend) talks only to this API, and later the phase 2 chat agent will use the same API as its tools. Needs UI-1.
 
-**What changes:**
+**Design:**
 
-1. **Settings are JSON.** `pdg.config.ts` becomes `pdg.config.json` and `demos/<demo>/demo.config.ts` becomes `demos/<demo>/demo.config.json` (hard switch: the `.ts` files are no longer read; `pdg config-migrate` converts them once). `pdg.config.schema.json` is generated from the zod schema with every default and description, so editors complete and check the files, and the UI can build its settings form from it. `pdg config-docs --template` is replaced by `pdg config-docs --schema`.
-2. **Results for other programs.** When the environment variable `PDG_RESULT` names a file, a command writes its result there as JSON when it ends (`{ "ok": true, "result": ... }` or `{ "ok": false, "error": "..." }`). The text output does not change. The UI server will run the CLI as a child process, stream its output as the live log, kill it to cancel, and read this file for the structured result.
-3. **`pdg scene`** changes or removes one scene marker (narration, caption, spoken text, pauses, ai hint, id), so the structured scene editor of the UI has a safe write path that never touches other lines.
+1. **Jobs run the CLI.** A job is `node bin/pdg.js <command> ...` in a child process with `PDG_RESULT` set (UI-1). Its output lines are kept (last 5000) and streamed as server-sent events; the result file gives the structured result. One job at a time; cancel stops the whole process group (SIGTERM, SIGKILL after 5 s), so Playwright and ffmpeg stop too. The server never runs a stage in its own process, because the stages block the event loop.
+2. **Only known commands.** A job request is `{ command, options }`; each command has a strict zod schema and is turned into an argv by code (`src/ui/commands.ts`). There is no way to pass raw arguments. Values are passed as `--flag=value`, so a narration that starts with `-` stays a value. Commands: `new`, `run`, `lint`, `preview`, `propose`, `narrate`, `stitch`, `codegen`, `author`.
+3. **Files stay the truth.** Spec, `pdg.config.json` and `demo.config.json` are read from disk on every request; nothing is cached. Raw spec saves need the `fileHash` the editor started from (409 otherwise); scene edits go through `pdg scene`; config saves are validated with the zod schema and written with `$schema` first. While a job runs for a demo, spec and scene writes for that demo are refused (409).
+4. **Local only.** The server listens on `127.0.0.1` only, answers only requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` (protection against DNS rebinding), refuses a foreign `Origin` or `Sec-Fetch-Site: cross-site`, and takes bodies only as `application/json` (a web page cannot send that to another site without a preflight, which the server does not answer).
+5. **No new dependencies.** `node:http`, `node:child_process`, `fs.watch` (recursive, Node 20 or newer) and zod, which is already used.
 
-**Why the UI will run the CLI as a child process** (decided while reading the code): the stages call Playwright, ffmpeg and ffprobe with `spawnSync`/`execFileSync`, which block the Node event loop for the whole stage. Run inside the server, they would freeze log streaming and cancel. A child process per job keeps the server responsive, gives parity with the CLI for free (the UI runs the same commands), and cancel is a kill of the process group.
-
-**Not in this step:** the server (UI-2), the frontend (UI-3). Commands outside the authoring workflow (calibrate, verify-sync, eval, author-probe, tts-check, doctor, llm-check, observe, brief, collect, synthesize, record, captions, audio, render) get no `PDG_RESULT` result yet; they write `"result": null`.
+**Not in this step:** the frontend (UI-3; until then `/` shows a placeholder page, and `ui/dist/` is served when it exists), authentication (local use only), several jobs at once.
 
 ## Rules for the implementing model (read before every prompt)
 
@@ -19,1490 +19,1432 @@
 3. A **Find** block must be found exactly once in the file. If it is not found, or found more than once, STOP and paste the block and the file.
 4. Run the Verify commands. If any output differs from what the Verify line says, STOP and paste the full output.
 
-Prompts must be run in order. Between prompts some other tests may fail; only the Verify of the current prompt counts, and Prompt 7 checks everything. The test counts assume the end-to-end tests run (Chromium of the pinned Playwright and ffmpeg installed, as for `npm run check` today).
+Prompts must be run in order, after UI-1 is done. The test counts assume the end-to-end tests run, as for `npm run check` today.
 
-This plan was checked by applying every change, in order, to a clean clone of `master` and running each Verify; the result matched the reference implementation file for file.
-
----
-
-## Prompt 1: JSON config loader
-
-**Context:** Settings move from TypeScript to JSON. The loader reads `pdg.config.json` and `demos/<demo>/demo.config.json`, ignores the `$schema` key, names the file and the setting when a value is invalid, and refuses old `.ts` files with a pointer to `pdg config-migrate`. `writeConfigFile` is what `pdg new` and the UI use to write a config file.
-**Target Files:** `src/config-loader.ts`, `tests/config-loader.test.ts` (new)
-
-**Change 1:** `src/config-loader.ts`
-Identifier: whole file
-Instruction: replace the whole file with exactly this content.
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { deepMerge } from './deep-merge';
-import { resolveConfig, type Config } from './schemas/index';
-
-export const CONFIG_FILE = 'pdg.config.json';
-export const DEMO_CONFIG_FILE = 'demo.config.json';
-export const SCHEMA_FILE = 'pdg.config.schema.json';
-export const OLD_CONFIG_FILE = 'pdg.config.ts';
-export const OLD_DEMO_CONFIG_FILE = 'demo.config.ts';
-
-export function globalConfigFile(root: string = process.cwd()): string {
-  return path.join(root, CONFIG_FILE);
-}
-
-export function demoConfigFile(demo: string, root: string = process.cwd()): string {
-  return path.join(root, 'demos', demo, DEMO_CONFIG_FILE);
-}
-
-export function schemaRef(kind: 'global' | 'demo'): string {
-  return kind === 'global' ? `./${SCHEMA_FILE}` : `../../${SCHEMA_FILE}`;
-}
-
-function oldFileOf(file: string): string {
-  const base = path.basename(file) === DEMO_CONFIG_FILE ? OLD_DEMO_CONFIG_FILE : OLD_CONFIG_FILE;
-  return path.join(path.dirname(file), base);
-}
-
-export function readConfigFile(file: string): Record<string, unknown> {
-  const old = oldFileOf(file);
-  if (fs.existsSync(old)) {
-    throw new Error(`${old} is no longer read; settings are JSON now. Convert it with: pdg config-migrate`);
-  }
-  if (!fs.existsSync(file)) return {};
-  let raw: unknown;
-  try {
-    raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch (e) {
-    throw new Error(`${file}: cannot read JSON (${(e as Error).message})`);
-  }
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    throw new Error(`${file}: must contain a JSON object`);
-  }
-  const { $schema: _schema, ...settings } = raw as Record<string, unknown>;
-  return settings;
-}
-
-export function checkSettings(settings: unknown, label: string): void {
-  try {
-    resolveConfig(settings);
-  } catch (e) {
-    const issues = (e as { issues?: { path: PropertyKey[]; message: string }[] }).issues;
-    if (issues === undefined) throw e;
-    const text = issues.map((i) => `${i.path.map(String).join('.') || '(root)'}: ${i.message}`).join('; ');
-    throw new Error(`${label}: invalid settings (${text})`);
-  }
-}
-
-export function loadConfig(root: string = process.cwd(), demo?: string): Config {
-  const globalFile = globalConfigFile(root);
-  const global = readConfigFile(globalFile);
-  checkSettings(global, globalFile);
-  if (demo === undefined) return resolveConfig(global);
-  const demoFile = demoConfigFile(demo, root);
-  const local = readConfigFile(demoFile);
-  checkSettings(deepMerge(global, local), demoFile);
-  return resolveConfig(deepMerge(global, local));
-}
-
-export function writeConfigFile(file: string, kind: 'global' | 'demo', settings: Record<string, unknown>): void {
-  const { $schema: _schema, ...rest } = settings;
-  checkSettings(rest, file);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ $schema: schemaRef(kind), ...rest }, null, 2) + '\n');
-}
-```
-
-**Change 2:** `tests/config-loader.test.ts`
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { demoConfigFile, globalConfigFile, loadConfig, writeConfigFile } from '../src/config-loader';
-
-function makeRoot(): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-config-'));
-  fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
-  return root;
-}
-
-describe('JSON config files', () => {
-  it('uses the defaults when there are no config files', () => {
-    expect(loadConfig(makeRoot(), 'demo-a').padMs).toBe(400);
-  });
-
-  it('merges the demo config over the global config and ignores $schema', () => {
-    const root = makeRoot();
-    fs.writeFileSync(globalConfigFile(root), JSON.stringify({ $schema: './pdg.config.schema.json', padMs: 500, video: { fps: 25 } }));
-    fs.writeFileSync(demoConfigFile('demo-a', root), JSON.stringify({ $schema: '../../pdg.config.schema.json', video: { width: 1920 } }));
-    const config = loadConfig(root, 'demo-a');
-    expect(config.padMs).toBe(500);
-    expect(config.video).toEqual({ width: 1920, height: 800, fps: 25 });
-    expect(loadConfig(root).video.width).toBe(1280);
-  });
-
-  it('names the file and the setting when a value is invalid', () => {
-    const root = makeRoot();
-    fs.writeFileSync(demoConfigFile('demo-a', root), JSON.stringify({ padMs: -1 }));
-    expect(() => loadConfig(root, 'demo-a')).toThrow(/demo\.config\.json: invalid settings \(padMs: /);
-  });
-
-  it('names the file when the JSON is broken', () => {
-    const root = makeRoot();
-    fs.writeFileSync(globalConfigFile(root), '{ padMs: 500 }');
-    expect(() => loadConfig(root)).toThrow(/pdg\.config\.json: cannot read JSON/);
-  });
-
-  it('refuses old TypeScript config files and names the migration command', () => {
-    const root = makeRoot();
-    fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.ts'), 'export default {};\n');
-    expect(() => loadConfig(root, 'demo-a')).toThrow(/demo\.config\.ts is no longer read.*pdg config-migrate/);
-    fs.writeFileSync(path.join(root, 'pdg.config.ts'), 'export default {};\n');
-    expect(() => loadConfig(root)).toThrow(/pdg\.config\.ts is no longer read/);
-  });
-
-  it('writeConfigFile puts $schema first and refuses invalid settings', () => {
-    const root = makeRoot();
-    const file = demoConfigFile('demo-a', root);
-    writeConfigFile(file, 'demo', { padMs: 600, $schema: 'old' });
-    expect(fs.readFileSync(file, 'utf8')).toBe('{\n  "$schema": "../../pdg.config.schema.json",\n  "padMs": 600\n}\n');
-    expect(() => writeConfigFile(file, 'demo', { padMs: 'slow' })).toThrow(/invalid settings/);
-    expect(loadConfig(root, 'demo-a').padMs).toBe(600);
-  });
-});
-```
-
-**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/config-loader.test.ts` ends with `Tests  6 passed (6)`.
+This plan was checked by applying every change, in order, to a clean clone with UI-1 applied and running each Verify; the result matched the reference implementation file for file.
 
 ---
 
-## Prompt 2: pdg config-migrate (logic)
+## Prompt 1: job commands
 
-**Context:** Converts the old TypeScript config files once. All files are checked before any is written; then each `.json` file is written and its `.ts` file deleted. The loader is a parameter so the tests do not need to load TypeScript.
-**Target Files:** `src/config-migrate.ts` (new), `tests/config-migrate.test.ts` (new)
+**Context:** Turns a job request from the interface into the argv of a CLI command. Each command has a strict schema (unknown options are refused) and only these commands can be run. `sceneArgv` does the same for `pdg scene`.
+**Target Files:** `src/ui/commands.ts` (new), `tests/ui-commands.test.ts` (new)
 
-**Change 1:** `src/config-migrate.ts`
+**Change 1:** `src/ui/commands.ts`
 Identifier: whole file
 Instruction: create the file with exactly this content.
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import {
-  checkSettings,
-  CONFIG_FILE,
-  DEMO_CONFIG_FILE,
-  OLD_CONFIG_FILE,
-  OLD_DEMO_CONFIG_FILE,
-  writeConfigFile,
-} from './config-loader';
-
-export interface MigrateRow {
-  from: string;
-  to: string;
-}
-
-export type ModuleLoader = (file: string) => unknown;
-
-function requireDefault(file: string): unknown {
-  const mod = require(file);
-  return mod.default ?? mod;
-}
-
-function candidates(root: string): { from: string; to: string; kind: 'global' | 'demo' }[] {
-  const out: { from: string; to: string; kind: 'global' | 'demo' }[] = [];
-  out.push({ from: path.join(root, OLD_CONFIG_FILE), to: path.join(root, CONFIG_FILE), kind: 'global' });
-  const demos = path.join(root, 'demos');
-  if (fs.existsSync(demos)) {
-    for (const name of fs.readdirSync(demos).sort()) {
-      const dir = path.join(demos, name);
-      if (!fs.statSync(dir).isDirectory()) continue;
-      out.push({ from: path.join(dir, OLD_DEMO_CONFIG_FILE), to: path.join(dir, DEMO_CONFIG_FILE), kind: 'demo' });
-    }
-  }
-  return out.filter((c) => fs.existsSync(c.from));
-}
-
-export function migrateConfigs(root: string = process.cwd(), load: ModuleLoader = requireDefault): MigrateRow[] {
-  const planned: { from: string; to: string; kind: 'global' | 'demo'; settings: Record<string, unknown> }[] = [];
-  for (const c of candidates(root)) {
-    if (fs.existsSync(c.to)) throw new Error(`${c.to} already exists; remove one of ${c.from} and ${c.to} by hand`);
-    const value = load(c.from);
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      throw new Error(`${c.from}: the default export is not an object`);
-    }
-    const settings = JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
-    if (!isDeepStrictEqual(settings, value)) {
-      throw new Error(`${c.from}: holds values that JSON cannot store (functions, undefined, ...); convert it by hand`);
-    }
-    checkSettings(settings, c.from);
-    planned.push({ ...c, settings });
-  }
-  for (const p of planned) {
-    writeConfigFile(p.to, p.kind, p.settings);
-    fs.rmSync(p.from);
-  }
-  return planned.map((p) => ({ from: p.from, to: p.to }));
-}
-
-export function formatMigrate(rows: MigrateRow[], root: string = process.cwd()): string {
-  if (rows.length === 0) return 'no TypeScript config files found; nothing to convert';
-  return rows.map((r) => `converted ${path.relative(root, r.from)} -> ${path.relative(root, r.to)}`).join('\n');
-}
-```
-
-**Change 2:** `tests/config-migrate.test.ts`
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { formatMigrate, migrateConfigs } from '../src/config-migrate';
-
-function makeRoot(): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-migrate-'));
-  fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
-  fs.mkdirSync(path.join(root, 'demos', 'demo-b'), { recursive: true });
-  return root;
-}
-
-describe('pdg config-migrate', () => {
-  it('converts the global and the demo configs and deletes the .ts files', () => {
-    const root = makeRoot();
-    const values: Record<string, unknown> = {
-      [path.join(root, 'pdg.config.ts')]: { syncOffsetMs: 70 },
-      [path.join(root, 'demos', 'demo-a', 'demo.config.ts')]: {},
-    };
-    for (const file of Object.keys(values)) fs.writeFileSync(file, '// old\n');
-    const rows = migrateConfigs(root, (file) => values[file]);
-    expect(rows.map((r) => path.relative(root, r.to))).toEqual(['pdg.config.json', path.join('demos', 'demo-a', 'demo.config.json')]);
-    expect(fs.readFileSync(path.join(root, 'pdg.config.json'), 'utf8')).toBe(
-      '{\n  "$schema": "./pdg.config.schema.json",\n  "syncOffsetMs": 70\n}\n',
-    );
-    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.json'), 'utf8')).toBe(
-      '{\n  "$schema": "../../pdg.config.schema.json"\n}\n',
-    );
-    for (const file of Object.keys(values)) expect(fs.existsSync(file)).toBe(false);
-    expect(formatMigrate(rows, root)).toBe('converted pdg.config.ts -> pdg.config.json\nconverted demos/demo-a/demo.config.ts -> demos/demo-a/demo.config.json');
-  });
-
-  it('changes nothing when one file cannot be converted', () => {
-    const root = makeRoot();
-    const good = path.join(root, 'pdg.config.ts');
-    const bad = path.join(root, 'demos', 'demo-b', 'demo.config.ts');
-    fs.writeFileSync(good, '// old\n');
-    fs.writeFileSync(bad, '// old\n');
-    const load = (file: string): unknown => (file === good ? { padMs: 500 } : { padMs: () => 500 });
-    expect(() => migrateConfigs(root, load)).toThrow(/demo\.config\.ts: holds values that JSON cannot store/);
-    expect(fs.existsSync(good)).toBe(true);
-    expect(fs.existsSync(path.join(root, 'pdg.config.json'))).toBe(false);
-  });
-
-  it('refuses invalid settings and an existing JSON file', () => {
-    const root = makeRoot();
-    fs.writeFileSync(path.join(root, 'pdg.config.ts'), '// old\n');
-    expect(() => migrateConfigs(root, () => ({ padMs: -5 }))).toThrow(/invalid settings/);
-    fs.writeFileSync(path.join(root, 'pdg.config.json'), '{}\n');
-    expect(() => migrateConfigs(root, () => ({}))).toThrow(/already exists/);
-  });
-
-  it('reports when there is nothing to convert', () => {
-    const root = makeRoot();
-    expect(migrateConfigs(root, () => ({}))).toEqual([]);
-    expect(formatMigrate([], root)).toBe('no TypeScript config files found; nothing to convert');
-  });
-});
-```
-
-**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/config-migrate.test.ts` ends with `Tests  4 passed (4)`.
-
----
-
-## Prompt 3: switch the code to JSON config
-
-**Context:** The commented TypeScript template is replaced by a JSON schema (zod `toJSONSchema`, with the descriptions of `CONFIG_DOCS`). `pdg new` writes an empty demo config that points to the schema. Messages and option texts name the JSON files. `pdg config-migrate` is added to the CLI. The tests that used the old template or `.ts` file names are updated.
-**Target Files:** `src/config-docs.ts`, `src/scaffold.ts`, `src/ai/brief.ts`, `src/stages/calibrate.ts`, `src/cli.ts`, `tests/config-docs.test.ts`, `tests/scaffold.test.ts`, `tests/scaffold-bare.test.ts`, `tests/author.test.ts`
-
-**Change 1:** `src/config-docs.ts`
-Identifier: the block that starts near line 1 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import { resolveConfig } from './schemas/index';
-
-export const CONFIG_DOCS: Record<string, string> = {
-```
-Replace with:
 ```ts
 import { z } from 'zod';
-import { ConfigSchema, resolveConfig } from './schemas/index';
+import { SCENE_ID_PATTERN } from '../schemas/index';
+import { LEVELS } from '../ai/brief';
+import { STAGE_NAMES } from '../pipeline/orchestrator';
 
-export const CONFIG_DOCS: Record<string, string> = {
-```
+const Name = z.string().regex(SCENE_ID_PATTERN, 'must be kebab-case');
+const Text = z.string().trim().min(1);
+const Url = z.string().regex(/^(https?|file):\/\/\S+$/, 'must start with http://, https:// or file://');
+const Stage = z.enum(STAGE_NAMES);
+const Count = z.number().int().min(1);
 
-**Change 2:** `src/config-docs.ts`
-Identifier: the block that starts near line 167 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
+const Placement = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('append') }).strict(),
+  z.object({ kind: z.literal('after'), scene: Name }).strict(),
+  z.object({ kind: z.literal('replace'), scene: Name }).strict(),
+]);
+
+const Jobs = {
+  new: z.object({ demo: Name, url: Url }).strict(),
+  run: z
+    .object({
+      demo: Name,
+      from: Stage.optional(),
+      to: Stage.optional(),
+      force: z.boolean().optional(),
+      mock: z.boolean().optional(),
+      draft: z.boolean().optional(),
+      headed: z.boolean().optional(),
+      narrate: z.boolean().optional(),
+    })
+    .strict(),
+  lint: z.object({ demo: Name }).strict(),
+  preview: z.object({ demo: Name }).strict(),
+  propose: z.object({ demo: Name, apply: z.boolean().optional(), dryRun: z.boolean().optional() }).strict(),
+  narrate: z
+    .object({
+      demo: Name,
+      level: z.enum(LEVELS).optional(),
+      dryRun: z.boolean().optional(),
+      samples: Count.optional(),
+      regenerate: z.array(Name).optional(),
+      rewrite: z.boolean().optional(),
+    })
+    .strict(),
+  stitch: z.object({ demo: Name, placement: Placement.optional(), dryRun: z.boolean().optional() }).strict(),
+  codegen: z
+    .object({
+      demo: Name,
+      url: Url.optional(),
+      placement: Placement.optional(),
+      noStitch: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      loadStorage: Text.optional(),
+      saveStorage: Text.optional(),
+    })
+    .strict(),
+  author: z
+    .object({
+      demo: Name,
+      url: Url.optional(),
+      goals: z.array(Text).min(1),
+      steps: Count.optional(),
+      vision: z.enum(['off', 'screenshot']).optional(),
+      headed: z.boolean().optional(),
+      loadStorage: Text.optional(),
+      placement: Placement.optional(),
+      dryRun: z.boolean().optional(),
+      narrate: z.boolean().optional(),
+    })
+    .strict(),
+} as const;
+
+export type JobCommand = keyof typeof Jobs;
+export const JOB_COMMANDS = Object.keys(Jobs) as JobCommand[];
+
+export interface JobRequest {
+  command: JobCommand;
+  demo: string;
+  argv: string[];
 }
 
-function renderBlock(tree: Tree, prefix: string, depth: number, lines: string[]): void {
-  const indent = '  '.repeat(depth);
-  for (const [key, value] of Object.entries(tree)) {
-    const path = prefix === '' ? key : `${prefix}.${key}`;
-    if (isPlainObject(value) && Object.keys(value).length > 0) {
-      lines.push(`${indent}${key}: {`);
-      renderBlock(value, path, depth + 1, lines);
-      lines.push(`${indent}},`);
-    } else if (Array.isArray(value) && value.length > 0) {
-      lines.push(`${indent}${key}: [  // ${docFor(path)}`);
-      for (const element of value) lines.push(`${indent}  ${literal(element)},`);
-      lines.push(`${indent}],`);
-    } else if (Array.isArray(value)) {
-      lines.push(`${indent}${key}: [],  // ${docFor(path)}`);
-    } else {
-      lines.push(`${indent}${key}: ${literal(value)},  // ${docFor(path)}`);
-    }
-    if (depth === 0) lines.push('');
+function issuesOf(error: z.ZodError): string {
+  return error.issues.map((i) => `${i.path.map(String).join('.') || '(options)'}: ${i.message}`).join('; ');
+}
+
+function placementFlags(p: z.infer<typeof Placement> | undefined): string[] {
+  if (p === undefined) return [];
+  if (p.kind === 'append') return ['--append'];
+  return value(p.scene, `--${p.kind}`);
+}
+
+function flag(on: boolean | undefined, name: string): string[] {
+  return on === true ? [name] : [];
+}
+
+// --name=value keeps a value that starts with "-" from being read as an option
+function value(v: string | number | undefined, name: string): string[] {
+  return v === undefined ? [] : [`${name}=${String(v)}`];
+}
+
+export function jobRequest(command: string, options: unknown): JobRequest {
+  if (!(JOB_COMMANDS as string[]).includes(command)) {
+    throw new Error(`unknown command "${command}" (use ${JOB_COMMANDS.join(', ')})`);
   }
+  const parsed = Jobs[command as JobCommand].safeParse(options ?? {});
+  if (!parsed.success) throw new Error(`${command}: ${issuesOf(parsed.error)}`);
+  const o = parsed.data as Record<string, any>;
+  const demo = o.demo as string;
+  let argv: string[];
+  switch (command as JobCommand) {
+    case 'new':
+      argv = ['new', demo, ...value(o.url, '--url')];
+      break;
+    case 'run':
+      argv = ['run', demo, ...value(o.from, '--from'), ...value(o.to, '--to'), ...flag(o.force, '--force'), ...flag(o.mock, '--mock'), ...flag(o.draft, '--draft'), ...flag(o.headed, '--headed'), ...flag(o.narrate, '--narrate')];
+      break;
+    case 'lint':
+    case 'preview':
+      argv = [command, demo];
+      break;
+    case 'propose':
+      argv = ['propose', demo, ...flag(o.apply, '--apply'), ...flag(o.dryRun, '--dry-run')];
+      break;
+    case 'narrate':
+      argv = ['narrate', demo, ...value(o.level, '--level'), ...flag(o.dryRun, '--dry-run'), ...value(o.samples, '--samples'), ...(o.regenerate !== undefined && o.regenerate.length > 0 ? value(o.regenerate.join(','), '--regenerate') : []), ...flag(o.rewrite, '--rewrite')];
+      break;
+    case 'stitch':
+      argv = ['stitch', demo, ...placementFlags(o.placement), ...flag(o.dryRun, '--dry-run')];
+      break;
+    case 'codegen':
+      argv = ['codegen', demo, ...value(o.url, '--url'), ...placementFlags(o.placement), ...flag(o.noStitch, '--no-stitch'), ...flag(o.dryRun, '--dry-run'), ...value(o.loadStorage, '--load-storage'), ...value(o.saveStorage, '--save-storage')];
+      break;
+    case 'author':
+      argv = ['author', demo, ...value(o.url, '--url'), ...(o.goals as string[]).flatMap((g) => value(g, '--goal')), ...value(o.steps, '--steps'), ...value(o.vision, '--vision'), ...flag(o.headed, '--headed'), ...value(o.loadStorage, '--load-storage'), ...placementFlags(o.placement), ...flag(o.dryRun, '--dry-run'), ...flag(o.narrate, '--narrate')];
+      break;
+  }
+  return { command: command as JobCommand, demo, argv };
 }
 
-export type TemplateKind = 'demo' | 'global';
+const SceneEdit = z
+  .object({
+    narration: Text.optional(),
+    silent: z.boolean().optional(),
+    caption: Text.optional(),
+    tts: Text.optional(),
+    padMs: z.number().int().min(0).optional(),
+    offsetMs: z.number().int().min(0).optional(),
+    ai: Text.optional(),
+    clear: z.array(z.enum(['caption', 'tts', 'padMs', 'offsetMs', 'ai'])).optional(),
+    rename: Name.optional(),
+    remove: z.boolean().optional(),
+  })
+  .strict();
 
-export function renderConfigTemplate(kind: TemplateKind = 'demo'): string {
-  const lines: string[] = [];
-  renderBlock(docTree(), '', 0, lines);
-  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  const importPath = kind === 'demo' ? '../../src/schemas/index' : './src/schemas/index';
-  const scope =
-    kind === 'demo'
-      ? 'Settings for this demo only; anything omitted comes from pdg.config.ts.'
-      : 'Settings for all demos; a demo can override them in demos/<name>/demo.config.ts.';
+export function sceneArgv(demo: string, id: string, options: unknown): string[] {
+  const parsed = SceneEdit.safeParse(options ?? {});
+  if (!parsed.success) throw new Error(`scene: ${issuesOf(parsed.error)}`);
+  const o = parsed.data;
+  if (o.remove === true) return ['scene', demo, id, '--remove'];
   return [
-    `import { defineConfig } from '${importPath}';`,
-    '',
-    `// ${scope}`,
-    '// Uncomment what you need. The values shown are the defaults.',
-    '// Full reference: docs/config-reference.md',
-    'export default defineConfig({',
-    ...lines.map((l) => (l === '' ? '' : `  // ${l}`)),
-    '});',
-    '',
-  ].join('\n');
-}
-
-function defaultCell(value: unknown): string {
-  if (value instanceof Raw) return '(none)';
-  if (Array.isArray(value)) return value.length === 0 ? '`[]`' : `(${value.length} lines; see config-docs --template)`;
-  return `\`${literal(value)}\``;
-}
-```
-Replace with:
-```ts
-}
-
-interface SchemaNode {
-  description?: string;
-  properties?: Record<string, SchemaNode>;
-  [key: string]: unknown;
-}
-
-function describeNode(node: SchemaNode, prefix: string): void {
-  for (const [key, child] of Object.entries(node.properties ?? {})) {
-    const path = prefix === '' ? key : `${prefix}.${key}`;
-    const doc = CONFIG_DOCS[path];
-    if (doc !== undefined) child.description = doc;
-    describeNode(child, path);
-  }
-}
-
-export function renderConfigSchema(): string {
-  const schema = z.toJSONSchema(ConfigSchema, { io: 'input' }) as SchemaNode;
-  describeNode(schema, '');
-  const properties = { $schema: { type: 'string', description: 'path of this schema file, for editors' }, ...schema.properties };
-  const out = { ...schema, title: 'pdg settings', properties };
-  return JSON.stringify(out, null, 2) + '\n';
-}
-
-function defaultCell(value: unknown): string {
-  if (value instanceof Raw) return '(none)';
-  if (Array.isArray(value)) return value.length === 0 ? '`[]`' : `(${value.length} lines; the default is in pdg.config.schema.json)`;
-  return `\`${literal(value)}\``;
+    'scene',
+    demo,
+    id,
+    ...value(o.narration, '--narration'),
+    ...flag(o.silent, '--silent'),
+    ...value(o.caption, '--caption'),
+    ...value(o.tts, '--tts'),
+    ...value(o.padMs, '--pad-ms'),
+    ...value(o.offsetMs, '--offset-ms'),
+    ...value(o.ai, '--ai'),
+    ...(o.clear !== undefined && o.clear.length > 0 ? value(o.clear.join(','), '--clear') : []),
+    ...value(o.rename, '--rename'),
+  ];
 }
 ```
 
-**Change 3:** `src/config-docs.ts`
-Identifier: the block that starts near line 224 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    '',
-    'Generated by `node bin/pdg.js config-docs`; do not edit by hand.',
-    'Set values in `pdg.config.ts` (all demos) or `demos/<name>/demo.config.ts` (one demo; objects are merged, other values replace).',
-    'A commented template with every setting: `node bin/pdg.js config-docs --template`.',
-    '',
-    '| Setting | Default | Description |',
-```
-Replace with:
-```ts
-    '',
-    'Generated by `node bin/pdg.js config-docs`; do not edit by hand.',
-    'Set values in `pdg.config.json` (all demos) or `demos/<name>/demo.config.json` (one demo; objects are merged, other values replace).',
-    'Editors check and complete both files with `pdg.config.schema.json` (generated by `node bin/pdg.js config-docs --schema`).',
-    '',
-    '| Setting | Default | Description |',
-```
-
-**Change 4:** `src/scaffold.ts`
-Identifier: the block that starts near line 1 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { renderConfigTemplate } from './config-docs';
-import { assertDemoName } from './project';
-
-```
-Replace with:
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { DEMO_CONFIG_FILE, writeConfigFile } from './config-loader';
-import { assertDemoName } from './project';
-
-```
-
-**Change 5:** `src/scaffold.ts`
-Identifier: the block that starts near line 63 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  fs.mkdirSync(dir, { recursive: true });
-  const spec = path.join(dir, `${name}.spec.ts`);
-  const config = path.join(dir, 'demo.config.ts');
-  fs.writeFileSync(spec, specTemplate(name, url));
-  fs.writeFileSync(config, renderConfigTemplate('demo'));
-  return [spec, config];
-}
-```
-Replace with:
-```ts
-  fs.mkdirSync(dir, { recursive: true });
-  const spec = path.join(dir, `${name}.spec.ts`);
-  const config = path.join(dir, DEMO_CONFIG_FILE);
-  fs.writeFileSync(spec, specTemplate(name, url));
-  writeConfigFile(config, 'demo', {});
-  return [spec, config];
-}
-```
-
-**Change 6:** `src/scaffold.ts`
-Identifier: the block that starts near line 88 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  const dir = path.join(root, 'demos', name);
-  const spec = path.join(dir, `${name}.spec.ts`);
-  const config = path.join(dir, 'demo.config.ts');
-  if (fs.existsSync(spec)) throw new Error(`demos/${name} already exists`);
-  fs.mkdirSync(dir, { recursive: true });
-```
-Replace with:
-```ts
-  const dir = path.join(root, 'demos', name);
-  const spec = path.join(dir, `${name}.spec.ts`);
-  const config = path.join(dir, DEMO_CONFIG_FILE);
-  if (fs.existsSync(spec)) throw new Error(`demos/${name} already exists`);
-  fs.mkdirSync(dir, { recursive: true });
-```
-
-**Change 7:** `src/scaffold.ts`
-Identifier: the block that starts near line 95 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  created.push(spec);
-  if (!fs.existsSync(config)) {
-    fs.writeFileSync(config, renderConfigTemplate('demo'));
-    created.push(config);
-  }
-```
-Replace with:
-```ts
-  created.push(spec);
-  if (!fs.existsSync(config)) {
-    writeConfigFile(config, 'demo', {});
-    created.push(config);
-  }
-```
-
-**Change 8:** `src/ai/brief.ts`
-Identifier: the block that starts near line 72 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-export function productWarning(config: Config): string | null {
-  if (config.ai.title || config.ai.description) return null;
-  return 'ai.title and ai.description are not set: the model does not know what the product is. Set them in pdg.config.ts or demos/<name>/demo.config.ts (ai: { title, description }).';
-}
-
-```
-Replace with:
-```ts
-export function productWarning(config: Config): string | null {
-  if (config.ai.title || config.ai.description) return null;
-  return 'ai.title and ai.description are not set: the model does not know what the product is. Set them in pdg.config.json or demos/<name>/demo.config.json ("ai": { "title": ..., "description": ... }).';
-}
-
-```
-
-**Change 9:** `src/stages/calibrate.ts`
-Identifier: the block that starts near line 53 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    ...lines,
-    `suggested syncOffsetMs: ${result.suggestedMs}`,
-    'set it in pdg.config.ts as: syncOffsetMs: <value>',
-  ].join('\n');
-}
-```
-Replace with:
-```ts
-    ...lines,
-    `suggested syncOffsetMs: ${result.suggestedMs}`,
-    'set it in pdg.config.json as: "syncOffsetMs": <value>',
-  ].join('\n');
-}
-```
-
-**Change 10:** `src/cli.ts`
-Identifier: the option descriptions of `tts-check`, `config-show`, `author-probe` and `llm-check`
-Instruction: replace every occurrence of `demo.config.ts` with `demo.config.json`. There are exactly 4 occurrences; change nothing else.
-
-**Change 11:** `src/cli.ts`
-Identifier: the import of `./config-docs` (line 3)
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import { renderConfigReference, renderConfigTemplate } from './config-docs';
-```
-Replace with:
-```ts
-import { renderConfigReference, renderConfigSchema } from './config-docs';
-import { formatMigrate, migrateConfigs } from './config-migrate';
-```
-
-**Change 12:** `src/cli.ts`
-Identifier: the body of the `config-docs` command
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  .description('print the settings reference (markdown), or a commented config file with --template')
-  .option('--template', 'print a commented config file with every setting and its default')
-  .option('--global', 'with --template: for pdg.config.ts instead of a demo config')
-  .action((options: { template?: boolean; global?: boolean }) => {
-    process.stdout.write(
-      options.template ? renderConfigTemplate(options.global ? 'global' : 'demo') : renderConfigReference(),
-    );
-  });
-```
-Replace with:
-```ts
-  .description('print the settings reference (markdown), or the JSON schema of the config files with --schema')
-  .option('--schema', 'print the JSON schema (the content of pdg.config.schema.json)')
-  .action((options: { schema?: boolean }) => {
-    process.stdout.write(options.schema ? renderConfigSchema() : renderConfigReference());
-  });
-
-program
-  .command('config-migrate')
-  .description('convert pdg.config.ts and demos/*/demo.config.ts into JSON files and delete the .ts files')
-  .action(() => {
-    console.log(formatMigrate(migrateConfigs()));
-  });
-```
-
-**Change 13:** `tests/config-docs.test.ts`
+**Change 2:** `tests/ui-commands.test.ts`
 Identifier: whole file
-Instruction: replace the whole file with exactly this content.
+Instruction: create the file with exactly this content.
 ```ts
 import { describe, it, expect } from 'vitest';
-import { CONFIG_DOCS, configLeafPaths, renderConfigReference, renderConfigSchema } from '../src/config-docs';
+import { jobRequest, sceneArgv } from '../src/ui/commands';
 
-interface Node {
-  description?: string;
-  properties?: Record<string, Node>;
-}
-
-function nodeAt(schema: Node, path: string): Node | undefined {
-  let node: Node | undefined = schema;
-  for (const part of path.split('.')) node = node?.properties?.[part];
-  return node;
-}
-
-describe('settings documentation', () => {
-  it('has exactly one single-line description per setting (no missing, no stale)', () => {
-    expect(Object.keys(CONFIG_DOCS).sort()).toEqual(configLeafPaths().sort());
-    for (const doc of Object.values(CONFIG_DOCS)) expect(doc).not.toContain('\n');
+describe('jobRequest', () => {
+  it('builds the argv of each authoring command', () => {
+    expect(jobRequest('run', { demo: 'my-demo', from: 'record', draft: true }).argv).toEqual(['run', 'my-demo', '--from=record', '--draft']);
+    expect(jobRequest('new', { demo: 'my-demo', url: 'http://localhost:3000/' }).argv).toEqual(['new', 'my-demo', '--url=http://localhost:3000/']);
+    expect(jobRequest('narrate', { demo: 'd', regenerate: ['a', 'b'], samples: 3 }).argv).toEqual(['narrate', 'd', '--samples=3', '--regenerate=a,b']);
+    expect(jobRequest('stitch', { demo: 'd', placement: { kind: 'after', scene: 'intro' } }).argv).toEqual(['stitch', 'd', '--after=intro']);
+    expect(jobRequest('codegen', { demo: 'd', placement: { kind: 'append' }, noStitch: true }).argv).toEqual(['codegen', 'd', '--append', '--no-stitch']);
+    expect(jobRequest('author', { demo: 'd', goals: ['open the menu', '-x'], headed: true }).argv).toEqual([
+      'author',
+      'd',
+      '--goal=open the menu',
+      '--goal=-x',
+      '--headed',
+    ]);
+    expect(jobRequest('lint', { demo: 'd' })).toEqual({ command: 'lint', demo: 'd', argv: ['lint', 'd'] });
   });
 
-  it('the JSON schema carries the description of every setting', () => {
-    const schema = JSON.parse(renderConfigSchema()) as Node;
-    for (const path of configLeafPaths()) {
-      if (path.startsWith('ai.styles.')) continue;
-      expect(nodeAt(schema, path)?.description, path).toBe(CONFIG_DOCS[path]);
-    }
+  it('refuses unknown commands, unknown options and bad values', () => {
+    expect(() => jobRequest('doctor', {})).toThrow(/unknown command "doctor"/);
+    expect(() => jobRequest('run', { demo: 'd', shell: 'rm' })).toThrow(/run: .*Unrecognized key/);
+    expect(() => jobRequest('run', { demo: 'D_1' })).toThrow(/demo: must be kebab-case/);
+    expect(() => jobRequest('run', { demo: 'd', from: 'nope' })).toThrow(/from:/);
+    expect(() => jobRequest('author', { demo: 'd', goals: [] })).toThrow(/goals:/);
+    expect(() => jobRequest('new', { demo: 'd', url: 'javascript:alert(1)' })).toThrow(/url: must start with/);
+  });
+});
+
+describe('sceneArgv', () => {
+  it('builds the argv of pdg scene', () => {
+    expect(sceneArgv('d', 'intro', { narration: 'Hi.', padMs: 300, clear: ['caption', 'ai'] })).toEqual([
+      'scene',
+      'd',
+      'intro',
+      '--narration=Hi.',
+      '--pad-ms=300',
+      '--clear=caption,ai',
+    ]);
+    expect(sceneArgv('d', 'intro', { remove: true, narration: 'ignored' })).toEqual(['scene', 'd', 'intro', '--remove']);
   });
 
-  it('the JSON schema allows the $schema key and gives defaults', () => {
-    const schema = JSON.parse(renderConfigSchema()) as { properties: Record<string, { type?: string; default?: unknown }> };
-    expect(schema.properties.$schema.type).toBe('string');
-    expect(schema.properties.padMs.default).toBe(400);
-  });
-
-  it('the reference table lists defaults and descriptions', () => {
-    const text = renderConfigReference();
-    expect(text).toContain('| `video.fps` | `30` | frames per second of the recording and of the final video |');
-    expect(text).toContain('| `tts.apiKey` | (none) |');
-    expect(text).toContain('| `pronunciations` | `{}` |');
-    expect(text).toContain("| `ai.narration.model` | `'local'` |");
+  it('refuses unknown fields', () => {
+    expect(() => sceneArgv('d', 'intro', { voice: 'x' })).toThrow(/scene: .*Unrecognized key/);
+    expect(() => sceneArgv('d', 'intro', { clear: ['voice'] })).toThrow(/clear\.0/);
   });
 });
 ```
 
-**Change 14:** `tests/scaffold.test.ts`
+**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/ui-commands.test.ts` ends with `Tests  4 passed (4)`.
+
+---
+
+## Prompt 2: job runner
+
+**Context:** `JobRunner` starts one CLI command at a time in its own process group, keeps its output lines, emits `start`, `line` and `end`, reads the `PDG_RESULT` file when it ends and can cancel it. `runCli` runs a short command (used for scene edits) and returns its outcome. The test uses a small stand-in script instead of `bin/pdg.js`.
+**Target Files:** `src/ui/jobs.ts` (new), `tests/ui-jobs.test.ts` (new)
+
+**Change 1:** `src/ui/jobs.ts`
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+export type JobState = 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface JobInfo {
+  id: string;
+  command: string;
+  demo: string | null;
+  argv: string[];
+  state: JobState;
+  startedAt: string;
+  endedAt: string | null;
+  exitCode: number | null;
+  result: unknown;
+  error: string | null;
+}
+
+export interface CliOptions {
+  root: string;
+  cliPath: string;
+  nodePath?: string;
+}
+
+export interface CliOutcome {
+  exitCode: number;
+  lines: string[];
+  ok: boolean;
+  result: unknown;
+  error: string | null;
+}
+
+const MAX_LINES = 5000;
+const KILL_AFTER_MS = 5000;
+
+function resultFile(): string {
+  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-job-')), 'result.json');
+}
+
+function readOutcome(file: string, exitCode: number): { ok: boolean; result: unknown; error: string | null } {
+  try {
+    const outcome = JSON.parse(fs.readFileSync(file, 'utf8')) as { ok: boolean; result?: unknown; error?: string };
+    return { ok: outcome.ok && exitCode === 0, result: outcome.result ?? null, error: outcome.error ?? null };
+  } catch {
+    return { ok: false, result: null, error: exitCode === 0 ? null : `the command ended with exit code ${exitCode}` };
+  } finally {
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  }
+}
+
+function spawnCli(opts: CliOptions, argv: string[], file: string): ChildProcess {
+  return spawn(opts.nodePath ?? process.execPath, [opts.cliPath, ...argv], {
+    cwd: opts.root,
+    env: { ...process.env, PDG_RESULT: file, NO_COLOR: '1', FORCE_COLOR: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+  });
+}
+
+function splitLines(child: ChildProcess, onLine: (line: string) => void): void {
+  for (const stream of [child.stdout, child.stderr]) {
+    let rest = '';
+    stream?.setEncoding('utf8');
+    stream?.on('data', (chunk: string) => {
+      const parts = (rest + chunk).split(/\r\n|\r|\n/);
+      rest = parts.pop() ?? '';
+      for (const line of parts) onLine(line);
+    });
+    stream?.on('end', () => {
+      if (rest !== '') onLine(rest);
+      rest = '';
+    });
+  }
+}
+
+export function runCli(opts: CliOptions, argv: string[]): Promise<CliOutcome> {
+  const file = resultFile();
+  const child = spawnCli(opts, argv, file);
+  const lines: string[] = [];
+  splitLines(child, (line) => lines.push(line));
+  return new Promise((resolve) => {
+    child.on('close', (code) => {
+      const exitCode = code ?? 1;
+      resolve({ exitCode, lines, ...readOutcome(file, exitCode) });
+    });
+  });
+}
+
+export class BusyError extends Error {}
+
+export class JobRunner extends EventEmitter {
+  private readonly opts: CliOptions;
+  private readonly keep: number;
+  private readonly jobs: JobInfo[] = [];
+  private readonly output = new Map<string, string[]>();
+  private running: { info: JobInfo; child: ChildProcess; cancelled: boolean } | null = null;
+  private counter = 0;
+
+  constructor(opts: CliOptions & { keep?: number }) {
+    super();
+    this.opts = opts;
+    this.keep = opts.keep ?? 20;
+  }
+
+  current(): JobInfo | null {
+    return this.running?.info ?? null;
+  }
+
+  list(): JobInfo[] {
+    return [...this.jobs].reverse();
+  }
+
+  get(id: string): JobInfo | null {
+    return this.jobs.find((j) => j.id === id) ?? null;
+  }
+
+  lines(id: string): string[] {
+    return this.output.get(id) ?? [];
+  }
+
+  start(command: string, demo: string | null, argv: string[]): JobInfo {
+    if (this.running !== null) throw new BusyError(`a job is already running: ${this.running.info.command} (${this.running.info.id})`);
+    this.counter += 1;
+    const info: JobInfo = {
+      id: `job-${Date.now()}-${this.counter}`,
+      command,
+      demo,
+      argv,
+      state: 'running',
+      startedAt: new Date().toISOString(),
+      endedAt: null,
+      exitCode: null,
+      result: null,
+      error: null,
+    };
+    const file = resultFile();
+    const child = spawnCli(this.opts, argv, file);
+    const lines: string[] = [];
+    this.jobs.push(info);
+    this.output.set(info.id, lines);
+    while (this.jobs.length > this.keep) {
+      const old = this.jobs.shift() as JobInfo;
+      this.output.delete(old.id);
+    }
+    this.running = { info, child, cancelled: false };
+
+    splitLines(child, (line) => {
+      lines.push(line);
+      if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
+      this.emit('line', info.id, line);
+    });
+    child.on('close', (code) => {
+      const run = this.running;
+      const exitCode = code ?? 1;
+      const outcome = readOutcome(file, exitCode);
+      info.exitCode = exitCode;
+      info.endedAt = new Date().toISOString();
+      info.result = outcome.result;
+      info.error = outcome.error;
+      info.state = run !== null && run.cancelled ? 'cancelled' : outcome.ok ? 'done' : 'failed';
+      this.running = null;
+      this.emit('end', info);
+    });
+    this.emit('start', info);
+    return info;
+  }
+
+  cancel(id: string): boolean {
+    const run = this.running;
+    if (run === null || run.info.id !== id) return false;
+    run.cancelled = true;
+    const pid = run.child.pid;
+    if (pid === undefined) return false;
+    const kill = (signal: NodeJS.Signals): void => {
+      try {
+        process.kill(-pid, signal);
+      } catch {
+        // the process group is gone already
+      }
+    };
+    kill('SIGTERM');
+    const timer = setTimeout(() => kill('SIGKILL'), KILL_AFTER_MS);
+    run.child.on('close', () => clearTimeout(timer));
+    return true;
+  }
+}
+```
+
+**Change 2:** `tests/ui-jobs.test.ts`
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { BusyError, JobRunner, runCli, type JobInfo } from '../src/ui/jobs';
+
+// A stand-in for bin/pdg.js: what it does is chosen by its first argument.
+const FAKE_CLI = `
+const fs = require('node:fs');
+const [mode] = process.argv.slice(2);
+const done = (outcome) => fs.writeFileSync(process.env.PDG_RESULT, JSON.stringify(outcome));
+if (mode === 'ok') {
+  process.stdout.write('one\\ntwo\\rthree\\n');
+  process.stderr.write('warn\\n');
+  done({ ok: true, result: { answer: 42 } });
+} else if (mode === 'fail') {
+  console.error('broken');
+  done({ ok: false, error: 'broken' });
+  process.exit(1);
+} else if (mode === 'sleep') {
+  console.log('sleeping');
+  setTimeout(() => done({ ok: true, result: null }), 30000);
+}
+`;
+
+function fakeCli(): { root: string; cliPath: string } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-jobs-'));
+  const cliPath = path.join(root, 'fake-cli.js');
+  fs.writeFileSync(cliPath, FAKE_CLI);
+  return { root, cliPath };
+}
+
+const ended = (runner: JobRunner): Promise<JobInfo> => new Promise((resolve) => runner.once('end', resolve));
+
+describe('JobRunner', () => {
+  it('runs a command, keeps its lines and reads its result', async () => {
+    const runner = new JobRunner(fakeCli());
+    const seen: string[] = [];
+    runner.on('line', (_id: string, line: string) => seen.push(line));
+    const job = runner.start('lint', 'demo-a', ['ok']);
+    expect(job.state).toBe('running');
+    expect(runner.current()?.id).toBe(job.id);
+    const info = await ended(runner);
+    expect(info.state).toBe('done');
+    expect(info.exitCode).toBe(0);
+    expect(info.result).toEqual({ answer: 42 });
+    expect([...runner.lines(job.id)].sort()).toEqual(['one', 'three', 'two', 'warn']);
+    expect(seen.length).toBe(4);
+    expect(runner.current()).toBeNull();
+  });
+
+  it('reports a failed command with its error', async () => {
+    const runner = new JobRunner(fakeCli());
+    runner.start('lint', 'demo-a', ['fail']);
+    const info = await ended(runner);
+    expect(info.state).toBe('failed');
+    expect(info.error).toBe('broken');
+  });
+
+  it('allows one job at a time and cancels the running one', async () => {
+    const runner = new JobRunner(fakeCli());
+    const job = runner.start('run', 'demo-a', ['sleep']);
+    expect(() => runner.start('lint', 'demo-a', ['ok'])).toThrow(BusyError);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(runner.cancel('other')).toBe(false);
+    expect(runner.cancel(job.id)).toBe(true);
+    const info = await ended(runner);
+    expect(info.state).toBe('cancelled');
+    expect(runner.list()[0].id).toBe(job.id);
+  });
+
+  it('keeps only the most recent jobs', async () => {
+    const runner = new JobRunner({ ...fakeCli(), keep: 2 });
+    for (let i = 0; i < 3; i++) {
+      runner.start('lint', null, ['ok']);
+      await ended(runner);
+    }
+    expect(runner.list()).toHaveLength(2);
+  });
+});
+
+describe('runCli', () => {
+  it('returns the outcome of a short command', async () => {
+    const outcome = await runCli(fakeCli(), ['ok']);
+    expect(outcome).toMatchObject({ exitCode: 0, ok: true, result: { answer: 42 }, error: null });
+    const failed = await runCli(fakeCli(), ['fail']);
+    expect(failed).toMatchObject({ exitCode: 1, ok: false, error: 'broken' });
+  });
+});
+```
+
+**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/ui-jobs.test.ts` ends with `Tests  5 passed (5)`.
+
+---
+
+## Prompt 3: file watcher
+
+**Context:** Reports changes of a spec, a demo config or `pdg.config.json` made outside the interface (CLI, editor, git), so the interface can reload. Changes are debounced per file kind and demo.
+**Target Files:** `src/ui/watch.ts` (new), `tests/ui-watch.test.ts` (new)
+
+**Change 1:** `src/ui/watch.ts`
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { CONFIG_FILE, DEMO_CONFIG_FILE } from '../config-loader';
+
+export interface ProjectChange {
+  kind: 'spec' | 'config';
+  demo: string | null;
+}
+
+export function classifyChange(relativeToDemos: string | null, rootFile: string | null): ProjectChange | null {
+  if (rootFile !== null) return rootFile === CONFIG_FILE ? { kind: 'config', demo: null } : null;
+  if (relativeToDemos === null) return null;
+  const parts = relativeToDemos.split(/[\\/]/);
+  if (parts.length !== 2) return null;
+  const [demo, file] = parts;
+  if (file === `${demo}.spec.ts`) return { kind: 'spec', demo };
+  if (file === DEMO_CONFIG_FILE) return { kind: 'config', demo };
+  return null;
+}
+
+export function watchProject(root: string, onChange: (change: ProjectChange) => void, debounceMs: number = 150): () => void {
+  const timers = new Map<string, NodeJS.Timeout>();
+  const report = (change: ProjectChange | null): void => {
+    if (change === null) return;
+    const key = `${change.kind}:${change.demo ?? ''}`;
+    clearTimeout(timers.get(key));
+    timers.set(
+      key,
+      setTimeout(() => {
+        timers.delete(key);
+        onChange(change);
+      }, debounceMs),
+    );
+  };
+  const watchers: fs.FSWatcher[] = [];
+  watchers.push(fs.watch(root, (_event, file) => report(classifyChange(null, file === null ? null : String(file)))));
+  const demos = path.join(root, 'demos');
+  if (fs.existsSync(demos)) {
+    watchers.push(fs.watch(demos, { recursive: true }, (_event, file) => report(classifyChange(file === null ? null : String(file), null))));
+  }
+  return () => {
+    for (const w of watchers) w.close();
+    for (const t of timers.values()) clearTimeout(t);
+  };
+}
+```
+
+**Change 2:** `tests/ui-watch.test.ts`
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { classifyChange, watchProject, type ProjectChange } from '../src/ui/watch';
+
+describe('classifyChange', () => {
+  it('knows specs and config files and ignores the rest', () => {
+    expect(classifyChange('my-demo/my-demo.spec.ts', null)).toEqual({ kind: 'spec', demo: 'my-demo' });
+    expect(classifyChange('my-demo/demo.config.json', null)).toEqual({ kind: 'config', demo: 'my-demo' });
+    expect(classifyChange(null, 'pdg.config.json')).toEqual({ kind: 'config', demo: null });
+    expect(classifyChange('my-demo/notes.txt', null)).toBeNull();
+    expect(classifyChange('my-demo', null)).toBeNull();
+    expect(classifyChange(null, 'package.json')).toBeNull();
+  });
+});
+
+describe('watchProject', () => {
+  it('reports a changed spec once', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-watch-'));
+    fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
+    const changes: ProjectChange[] = [];
+    const stop = watchProject(root, (c) => changes.push(c), 50);
+    try {
+      await new Promise((r) => setTimeout(r, 100));
+      fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'a');
+      fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'b');
+      await new Promise((r) => setTimeout(r, 400));
+      expect(changes).toEqual([{ kind: 'spec', demo: 'demo-a' }]);
+    } finally {
+      stop();
+    }
+  });
+});
+```
+
+**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/ui-watch.test.ts` ends with `Tests  2 passed (2)`.
+
+---
+
+## Prompt 4: data for the interface
+
+**Context:** `previewData` is split out of `previewStage` so the server can return the preview as JSON (the HTML file is unchanged). `sceneListOf` lists the scene markers of a spec with their fields, or why a marker cannot be edited by `pdg scene`. `src/ui/http.ts` holds the HTTP helpers (JSON answers, JSON bodies, files with `Range`, server-sent events, a path guard); `src/ui/data.ts` reads and writes demos, specs and settings for the API.
+**Target Files:** `src/stages/preview.ts`, `src/ast/scene-edit.ts`, `src/ui/http.ts` (new), `src/ui/data.ts` (new)
+
+**Change 1:** `src/stages/preview.ts`
 Identifier: the block that starts near line 3 of the original file
 Instruction: find this block (it occurs exactly once) and replace it with the new block.
 Find:
 ```ts
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { renderConfigTemplate } from '../src/config-docs';
-import { scaffoldDemo, specTemplate } from '../src/scaffold';
-
+import { buildDir, readJson } from '../io';
+import { loadConfig } from '../config-loader';
+import { renderPreviewHtml } from '../preview';
+import { lintDemo } from './lint';
+import { DurationsFileSchema, NarrationFileSchema, TimelineFileSchema, type Config } from '../schemas/index';
 ```
 Replace with:
 ```ts
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { scaffoldDemo, specTemplate } from '../src/scaffold';
-
+import { buildDir, readJson } from '../io';
+import { loadConfig } from '../config-loader';
+import { renderPreviewHtml, type PreviewData } from '../preview';
+import { lintDemo } from './lint';
+import { DurationsFileSchema, NarrationFileSchema, TimelineFileSchema, type Config } from '../schemas/index';
 ```
 
-**Change 15:** `tests/scaffold.test.ts`
-Identifier: the block that starts near line 25 of the original file
+**Change 2:** `src/stages/preview.ts`
+Identifier: the block that starts near line 12 of the original file
 Instruction: find this block (it occurs exactly once) and replace it with the new block.
 Find:
 ```ts
+}
 
-describe('scaffoldDemo', () => {
-  it('creates the spec and a demo config with every setting commented out', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-new-'));
-    const [spec, config] = scaffoldDemo('my-demo', 'http://localhost:3000/', root);
-    expect(spec).toBe(path.join(root, 'demos', 'my-demo', 'my-demo.spec.ts'));
-    expect(fs.existsSync(spec)).toBe(true);
-    expect(fs.readFileSync(config, 'utf8')).toBe(renderConfigTemplate('demo'));
-  });
-
+export function previewStage(demo: string, opts: PreviewOptions = {}): string {
+  const root = opts.root ?? process.cwd();
+  const dir = buildDir(demo, root);
 ```
 Replace with:
 ```ts
+}
 
-describe('scaffoldDemo', () => {
-  it('creates the spec and an empty demo config that points to the schema', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-new-'));
-    const [spec, config] = scaffoldDemo('my-demo', 'http://localhost:3000/', root);
-    expect(spec).toBe(path.join(root, 'demos', 'my-demo', 'my-demo.spec.ts'));
-    expect(fs.existsSync(spec)).toBe(true);
-    expect(fs.readFileSync(config, 'utf8')).toBe('{\n  "$schema": "../../pdg.config.schema.json"\n}\n');
-  });
-
+export function previewData(demo: string, opts: PreviewOptions = {}): PreviewData {
+  const root = opts.root ?? process.cwd();
+  const dir = buildDir(demo, root);
 ```
 
-**Change 16:** `tests/scaffold-bare.test.ts`
-Identifier: the block that starts near line 17 of the original file
+**Change 3:** `src/stages/preview.ts`
+Identifier: the block that starts near line 28 of the original file
 Instruction: find this block (it occurs exactly once) and replace it with the new block.
 Find:
 ```ts
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-bare-'));
-    const files = scaffoldBareDemo('my-demo', 'http://x/', root);
-    expect(files.map((f) => path.basename(f))).toEqual(['my-demo.spec.ts', 'demo.config.ts']);
-    for (const file of files) expect(fs.existsSync(file)).toBe(true);
-  });
+      : null;
+
+  const html = renderPreviewHtml({
+    demo,
+    narration: readJson(narrationPath, NarrationFileSchema),
 ```
 Replace with:
 ```ts
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-bare-'));
-    const files = scaffoldBareDemo('my-demo', 'http://x/', root);
-    expect(files.map((f) => path.basename(f))).toEqual(['my-demo.spec.ts', 'demo.config.json']);
-    for (const file of files) expect(fs.existsSync(file)).toBe(true);
-  });
+      : null;
+
+  return {
+    demo,
+    narration: readJson(narrationPath, NarrationFileSchema),
 ```
 
-**Change 17:** `tests/author.test.ts`
-Identifier: the block that starts near line 195 of the original file
+**Change 4:** `src/stages/preview.ts`
+Identifier: the block that starts near line 36 of the original file
 Instruction: find this block (it occurs exactly once) and replace it with the new block.
 Find:
 ```ts
-    const root = makeRoot();
-    fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.ts'), '// mine\n');
-    const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
-    const result = await authorDemo('demo-a', { root, url: 'http://app.test/', goals: [GOAL1], ...base(new FakePage([S0, S1]), client) });
-    expect(result.created).toBe(true);
-    expect(specOf(root)).toContain("name: 'Last 30 Days'");
-    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.ts'), 'utf8')).toBe('// mine\n');
+    video,
+    syncOffsetMs: config.syncOffsetMs,
   });
-
+  const file = path.join(dir, 'preview.html');
+  fs.writeFileSync(file, html);
+  return file;
 ```
 Replace with:
 ```ts
-    const root = makeRoot();
-    fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.json'), '{ "padMs": 500 }\n');
-    const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
-    const result = await authorDemo('demo-a', { root, url: 'http://app.test/', goals: [GOAL1], ...base(new FakePage([S0, S1]), client) });
-    expect(result.created).toBe(true);
-    expect(specOf(root)).toContain("name: 'Last 30 Days'");
-    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.json'), 'utf8')).toBe('{ "padMs": 500 }\n');
-  });
+    video,
+    syncOffsetMs: config.syncOffsetMs,
+  };
+}
 
+export function previewStage(demo: string, opts: PreviewOptions = {}): string {
+  const file = path.join(buildDir(demo, opts.root ?? process.cwd()), 'preview.html');
+  const html = renderPreviewHtml(previewData(demo, opts));
+  fs.writeFileSync(file, html);
+  return file;
 ```
 
-**Verify:** `npx tsc --noEmit` prints nothing. `grep -c "demo.config.ts" src/cli.ts` prints `1` (only the description of `config-migrate`). `npx vitest run tests/config-docs.test.ts tests/scaffold.test.ts tests/scaffold-bare.test.ts tests/author.test.ts tests/config-loader.test.ts tests/config-migrate.test.ts` ends with `Tests  34 passed (34)`.
+**Change 5:** `src/ast/scene-edit.ts`
+Identifier: the block that starts near line 138 of the original file
+Instruction: find this block (it occurs exactly once) and replace it with the new block.
+Find:
+```ts
+  return { text: out, statement: null };
+}
+```
+Replace with:
+```ts
+  return { text: out, statement: null };
+}
 
----
+export interface SceneEntry {
+  id: string;
+  line: number;
+  editable: boolean;
+  fields: SceneFields | null;
+  reason: string | null;
+}
 
-## Prompt 4: config files of the repository and generated files
-
-**Context:** The repository itself switches to JSON. `pdg.config.schema.json` and `docs/config-reference.md` are generated from the code; a drift test keeps the schema file up to date, like the one for the reference.
-**Target Files:** `pdg.config.ts` (deleted), `pdg.config.json` (new), `pdg.config.schema.json` (new, generated), `docs/config-reference.md` (generated), `tests/docs-drift.test.ts`
-
-**Change 1:** `pdg.config.ts`
-Identifier: whole file
-Instruction: delete the file with `git rm pdg.config.ts`.
-
-**Change 2:** `pdg.config.json`
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```json
-{
-  "$schema": "./pdg.config.schema.json"
+export function sceneListOf(source: string, file: string): SceneEntry[] {
+  const spec = parseSpec(source, file);
+  const out: SceneEntry[] = [];
+  for (const statement of spec.statements) {
+    const id = markerIdOf(statement);
+    if (id === null) continue;
+    const line = statement.loc.start.line as number;
+    try {
+      out.push({ id, line, editable: true, fields: sceneFields(statement, id), reason: null });
+    } catch (e) {
+      out.push({ id, line, editable: false, fields: null, reason: (e as Error).message });
+    }
+  }
+  return out;
 }
 ```
 
-**Change 3:** generate the schema file
-Instruction: run exactly this command from the repository root:
-```
-node bin/pdg.js config-docs --schema > pdg.config.schema.json
-```
-
-**Change 4:** regenerate the settings reference
-Instruction: run exactly this command from the repository root:
-```
-node bin/pdg.js config-docs > docs/config-reference.md
-```
-
-**Change 5:** `tests/docs-drift.test.ts`
-Identifier: the block that starts near line 2 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { renderConfigReference } from '../src/config-docs';
-
-const doc = (name: string): string => fs.readFileSync(path.join(process.cwd(), 'docs', name), 'utf8');
-```
-Replace with:
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { renderConfigReference, renderConfigSchema } from '../src/config-docs';
-
-const doc = (name: string): string => fs.readFileSync(path.join(process.cwd(), 'docs', name), 'utf8');
-```
-
-**Change 6:** `tests/docs-drift.test.ts`
-Identifier: the block that starts near line 13 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  });
-
-  it('docs/spec-reference.md covers every scene option and demo call', () => {
-    const text = doc('spec-reference.md');
-```
-Replace with:
-```ts
-  });
-
-  it('pdg.config.schema.json matches the settings in the code', () => {
-    const file = fs.readFileSync(path.join(process.cwd(), 'pdg.config.schema.json'), 'utf8');
-    expect(file, 'regenerate with: node bin/pdg.js config-docs --schema > pdg.config.schema.json').toBe(renderConfigSchema());
-  });
-
-  it('docs/spec-reference.md covers every scene option and demo call', () => {
-    const text = doc('spec-reference.md');
-```
-
-**Verify:** `npx tsc --noEmit` prints nothing. `node bin/pdg.js config-show padMs` prints `400`. `head -3 docs/config-reference.md | tail -1` prints `Generated by \`node bin/pdg.js config-docs\`; do not edit by hand.` `npx vitest run tests/docs-drift.test.ts` ends with `Tests  3 passed (3)`. `npm run check` ends with `Tests  588 passed (588)`.
-
----
-
-## Prompt 5: PDG_RESULT: results as JSON
-
-**Context:** Every authoring command stores its result with `setResult(...)`; when the command ends, `writeResultFile` writes it to the file named by `PDG_RESULT` (nothing happens when the variable is not set). Errors are written as `{ ok: false, error }`. The printed output does not change.
-**Target Files:** `src/result-file.ts` (new), `src/cli.ts`, `tests/result-file.test.ts` (new)
-
-**Change 1:** `src/result-file.ts`
+**Change 6:** `src/ui/http.ts`
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
 import * as fs from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import * as path from 'node:path';
 
-export const RESULT_ENV = 'PDG_RESULT';
-
-let current: unknown = null;
-
-export function setResult(value: unknown): void {
-  current = value;
+export class HttpError extends Error {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+  constructor(status: number, message: string, extra: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status;
+    this.body = { error: message, ...extra };
+  }
 }
 
-export function writeResultFile(error: Error | null, env: NodeJS.ProcessEnv = process.env): void {
-  const file = env[RESULT_ENV];
-  if (file === undefined || file === '') return;
-  const outcome = error === null ? { ok: true, result: current } : { ok: false, error: error.message };
-  fs.writeFileSync(file, JSON.stringify(outcome, null, 2) + '\n');
+export function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(text);
+}
+
+export async function readJsonBody(req: IncomingMessage, limit: number = 2 * 1024 * 1024): Promise<unknown> {
+  const type = req.headers['content-type'] ?? '';
+  if (!type.startsWith('application/json')) throw new HttpError(415, 'send the body as application/json');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > limit) throw new HttpError(413, 'the body is too large');
+    chunks.push(chunk as Buffer);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (text.trim() === '') return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new HttpError(400, 'the body is not valid JSON');
+  }
+}
+
+const TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.wav': 'audio/wav',
+  '.srt': 'text/plain; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8',
+};
+
+export function contentType(file: string): string {
+  return TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+}
+
+export function insideDir(dir: string, relative: string): string | null {
+  const base = path.resolve(dir);
+  const file = path.resolve(base, relative);
+  return file === base || !file.startsWith(base + path.sep) ? null : file;
+}
+
+export function serveFile(req: IncomingMessage, res: ServerResponse, file: string): void {
+  const size = fs.statSync(file).size;
+  const type = contentType(file);
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+  if (range !== null && (range[1] !== '' || range[2] !== '')) {
+    let start = range[1] === '' ? size - Number(range[2]) : Number(range[1]);
+    let end = range[1] === '' || range[2] === '' ? size - 1 : Number(range[2]);
+    start = Math.max(0, start);
+    end = Math.min(end, size - 1);
+    if (start > end) {
+      res.writeHead(416, { 'content-range': `bytes */${size}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, {
+      'content-type': type,
+      'content-length': end - start + 1,
+      'content-range': `bytes ${start}-${end}/${size}`,
+      'accept-ranges': 'bytes',
+      'cache-control': 'no-store',
+    });
+    fs.createReadStream(file, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, { 'content-type': type, 'content-length': size, 'accept-ranges': 'bytes', 'cache-control': 'no-store' });
+  fs.createReadStream(file).pipe(res);
+}
+
+export function openEvents(res: ServerResponse): (event: string, data: unknown) => void {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+  res.write(': connected\n\n');
+  return (event, data) => {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+}
+```
+
+**Change 7:** `src/ui/data.ts`
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { outlineSource, type OutlineItem } from '../ast/outline';
+import { sceneListOf, type SceneEntry } from '../ast/scene-edit';
+import { fileHash } from '../ast/source';
+import {
+  demoConfigFile,
+  globalConfigFile,
+  loadConfig,
+  readConfigFile,
+  writeConfigFile,
+} from '../config-loader';
+import { buildDir } from '../io';
+import type { PreviewData } from '../preview';
+import { SCENE_ID_PATTERN } from '../schemas/index';
+import { maskSecrets } from '../stages/config-show';
+import { previewData } from '../stages/preview';
+import { specFile } from '../project';
+import { HttpError } from './http';
+
+export interface DemoSummary {
+  name: string;
+  hasSpec: boolean;
+  hasConfig: boolean;
+  video: string | null;
+}
+
+export interface DemoDetail {
+  name: string;
+  file: string;
+  text: string;
+  fileHash: string;
+  items: OutlineItem[];
+  scenes: SceneEntry[];
+  parseError: string | null;
+}
+
+export interface ConfigData {
+  global: Record<string, unknown> | null;
+  demo: Record<string, unknown> | null;
+  effective: unknown;
+  error: string | null;
+}
+
+function videoOf(dir: string): string | null {
+  for (const name of ['demo.mp4', 'demo.draft.mp4']) if (fs.existsSync(path.join(dir, name))) return name;
+  return null;
+}
+
+export function assertDemo(root: string, demo: string): string {
+  if (!SCENE_ID_PATTERN.test(demo)) throw new HttpError(400, `invalid demo name "${demo}"`);
+  const file = specFile(demo, root);
+  if (!fs.existsSync(path.dirname(file))) throw new HttpError(404, `demo "${demo}" not found`);
+  return file;
+}
+
+export function listDemos(root: string): DemoSummary[] {
+  const dir = path.join(root, 'demos');
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((name) => SCENE_ID_PATTERN.test(name) && fs.statSync(path.join(dir, name)).isDirectory())
+    .sort()
+    .map((name) => ({
+      name,
+      hasSpec: fs.existsSync(specFile(name, root)),
+      hasConfig: fs.existsSync(demoConfigFile(name, root)),
+      video: videoOf(buildDir(name, root)),
+    }));
+}
+
+export function demoDetail(root: string, demo: string): DemoDetail {
+  const file = assertDemo(root, demo);
+  if (!fs.existsSync(file)) throw new HttpError(404, `demos/${demo}/${demo}.spec.ts not found`);
+  const text = fs.readFileSync(file, 'utf8');
+  const base = { name: demo, file: path.relative(root, file), text, fileHash: fileHash(text) };
+  try {
+    return { ...base, items: outlineSource(text, file).items, scenes: sceneListOf(text, file), parseError: null };
+  } catch (e) {
+    return { ...base, items: [], scenes: [], parseError: (e as Error).message };
+  }
+}
+
+export function saveSpec(root: string, demo: string, text: string, basedOn: string): { fileHash: string } {
+  const file = assertDemo(root, demo);
+  const current = fs.existsSync(file) ? fileHash(fs.readFileSync(file, 'utf8')) : null;
+  if (current !== basedOn) {
+    throw new HttpError(409, 'the spec changed since you opened it; reload it first', { fileHash: current });
+  }
+  try {
+    outlineSource(text, file);
+  } catch (e) {
+    throw new HttpError(400, (e as Error).message);
+  }
+  fs.writeFileSync(file, text);
+  return { fileHash: fileHash(text) };
+}
+
+export function configData(root: string, demo: string | null): ConfigData {
+  if (demo !== null) assertDemo(root, demo);
+  try {
+    return {
+      global: readConfigFile(globalConfigFile(root)),
+      demo: demo === null ? null : readConfigFile(demoConfigFile(demo, root)),
+      effective: maskSecrets(loadConfig(root, demo ?? undefined)),
+      error: null,
+    };
+  } catch (e) {
+    return { global: null, demo: null, effective: null, error: (e as Error).message };
+  }
+}
+
+export function saveConfig(root: string, scope: unknown, demo: unknown, settings: unknown): ConfigData {
+  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) {
+    throw new HttpError(400, 'settings must be a JSON object');
+  }
+  try {
+    if (scope === 'global') {
+      writeConfigFile(globalConfigFile(root), 'global', settings as Record<string, unknown>);
+      return configData(root, null);
+    }
+    if (scope === 'demo' && typeof demo === 'string') {
+      assertDemo(root, demo);
+      writeConfigFile(demoConfigFile(demo, root), 'demo', settings as Record<string, unknown>);
+      return configData(root, demo);
+    }
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    throw new HttpError(400, (e as Error).message);
+  }
+  throw new HttpError(400, 'scope must be "global", or "demo" with a demo name');
+}
+
+export function previewOf(root: string, demo: string): PreviewData | null {
+  assertDemo(root, demo);
+  if (!fs.existsSync(path.join(buildDir(demo, root), 'narration.json'))) return null;
+  return previewData(demo, { root });
+}
+```
+
+**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/preview.test.ts tests/scene-edit.test.ts` ends with `Tests  14 passed (14)`.
+
+---
+
+## Prompt 5: the server and pdg ui
+
+**Context:** The HTTP server with every route of `docs/ui.md`, the local-only checks, the static files of `ui/dist/` (or a placeholder page) and `pdg ui`. The test starts the server on a free port with a temporary project and runs real CLI commands through it.
+**Target Files:** `src/ui/server.ts` (new), `src/cli.ts`, `tests/ui-server.test.ts` (new)
+
+**Change 1:** `src/ui/server.ts`
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import * as path from 'node:path';
+import { renderConfigSchema } from '../config-docs';
+import { buildDir } from '../io';
+import { jobRequest, sceneArgv } from './commands';
+import { configData, demoDetail, listDemos, previewOf, saveConfig, saveSpec, assertDemo } from './data';
+import { HttpError, insideDir, openEvents, readJsonBody, sendJson, serveFile } from './http';
+import { BusyError, JobRunner, runCli, type CliOptions, type JobInfo } from './jobs';
+import { watchProject, type ProjectChange } from './watch';
+
+export interface UiServerOptions {
+  root: string;
+  cliPath: string;
+  staticDir: string;
+  nodePath?: string;
+  watch?: boolean;
+}
+
+export interface UiServer {
+  server: http.Server;
+  runner: JobRunner;
+  listen(port: number): Promise<number>;
+  close(): Promise<void>;
+}
+
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+const PLACEHOLDER = [
+  '<!doctype html>',
+  '<html lang="en"><head><meta charset="utf-8"><title>pdg ui</title></head>',
+  '<body style="font-family:sans-serif;margin:24px">',
+  '<h1>pdg ui</h1>',
+  '<p>The server is running, but the user interface is not built yet. The API is under <code>/api/</code>.</p>',
+  '</body></html>',
+  '',
+].join('\n');
+
+function hostName(host: string | undefined): string | null {
+  if (host === undefined) return null;
+  const match = /^(\[[^\]]+\]|[^:]+)(:\d+)?$/.exec(host);
+  return match === null ? null : match[1].toLowerCase();
+}
+
+export function checkLocalRequest(req: http.IncomingMessage): void {
+  const host = hostName(req.headers.host);
+  if (host === null || !LOCAL_HOSTS.has(host)) throw new HttpError(403, 'pdg ui only answers requests for localhost');
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== 'null') {
+    let originHost: string | null = null;
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      originHost = null;
+    }
+    if (originHost !== req.headers.host) throw new HttpError(403, 'requests from other sites are refused');
+  } else if (origin === 'null') {
+    throw new HttpError(403, 'requests from other sites are refused');
+  }
+  if (req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'requests from other sites are refused');
+}
+
+type Handler = (req: http.IncomingMessage, res: http.ServerResponse, params: string[], url: URL) => Promise<void> | void;
+
+export function createUiServer(opts: UiServerOptions): UiServer {
+  const cli: CliOptions = { root: opts.root, cliPath: opts.cliPath, nodePath: opts.nodePath };
+  const runner = new JobRunner(cli);
+  const watchClients = new Set<(event: string, data: unknown) => void>();
+  const openStreams = new Set<http.ServerResponse>();
+  let stopWatching: (() => void) | null = null;
+
+  const busyFor = (demo: string): void => {
+    const job = runner.current();
+    if (job !== null && job.demo === demo) {
+      throw new HttpError(409, `a ${job.command} job is running for ${demo}; wait for it or cancel it`, { job: job.id });
+    }
+  };
+
+  const routes: [string, RegExp, Handler][] = [
+    ['GET', /^\/api\/health$/, (_q, res) => sendJson(res, 200, { ok: true, root: opts.root })],
+    ['GET', /^\/api\/schema$/, (_q, res) => sendJson(res, 200, JSON.parse(renderConfigSchema()))],
+    ['GET', /^\/api\/demos$/, (_q, res) => sendJson(res, 200, listDemos(opts.root))],
+    ['GET', /^\/api\/demos\/([^/]+)$/, (_q, res, p) => sendJson(res, 200, demoDetail(opts.root, p[0]))],
+    [
+      'PUT',
+      /^\/api\/demos\/([^/]+)\/spec$/,
+      async (req, res, p) => {
+        const body = (await readJsonBody(req)) as { text?: unknown; basedOn?: unknown };
+        if (typeof body.text !== 'string' || typeof body.basedOn !== 'string') {
+          throw new HttpError(400, 'send { "text": "...", "basedOn": "<fileHash>" }');
+        }
+        busyFor(p[0]);
+        sendJson(res, 200, saveSpec(opts.root, p[0], body.text, body.basedOn));
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/demos\/([^/]+)\/scenes\/([^/]+)$/,
+      async (req, res, p) => {
+        assertDemo(opts.root, p[0]);
+        let argv: string[];
+        try {
+          argv = sceneArgv(p[0], p[1], await readJsonBody(req));
+        } catch (e) {
+          if (e instanceof HttpError) throw e;
+          throw new HttpError(400, (e as Error).message);
+        }
+        busyFor(p[0]);
+        const outcome = await runCli(cli, argv);
+        if (!outcome.ok) throw new HttpError(400, outcome.error ?? outcome.lines.join('\n'));
+        sendJson(res, 200, { result: outcome.result, detail: demoDetail(opts.root, p[0]) });
+      },
+    ],
+    ['GET', /^\/api\/demos\/([^/]+)\/preview$/, (_q, res, p) => sendJson(res, 200, { preview: previewOf(opts.root, p[0]) })],
+    [
+      'GET',
+      /^\/api\/demos\/([^/]+)\/files\/(.+)$/,
+      (req, res, p) => {
+        assertDemo(opts.root, p[0]);
+        const file = insideDir(buildDir(p[0], opts.root), decodeURIComponent(p[1]));
+        if (file === null || !fs.existsSync(file) || !fs.statSync(file).isFile()) throw new HttpError(404, 'file not found');
+        serveFile(req, res, file);
+      },
+    ],
+    [
+      'GET',
+      /^\/api\/config$/,
+      (_q, res, _p, url) => sendJson(res, 200, configData(opts.root, url.searchParams.get('demo'))),
+    ],
+    [
+      'PUT',
+      /^\/api\/config$/,
+      async (req, res) => {
+        const body = (await readJsonBody(req)) as { scope?: unknown; demo?: unknown; settings?: unknown };
+        sendJson(res, 200, saveConfig(opts.root, body.scope, body.demo, body.settings));
+      },
+    ],
+    ['GET', /^\/api\/jobs$/, (_q, res) => sendJson(res, 200, { current: runner.current(), jobs: runner.list() })],
+    [
+      'POST',
+      /^\/api\/jobs$/,
+      async (req, res) => {
+        const body = (await readJsonBody(req)) as { command?: unknown; options?: unknown };
+        let request;
+        try {
+          request = jobRequest(String(body.command), body.options);
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        try {
+          sendJson(res, 202, runner.start(request.command, request.demo, request.argv));
+        } catch (e) {
+          if (e instanceof BusyError) throw new HttpError(409, e.message);
+          throw e;
+        }
+      },
+    ],
+    [
+      'GET',
+      /^\/api\/jobs\/([^/]+)$/,
+      (_q, res, p) => {
+        const job = runner.get(p[0]);
+        if (job === null) throw new HttpError(404, 'job not found');
+        sendJson(res, 200, { ...job, lines: runner.lines(p[0]) });
+      },
+    ],
+    [
+      'GET',
+      /^\/api\/jobs\/([^/]+)\/events$/,
+      (req, res, p) => {
+        const job = runner.get(p[0]);
+        if (job === null) throw new HttpError(404, 'job not found');
+        const send = openEvents(res);
+        for (const line of runner.lines(p[0])) send('line', line);
+        if (job.state !== 'running') {
+          send('end', job);
+          res.end();
+          return;
+        }
+        openStreams.add(res);
+        const onLine = (id: string, line: string): void => {
+          if (id === job.id) send('line', line);
+        };
+        const onEnd = (info: JobInfo): void => {
+          if (info.id !== job.id) return;
+          send('end', info);
+          res.end();
+        };
+        const stop = (): void => {
+          runner.off('line', onLine);
+          runner.off('end', onEnd);
+          openStreams.delete(res);
+        };
+        runner.on('line', onLine);
+        runner.on('end', onEnd);
+        res.on('close', stop);
+        req.on('close', stop);
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/jobs\/([^/]+)\/cancel$/,
+      async (req, res, p) => {
+        await readJsonBody(req);
+        if (runner.get(p[0]) === null) throw new HttpError(404, 'job not found');
+        sendJson(res, 200, { cancelled: runner.cancel(p[0]) });
+      },
+    ],
+    [
+      'GET',
+      /^\/api\/watch$/,
+      (req, res) => {
+        const send = openEvents(res);
+        watchClients.add(send);
+        openStreams.add(res);
+        const stop = (): void => {
+          watchClients.delete(send);
+          openStreams.delete(res);
+        };
+        req.on('close', stop);
+        res.on('close', stop);
+      },
+    ],
+  ];
+
+  runner.on('start', (info: JobInfo) => {
+    for (const send of watchClients) send('job', info);
+  });
+  runner.on('end', (info: JobInfo) => {
+    for (const send of watchClients) send('job', info);
+  });
+
+  const serveStatic = (req: http.IncomingMessage, res: http.ServerResponse, url: URL): void => {
+    const index = path.join(opts.staticDir, 'index.html');
+    if (!fs.existsSync(index)) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(PLACEHOLDER);
+      return;
+    }
+    const file = insideDir(opts.staticDir, decodeURIComponent(url.pathname).replace(/^\/+/, ''));
+    serveFile(req, res, file !== null && fs.existsSync(file) && fs.statSync(file).isFile() ? file : index);
+  };
+
+  const server = http.createServer((req, res) => {
+    const handle = async (): Promise<void> => {
+      checkLocalRequest(req);
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      if (!url.pathname.startsWith('/api/')) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
+        serveStatic(req, res, url);
+        return;
+      }
+      let pathMatched = false;
+      for (const [method, pattern, handler] of routes) {
+        const match = pattern.exec(url.pathname);
+        if (match === null) continue;
+        pathMatched = true;
+        if (method !== req.method) continue;
+        await handler(req, res, match.slice(1), url);
+        return;
+      }
+      throw new HttpError(pathMatched ? 405 : 404, pathMatched ? 'method not allowed' : 'not found');
+    };
+    handle().catch((e: unknown) => {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      if (e instanceof HttpError) sendJson(res, e.status, e.body);
+      else sendJson(res, 500, { error: (e as Error).message });
+    });
+  });
+
+  return {
+    server,
+    runner,
+    listen(port: number): Promise<number> {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', () => {
+          if (opts.watch !== false) {
+            stopWatching = watchProject(opts.root, (change: ProjectChange) => {
+              for (const send of watchClients) send('change', change);
+            });
+          }
+          resolve((server.address() as AddressInfo).port);
+        });
+      });
+    },
+    close(): Promise<void> {
+      stopWatching?.();
+      const job = runner.current();
+      if (job !== null) runner.cancel(job.id);
+      for (const res of openStreams) res.end();
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
 }
 ```
 
 **Change 2:** `src/cli.ts`
-Identifier: the import of `./config-migrate`
+Identifier: the block that starts near line 1 of the original file
+Instruction: find this block (it occurs exactly once) and replace it with the new block.
+Find:
+```ts
+import { Command } from 'commander';
+import { loadConfig } from './config-loader';
+```
+Replace with:
+```ts
+import * as path from 'node:path';
+import { Command } from 'commander';
+import { loadConfig } from './config-loader';
+```
+
+**Change 3:** `src/cli.ts`
+Identifier: the block that starts near line 4 of the original file
 Instruction: find this block (it occurs exactly once) and replace it with the new block.
 Find:
 ```ts
 import { formatMigrate, migrateConfigs } from './config-migrate';
+import { setResult, writeResultFile } from './result-file';
+import { runChecks, checkTts, formatChecks, doctorExitCode } from './doctor';
+import { buildDir } from './io';
 ```
 Replace with:
 ```ts
 import { formatMigrate, migrateConfigs } from './config-migrate';
 import { setResult, writeResultFile } from './result-file';
-```
-
-**Change 3:** `src/cli.ts`
-Identifier: command `new`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    for (const file of scaffoldDemo(name, options.url)) console.log(`created ${file}`);
-```
-Replace with:
-```ts
-    const files = scaffoldDemo(name, options.url);
-    setResult({ files });
-    for (const file of files) console.log(`created ${file}`);
+import { createUiServer } from './ui/server';
+import { runChecks, checkTts, formatChecks, doctorExitCode } from './doctor';
+import { buildDir } from './io';
 ```
 
 **Change 4:** `src/cli.ts`
-Identifier: command `run`, the narrate line
+Identifier: the block that starts near line 633 of the original file
 Instruction: find this block (it occurs exactly once) and replace it with the new block.
 Find:
 ```ts
-      if (options.narrate) log(formatNarrate(await narrateDemo(demo, { log })));
-```
-Replace with:
-```ts
-      const narrated = options.narrate ? await narrateDemo(demo, { log }) : null;
-      if (narrated !== null) log(formatNarrate(narrated));
-```
-
-**Change 5:** `src/cli.ts`
-Identifier: command `run`, the end
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-      const rows = await runPipeline(stages, dir, { from, to, force: options.force });
-      log(formatRunReport(rows));
-```
-Replace with:
-```ts
-      const rows = await runPipeline(stages, dir, { from, to, force: options.force });
-      setResult({ narrate: narrated, rows });
-      log(formatRunReport(rows));
-```
-
-**Change 6:** `src/cli.ts`
-Identifier: command `lint`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    const issues = lintDemo(demo);
-    console.log(formatLint(issues));
-```
-Replace with:
-```ts
-    const issues = lintDemo(demo);
-    setResult({ issues });
-    console.log(formatLint(issues));
-```
-
-**Change 7:** `src/cli.ts`
-Identifier: command `preview`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    console.log(`wrote ${previewStage(demo)}`);
-```
-Replace with:
-```ts
-    const file = previewStage(demo);
-    setResult({ file });
-    console.log(`wrote ${file}`);
-```
-
-**Change 8:** `src/cli.ts`
-Identifier: command `config-migrate`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    console.log(formatMigrate(migrateConfigs()));
-```
-Replace with:
-```ts
-    const rows = migrateConfigs();
-    setResult({ rows });
-    console.log(formatMigrate(rows));
-```
-
-**Change 9:** `src/cli.ts`
-Identifier: command `outline`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    const result = outlineDemo(demo);
-    console.log(options.json ? JSON.stringify(result, null, 2) : formatOutline(result.items));
-```
-Replace with:
-```ts
-    const result = outlineDemo(demo);
-    setResult(result);
-    console.log(options.json ? JSON.stringify(result, null, 2) : formatOutline(result.items));
-```
-
-**Change 10:** `src/cli.ts`
-Identifier: command `apply`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    const result = applyDemoEdits(demo, editsFile, { dryRun: options.dryRun });
-```
-Replace with:
-```ts
-    const result = applyDemoEdits(demo, editsFile, { dryRun: options.dryRun });
-    setResult(result);
-```
-
-**Change 11:** `src/cli.ts`
-Identifier: command `scaffold`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    const result = scaffoldDemoMarkers(demo, every, { dryRun: options.dryRun });
-```
-Replace with:
-```ts
-    const result = scaffoldDemoMarkers(demo, every, { dryRun: options.dryRun });
-    setResult(result);
-```
-
-**Change 12:** `src/cli.ts`
-Identifier: command `narrate`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-        log: (line) => console.error(line),
-      });
-      console.log(formatNarrate(result, { showReasoning: options.showReasoning === true || thinkingTokens !== undefined }));
-```
-Replace with:
-```ts
-        log: (line) => console.error(line),
-      });
-      setResult(result);
-      console.log(formatNarrate(result, { showReasoning: options.showReasoning === true || thinkingTokens !== undefined }));
-```
-
-**Change 13:** `src/cli.ts`
-Identifier: command `propose`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    console.log(formatPropose(await proposeDemo(demo, { apply: options.apply, dryRun: options.dryRun })));
-```
-Replace with:
-```ts
-    const result = await proposeDemo(demo, { apply: options.apply, dryRun: options.dryRun });
-    setResult(result);
-    console.log(formatPropose(result));
-```
-
-**Change 14:** `src/cli.ts`
-Identifier: command `stitch`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-      const result = await stitchDemo(demo, { file, mode: stitchModeFromFlags(options), dryRun: options.dryRun });
-```
-Replace with:
-```ts
-      const result = await stitchDemo(demo, { file, mode: stitchModeFromFlags(options), dryRun: options.dryRun });
-      setResult(result);
-```
-
-**Change 15:** `src/cli.ts`
-Identifier: command `codegen`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-        extra: options.arg,
-      });
-      console.log(formatCodegen(result));
-```
-Replace with:
-```ts
-        extra: options.arg,
-      });
-      setResult(result);
-      console.log(formatCodegen(result));
-```
-
-**Change 16:** `src/cli.ts`
-Identifier: command `author`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-      console.log(formatAuthor(result));
-      if (options.narrate === true && result.stitched !== null && !result.stitched.dryRun && !result.stitched.cancelled) {
-        console.log(formatNarrate(await narrateDemo(demo, {})));
-      }
-```
-Replace with:
-```ts
-      setResult({ author: result, narrate: null });
-      console.log(formatAuthor(result));
-      if (options.narrate === true && result.stitched !== null && !result.stitched.dryRun && !result.stitched.cancelled) {
-        const narrated = await narrateDemo(demo, {});
-        setResult({ author: result, narrate: narrated });
-        console.log(formatNarrate(narrated));
-      }
-```
-
-**Change 17:** `src/cli.ts`
-Identifier: the last lines of the file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-program.parseAsync(process.argv).catch((e: Error) => {
-  console.error(e.message);
-  process.exit(1);
-});
-```
-Replace with:
-```ts
-program
-  .parseAsync(process.argv)
-  .then(() => writeResultFile(null))
-  .catch((e: Error) => {
-    writeResultFile(e);
-    console.error(e.message);
-    process.exit(1);
-  });
-```
-
-**Change 18:** `tests/result-file.test.ts`
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import { describe, it, expect } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { setResult, writeResultFile } from '../src/result-file';
-
-const tmp = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-result-'));
-
-function pdg(args: string[], resultFile: string): number {
-  const run = spawnSync('node', [path.join(process.cwd(), 'bin', 'pdg.js'), ...args], {
-    cwd: process.cwd(),
-    env: { ...process.env, PDG_RESULT: resultFile },
-    encoding: 'utf8',
-  });
-  return run.status ?? 1;
-}
-
-describe('PDG_RESULT', () => {
-  it('receives the result of a command as JSON', () => {
-    const file = path.join(tmp(), 'result.json');
-    expect(pdg(['outline', 'sample-site'], file)).toBe(0);
-    const outcome = JSON.parse(fs.readFileSync(file, 'utf8'));
-    expect(outcome.ok).toBe(true);
-    expect(outcome.result.items.length).toBeGreaterThan(3);
-  });
-
-  it('receives the error message when a command fails', () => {
-    const file = path.join(tmp(), 'result.json');
-    expect(pdg(['outline', 'no-such-demo'], file)).toBe(1);
-    const outcome = JSON.parse(fs.readFileSync(file, 'utf8'));
-    expect(outcome).toEqual({ ok: false, error: expect.stringMatching(/^spec not found: /) });
-  });
-
-  it('writeResultFile writes only when PDG_RESULT is set', () => {
-    const file = path.join(tmp(), 'result.json');
-    setResult({ answer: 42 });
-    writeResultFile(null, {});
-    expect(fs.existsSync(file)).toBe(false);
-    writeResultFile(null, { PDG_RESULT: file });
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ok: true, result: { answer: 42 } });
-  });
-});
-```
-
-**Verify:** `npx tsc --noEmit` prints nothing. `grep -c "setResult(" src/cli.ts` prints `14`. `npx vitest run tests/result-file.test.ts` ends with `Tests  3 passed (3)`. `PDG_RESULT=/tmp/r.json node bin/pdg.js outline sample-site > /dev/null; head -2 /tmp/r.json` prints `{` and `  "ok": true,`.
-
----
-
-## Prompt 6: pdg scene
-
-**Context:** Changes or removes one `await demo.scene(...)` marker. The marker is parsed with the existing AST helpers, merged with the change and rewritten with `markerStatement` (the same writer as `pdg apply`), so every other line stays as it is. Markers with values that are not plain literals are refused.
-**Target Files:** `src/ast/scene-edit.ts` (new), `src/stages/spec-tools.ts`, `src/cli.ts`, `tests/scene-edit.test.ts` (new)
-
-**Change 1:** `src/ast/scene-edit.ts`
-Identifier: whole file
-Instruction: create the file with exactly this content.
-```ts
-import * as fs from 'node:fs';
-import { SCENE_ID_PATTERN } from '../schemas/index';
-import { markerStatement, oneLine, type Edit } from './edits';
-import { markerIdOf, parseSpec, type AstNode } from './source';
-
-export interface SceneFields {
-  id: string;
-  narration: string | null;
-  caption?: string;
-  tts?: string;
-  padMs?: number;
-  offsetMs?: number;
-  ai?: string;
-}
-
-export interface SceneChange {
-  id?: string;
-  narration?: string | null;
-  caption?: string | null;
-  tts?: string | null;
-  padMs?: number | null;
-  offsetMs?: number | null;
-  ai?: string | null;
-}
-
-export interface SceneEditResult {
-  text: string;
-  statement: string | null;
-}
-
-const STRING_OPTIONS = ['caption', 'tts', 'ai'] as const;
-const NUMBER_OPTIONS = ['padMs', 'offsetMs'] as const;
-
-function plainString(node: AstNode): string | null {
-  if (node.type === 'StringLiteral') return node.value as string;
-  if (node.type === 'TemplateLiteral' && node.expressions.length === 0) return node.quasis[0].value.cooked ?? '';
-  return null;
-}
-
-export function sceneFields(statement: AstNode, id: string): SceneFields {
-  const args = statement.expression.argument.arguments as AstNode[];
-  const byHand = (what: string): Error => new Error(`scene "${id}": ${what}; edit it by hand`);
-  if (args.length > 3) throw byHand('the marker has more than three arguments');
-
-  let narration: string | null = null;
-  const second = args[1];
-  if (second !== undefined && second.type !== 'NullLiteral' && !(second.type === 'Identifier' && second.name === 'undefined')) {
-    narration = plainString(second);
-    if (narration === null) throw byHand('its narration is not a plain string');
-  }
-
-  const fields: SceneFields = { id, narration };
-  const third = args[2];
-  if (third === undefined) return fields;
-  if (third.type !== 'ObjectExpression') throw byHand('its options are not an object literal');
-  for (const prop of third.properties as AstNode[]) {
-    if (prop.type !== 'ObjectProperty' || prop.computed === true) throw byHand('its options use spread or computed keys');
-    const key = prop.key.type === 'Identifier' ? (prop.key.name as string) : plainString(prop.key);
-    if ((STRING_OPTIONS as readonly string[]).includes(key ?? '')) {
-      const value = plainString(prop.value);
-      if (value === null) throw byHand(`option ${key} is not a plain string`);
-      fields[key as (typeof STRING_OPTIONS)[number]] = value;
-    } else if ((NUMBER_OPTIONS as readonly string[]).includes(key ?? '')) {
-      if (prop.value.type !== 'NumericLiteral') throw byHand(`option ${key} is not a plain number`);
-      fields[key as (typeof NUMBER_OPTIONS)[number]] = prop.value.value as number;
-    } else {
-      throw byHand(`option ${String(key)} is not known to pdg scene`);
-    }
-  }
-  return fields;
-}
-
-function findMarker(source: string, file: string, id: string): { statement: AstNode; ids: string[] } {
-  const spec = parseSpec(source, file);
-  const ids: string[] = [];
-  let found: AstNode | null = null;
-  for (const statement of spec.statements) {
-    const markerId = markerIdOf(statement);
-    if (markerId === null) continue;
-    ids.push(markerId);
-    if (markerId === id) found = statement;
-  }
-  if (found === null) throw new Error(`scene "${id}" not found in ${file}`);
-  return { statement: found, ids };
-}
-
-export function updateScene(file: string, id: string, change: SceneChange, opts: { dryRun?: boolean } = {}): SceneEditResult {
-  const source = fs.readFileSync(file, 'utf8');
-  const { statement, ids } = findMarker(source, file, id);
-  const next: SceneFields = { ...sceneFields(statement, id) };
-
-  if (change.id !== undefined && change.id !== id) {
-    if (!SCENE_ID_PATTERN.test(change.id)) throw new Error(`scene id "${change.id}" must be kebab-case`);
-    if (ids.includes(change.id)) throw new Error(`scene id "${change.id}" already exists`);
-    next.id = change.id;
-  }
-  if (change.narration !== undefined) {
-    if (change.narration !== null && oneLine(change.narration) === '') throw new Error(`scene "${id}": narration is empty`);
-    next.narration = change.narration;
-  }
-  for (const key of STRING_OPTIONS) {
-    const value = change[key];
-    if (value === undefined) continue;
-    if (value === null) delete next[key];
-    else if (oneLine(value) === '') throw new Error(`scene "${id}": ${key} is empty`);
-    else next[key] = value;
-  }
-  for (const key of NUMBER_OPTIONS) {
-    const value = change[key];
-    if (value === undefined) continue;
-    if (value === null) delete next[key];
-    else if (!Number.isInteger(value) || value < 0) throw new Error(`scene "${id}": ${key} must be a whole number of 0 or more`);
-    else next[key] = value;
-  }
-
-  const text = markerStatement({ ...next, insertBefore: 0 } as Edit);
-  const out = source.slice(0, statement.start) + text + source.slice(statement.end);
-  if (opts.dryRun !== true) fs.writeFileSync(file, out);
-  return { text: out, statement: text };
-}
-
-export function removeScene(file: string, id: string, opts: { dryRun?: boolean } = {}): SceneEditResult {
-  const source = fs.readFileSync(file, 'utf8');
-  const { statement } = findMarker(source, file, id);
-  let start = statement.start as number;
-  let end = statement.end as number;
-  const lineStart = source.lastIndexOf('\n', start - 1) + 1;
-  const newline = source.indexOf('\n', end);
-  const lineEnd = newline === -1 ? source.length : newline + 1;
-  const before = source.slice(lineStart, start);
-  const after = source.slice(end, lineEnd);
-  if (before.trim() === '' && after.trim() === '') {
-    start = lineStart;
-    end = lineEnd;
-  }
-  const out = source.slice(0, start) + source.slice(end);
-  if (opts.dryRun !== true) fs.writeFileSync(file, out);
-  return { text: out, statement: null };
-}
-```
-
-**Change 2:** `src/stages/spec-tools.ts`
-Identifier: the block that starts near line 4 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import { outlineSpec, type OutlineResult } from '../ast/outline';
-import { scaffoldEdits } from '../ast/scaffold';
-import { specFile } from '../project';
-
-```
-Replace with:
-```ts
-import { outlineSpec, type OutlineResult } from '../ast/outline';
-import { scaffoldEdits } from '../ast/scaffold';
-import { removeScene, updateScene, type SceneChange, type SceneEditResult } from '../ast/scene-edit';
-import { specFile } from '../project';
-
-```
-
-**Change 3:** `src/stages/spec-tools.ts`
-Identifier: the block that starts near line 44 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  return applyEdits(file, edits, { dryRun: opts.dryRun });
-}
-```
-Replace with:
-```ts
-  return applyEdits(file, edits, { dryRun: opts.dryRun });
-}
-
-export function editDemoScene(demo: string, id: string, change: SceneChange, opts: SpecToolOptions = {}): SceneEditResult {
-  return updateScene(specOrThrow(demo, opts.root ?? process.cwd()), id, change, { dryRun: opts.dryRun });
-}
-
-export function removeDemoScene(demo: string, id: string, opts: SpecToolOptions = {}): SceneEditResult {
-  return removeScene(specOrThrow(demo, opts.root ?? process.cwd()), id, { dryRun: opts.dryRun });
-}
-
-export interface SceneFlags {
-  narration?: string;
-  silent?: boolean;
-  caption?: string;
-  tts?: string;
-  padMs?: string;
-  offsetMs?: string;
-  ai?: string;
-  clear?: string;
-  rename?: string;
-}
-
-const CLEARABLE = ['caption', 'tts', 'padMs', 'offsetMs', 'ai'] as const;
-
-function wholeNumber(value: string | undefined, flag: string): number | undefined {
-  if (value === undefined) return undefined;
-  const n = Number(value);
-  if (value.trim() === '' || !Number.isInteger(n) || n < 0) throw new Error(`${flag} must be a whole number of 0 or more`);
-  return n;
-}
-
-export function sceneChangeFromFlags(flags: SceneFlags): SceneChange {
-  if (flags.narration !== undefined && flags.silent === true) throw new Error('give only one of --narration and --silent');
-  const change: SceneChange = {
-    id: flags.rename,
-    narration: flags.silent === true ? null : flags.narration,
-    caption: flags.caption,
-    tts: flags.tts,
-    padMs: wholeNumber(flags.padMs, '--pad-ms'),
-    offsetMs: wholeNumber(flags.offsetMs, '--offset-ms'),
-    ai: flags.ai,
-  };
-  const names = (flags.clear ?? '').split(',').map((s) => s.trim()).filter((s) => s !== '');
-  for (const name of names) {
-    if (!(CLEARABLE as readonly string[]).includes(name)) {
-      throw new Error(`--clear: unknown option "${name}" (use ${CLEARABLE.join(', ')})`);
-    }
-    const key = name as (typeof CLEARABLE)[number];
-    if (change[key] !== undefined) throw new Error(`--clear ${name}: do not also set it`);
-    change[key] = null;
-  }
-  if (Object.values(change).every((v) => v === undefined)) throw new Error('nothing to change; see: pdg scene --help');
-  return change;
-}
-```
-
-**Change 4:** `src/cli.ts`
-Identifier: the import of `./stages/spec-tools`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import { applyDemoEdits, outlineDemo, scaffoldDemoMarkers } from './stages/spec-tools';
-```
-Replace with:
-```ts
-import {
-  applyDemoEdits,
-  editDemoScene,
-  outlineDemo,
-  removeDemoScene,
-  scaffoldDemoMarkers,
-  sceneChangeFromFlags,
-} from './stages/spec-tools';
-```
-
-**Change 5:** `src/cli.ts`
-Identifier: insert the `scene` command before the `doctor` command
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-program
-  .command('doctor')
-```
-Replace with:
-```ts
-program
-  .command('scene <demo> <id>')
-  .description('change or remove one scene marker in the spec (narration, caption, spoken text, pauses, ai hint, id)')
-  .option('--narration <text>', 'new narration (also the caption unless --caption is set)')
-  .option('--silent', 'remove the narration (a silent scene)')
-  .option('--caption <text>', 'on-screen text when it should differ from the narration')
-  .option('--tts <text>', 'text sent to the speech engine')
-  .option('--pad-ms <n>', 'pause after the narration ends, in ms')
-  .option('--offset-ms <n>', 'delay before the narration starts, in ms')
-  .option('--ai <text>', 'hint for the AI steps')
-  .option('--clear <options>', 'remove these options, comma separated: caption, tts, padMs, offsetMs, ai')
-  .option('--rename <id>', 'new scene id')
-  .option('--remove', 'remove the marker (its statements join the scene before it)')
-  .option('--dry-run', 'print the resulting spec and write nothing')
-  .action(
-    (
-      demo: string,
-      id: string,
-      options: {
-        narration?: string;
-        silent?: boolean;
-        caption?: string;
-        tts?: string;
-        padMs?: string;
-        offsetMs?: string;
-        ai?: string;
-        clear?: string;
-        rename?: string;
-        remove?: boolean;
-        dryRun?: boolean;
-      },
-    ) => {
-      if (options.remove === true) {
-        const result = removeDemoScene(demo, id, { dryRun: options.dryRun });
-        setResult(result);
-        console.log(options.dryRun ? result.text : `${demo}: removed the marker of scene ${id}`);
-        return;
-      }
-      const change = sceneChangeFromFlags(options);
-      const result = editDemoScene(demo, id, change, { dryRun: options.dryRun });
-      setResult(result);
-      console.log(options.dryRun ? result.text : `${demo}: ${result.statement}`);
-    },
-  );
 
 program
   .command('doctor')
+  .description('check the environment')
+```
+Replace with:
+```ts
+
+program
+  .command('ui')
+  .description('start the local web interface on http://127.0.0.1:<port>/ (Ctrl-C stops it)')
+  .option('--port <n>', 'port to listen on', '4321')
+  .action(async (options: { port: string }) => {
+    const port = Number(options.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('--port must be a number from 0 to 65535');
+    const ui = createUiServer({
+      root: process.cwd(),
+      cliPath: path.resolve(__dirname, '..', 'bin', 'pdg.js'),
+      staticDir: path.resolve(__dirname, '..', 'ui', 'dist'),
+    });
+    const actual = await ui.listen(port);
+    console.log(`pdg ui: http://127.0.0.1:${actual}/  (Ctrl-C stops it)`);
+    await new Promise<void>((resolve) => {
+      process.once('SIGINT', resolve);
+      process.once('SIGTERM', resolve);
+    });
+    await ui.close();
+  });
+
+program
+  .command('doctor')
+  .description('check the environment')
 ```
 
-**Change 6:** `tests/scene-edit.test.ts`
+**Change 5:** `tests/ui-server.test.ts`
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { removeScene, updateScene } from '../src/ast/scene-edit';
-import { sceneChangeFromFlags } from '../src/stages/spec-tools';
+import { fileHash } from '../src/ast/source';
+import { createUiServer, type UiServer } from '../src/ui/server';
 
 const SPEC = [
   "import { test, expect } from '../../src/demo-fixture';",
@@ -1511,593 +1453,268 @@ const SPEC = [
   "  await page.goto('http://app.test/');",
   "  await demo.scene('intro', 'Open the app.');",
   "  await page.getByRole('button', { name: 'Go' }).click();",
-  "  await demo.scene('details', null, { ai: 'show the details', padMs: 800 });",
-  "  await page.getByRole('link', { name: 'Details' }).click();",
+  "  await demo.scene('details', null, { ai: { hint: 'x' } });",
   '  await demo.end();',
   '});',
   '',
 ].join('\n');
 
-function specFile(text: string = SPEC): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-scene-'));
-  const file = path.join(dir, 'demo-a.spec.ts');
-  fs.writeFileSync(file, text);
-  return file;
+let root: string;
+let ui: UiServer;
+let base: string;
+let port: number;
+
+function request(
+  method: string,
+  url: string,
+  opts: { body?: unknown; headers?: Record<string, string> } = {},
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; text: string; json: () => any }> {
+  return new Promise((resolve, reject) => {
+    const data = opts.body === undefined ? undefined : JSON.stringify(opts.body);
+    const headers: Record<string, string> = { ...(data !== undefined ? { 'content-type': 'application/json' } : {}), ...opts.headers };
+    const req = http.request({ host: '127.0.0.1', port, path: url, method, headers }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text, json: () => JSON.parse(text) }));
+    });
+    req.on('error', reject);
+    if (data !== undefined) req.write(data);
+    req.end();
+  });
 }
 
-const lineOf = (file: string, id: string): string | undefined =>
-  fs.readFileSync(file, 'utf8').split('\n').find((l) => l.includes(`demo.scene('${id}'`));
-
-describe('updateScene', () => {
-  it('sets the narration and keeps the other options', () => {
-    const file = specFile();
-    updateScene(file, 'details', { narration: "Here's the detail view." });
-    expect(lineOf(file, 'details')).toBe("  await demo.scene('details', 'Here\\'s the detail view.', { padMs: 800, ai: 'show the details' });");
+beforeAll(async () => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-ui-'));
+  fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), SPEC);
+  fs.mkdirSync(path.join(root, '.build', 'demo-a'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.build', 'demo-a', 'demo.mp4'), '0123456789');
+  ui = createUiServer({
+    root,
+    cliPath: path.join(process.cwd(), 'bin', 'pdg.js'),
+    staticDir: path.join(root, 'no-ui'),
+    watch: false,
   });
-
-  it('adds and clears options, renames, and makes a scene silent', () => {
-    const file = specFile();
-    updateScene(file, 'intro', { caption: 'Open it', tts: 'Open the ap', offsetMs: 200 });
-    expect(lineOf(file, 'intro')).toBe("  await demo.scene('intro', 'Open the app.', { caption: 'Open it', tts: 'Open the ap', offsetMs: 200 });");
-    updateScene(file, 'intro', { id: 'start', narration: null, caption: null, tts: null, offsetMs: null });
-    expect(lineOf(file, 'start')).toBe("  await demo.scene('start');");
-    expect(lineOf(file, 'intro')).toBeUndefined();
-  });
-
-  it('leaves every other line untouched', () => {
-    const file = specFile();
-    updateScene(file, 'intro', { narration: 'Start here.' });
-    const before = SPEC.split('\n');
-    const after = fs.readFileSync(file, 'utf8').split('\n');
-    expect(after.filter((l, i) => l !== before[i])).toEqual(["  await demo.scene('intro', 'Start here.');"]);
-  });
-
-  it('refuses unknown scenes, taken ids, empty text and dry runs write nothing', () => {
-    const file = specFile();
-    expect(() => updateScene(file, 'nope', { narration: 'x' })).toThrow(/scene "nope" not found/);
-    expect(() => updateScene(file, 'intro', { id: 'details' })).toThrow(/already exists/);
-    expect(() => updateScene(file, 'intro', { id: 'Bad_Id' })).toThrow(/kebab-case/);
-    expect(() => updateScene(file, 'intro', { narration: '  ' })).toThrow(/narration is empty/);
-    const result = updateScene(file, 'intro', { narration: 'Dry.' }, { dryRun: true });
-    expect(result.text).toContain("demo.scene('intro', 'Dry.')");
-    expect(fs.readFileSync(file, 'utf8')).toBe(SPEC);
-  });
-
-  it('refuses markers it cannot rewrite safely', () => {
-    const file = specFile(SPEC.replace("{ ai: 'show the details', padMs: 800 }", "{ ai: { hint: 'x' } }"));
-    expect(() => updateScene(file, 'details', { narration: 'x' })).toThrow(/option ai is not a plain string; edit it by hand/);
-    const file2 = specFile(SPEC.replace("'Open the app.'", 'text'));
-    expect(() => updateScene(file2, 'intro', { padMs: 100 })).toThrow(/narration is not a plain string; edit it by hand/);
-  });
+  port = await ui.listen(0);
+  base = `http://127.0.0.1:${port}`;
 });
 
-describe('removeScene', () => {
-  it('removes the whole marker line and keeps the statements', () => {
-    const file = specFile();
-    removeScene(file, 'details');
-    const text = fs.readFileSync(file, 'utf8');
-    expect(text).not.toContain("demo.scene('details'");
-    expect(text).toContain("  await page.getByRole('button', { name: 'Go' }).click();\n  await page.getByRole('link'");
-  });
+afterAll(async () => {
+  await ui.close();
 });
 
-describe('sceneChangeFromFlags', () => {
-  it('turns flags into a change', () => {
-    expect(sceneChangeFromFlags({ narration: 'Hi.', padMs: '300', clear: 'caption, ai' })).toEqual({
-      id: undefined,
-      narration: 'Hi.',
-      caption: null,
-      tts: undefined,
-      padMs: 300,
-      offsetMs: undefined,
-      ai: null,
-    });
-    expect(sceneChangeFromFlags({ silent: true }).narration).toBeNull();
+describe('pdg ui server', () => {
+  it('lists demos and returns a demo with its scenes', async () => {
+    expect((await request('GET', '/api/demos')).json()).toEqual([{ name: 'demo-a', hasSpec: true, hasConfig: false, video: 'demo.mp4' }]);
+    const detail = (await request('GET', '/api/demos/demo-a')).json();
+    expect(detail.fileHash).toBe(fileHash(SPEC));
+    expect(detail.scenes.map((s: { id: string; editable: boolean }) => [s.id, s.editable])).toEqual([
+      ['intro', true],
+      ['details', false],
+    ]);
+    expect(detail.scenes[0].fields).toEqual({ id: 'intro', narration: 'Open the app.' });
+    expect((await request('GET', '/api/demos/nope')).status).toBe(404);
   });
 
-  it('refuses contradictions, bad numbers, unknown names and empty changes', () => {
-    expect(() => sceneChangeFromFlags({ narration: 'x', silent: true })).toThrow(/only one of --narration and --silent/);
-    expect(() => sceneChangeFromFlags({ padMs: '1.5' })).toThrow(/--pad-ms must be a whole number/);
-    expect(() => sceneChangeFromFlags({ clear: 'voice' })).toThrow(/unknown option "voice"/);
-    expect(() => sceneChangeFromFlags({ caption: 'x', clear: 'caption' })).toThrow(/do not also set it/);
-    expect(() => sceneChangeFromFlags({})).toThrow(/nothing to change/);
+  it('edits a scene through pdg scene', async () => {
+    const res = await request('POST', '/api/demos/demo-a/scenes/intro', { body: { narration: 'Start here.', padMs: 300 } });
+    expect(res.status).toBe(200);
+    expect(res.json().detail.scenes[0].fields).toEqual({ id: 'intro', narration: 'Start here.', padMs: 300 });
+    const refused = await request('POST', '/api/demos/demo-a/scenes/details', { body: { narration: 'x' } });
+    expect(refused.status).toBe(400);
+    expect(refused.json().error).toMatch(/edit it by hand/);
+  });
+
+  it('saves the raw spec only when it is unchanged and parses', async () => {
+    const detail = (await request('GET', '/api/demos/demo-a')).json();
+    expect((await request('PUT', '/api/demos/demo-a/spec', { body: { text: SPEC, basedOn: 'stale' } })).status).toBe(409);
+    expect((await request('PUT', '/api/demos/demo-a/spec', { body: { text: 'test(', basedOn: detail.fileHash } })).status).toBe(400);
+    const saved = await request('PUT', '/api/demos/demo-a/spec', { body: { text: SPEC, basedOn: detail.fileHash } });
+    expect(saved.json()).toEqual({ fileHash: fileHash(SPEC) });
+    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8')).toBe(SPEC);
+  });
+
+  it('reads and writes config files and serves the schema', async () => {
+    const saved = await request('PUT', '/api/config', { body: { scope: 'demo', demo: 'demo-a', settings: { padMs: 700 } } });
+    expect(saved.status).toBe(200);
+    expect(saved.json().demo).toEqual({ padMs: 700 });
+    expect(saved.json().effective.padMs).toBe(700);
+    const bad = await request('PUT', '/api/config', { body: { scope: 'global', settings: { padMs: -1 } } });
+    expect(bad.status).toBe(400);
+    expect(bad.json().error).toMatch(/invalid settings/);
+    expect((await request('GET', '/api/config')).json().effective.padMs).toBe(400);
+    expect((await request('GET', '/api/schema')).json().title).toBe('pdg settings');
+  });
+
+  it('serves build files with ranges and refuses paths outside the build folder', async () => {
+    const part = await request('GET', '/api/demos/demo-a/files/demo.mp4', { headers: { range: 'bytes=2-4' } });
+    expect(part.status).toBe(206);
+    expect(part.text).toBe('234');
+    expect(part.headers['content-range']).toBe('bytes 2-4/10');
+    expect((await request('GET', '/api/demos/demo-a/files/..%2F..%2Fdemos%2Fdemo-a%2Fdemo-a.spec.ts')).status).toBe(404);
+    expect((await request('GET', '/api/demos/demo-a/preview')).json()).toEqual({ preview: null });
+  });
+
+  it('runs a job, streams its lines and keeps its result', async () => {
+    const started = await request('POST', '/api/jobs', { body: { command: 'lint', options: { demo: 'demo-a' } } });
+    expect(started.status).toBe(202);
+    const id = started.json().id;
+    const events = await request('GET', `/api/jobs/${id}/events`);
+    expect(events.headers['content-type']).toBe('text/event-stream');
+    expect(events.text).toContain('event: line');
+    expect(events.text).toContain('event: end');
+    const job = (await request('GET', `/api/jobs/${id}`)).json();
+    expect(job.state).toBe('failed');
+    expect(job.error).toMatch(/narration\.json not found/);
+    expect(job.lines.join('\n')).toMatch(/narration\.json not found/);
+    expect((await request('POST', '/api/jobs', { body: { command: 'doctor' } })).status).toBe(400);
+  });
+
+  it('only answers local, same-origin JSON requests', async () => {
+    expect((await request('GET', '/api/demos', { headers: { host: 'evil.example:80' } })).status).toBe(403);
+    expect((await request('GET', '/api/demos', { headers: { origin: 'http://evil.example' } })).status).toBe(403);
+    expect((await request('GET', '/api/demos', { headers: { origin: base } })).status).toBe(200);
+    const plain = await request('PUT', '/api/config', { headers: { 'content-type': 'text/plain' } });
+    expect(plain.status).toBe(415);
+    expect((await request('OPTIONS', '/api/jobs')).status).toBe(405);
+    expect((await request('GET', '/api/nope')).status).toBe(404);
+  });
+
+  it('serves a placeholder page while the interface is not built', async () => {
+    const page = await request('GET', '/');
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('the user interface is not built yet');
   });
 });
 ```
 
-**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/scene-edit.test.ts` ends with `Tests  8 passed (8)`. `node bin/pdg.js scene sample-site wrap-up --narration "Done." --dry-run | grep "wrap-up"` prints `  await demo.scene('wrap-up', 'Done.');` and `git status --short demos` prints nothing.
+**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/ui-server.test.ts` ends with `Tests  8 passed (8)`. Then start `node bin/pdg.js ui --port 4399` in a second terminal: it prints `pdg ui: http://127.0.0.1:4399/  (Ctrl-C stops it)`; `curl -s http://127.0.0.1:4399/api/health` prints `{"ok":true,"root":"<your repository path>"}`; `curl -s -H "Host: example.com" http://127.0.0.1:4399/api/demos` prints `{"error":"pdg ui only answers requests for localhost"}`. Stop the server with Ctrl-C.
 
 ---
 
-## Prompt 7: documentation
+## Prompt 6: documentation
 
-**Context:** Every document that shows a TypeScript config now shows JSON; the runbook and the spec tools document `pdg scene`, `pdg config-migrate` and `PDG_RESULT`.
-**Target Files:** `README.md`, `docs/sync.md`, `docs/captions.md`, `docs/workflow.md`, `docs/kokoro-setup.md`, `docs/ai-quickstart.md`, `docs/acceptance-ai.md`, `docs/acceptance.md`, `docs/ai.md`, `docs/runbook.md`, `docs/render.md`, `docs/spec-tools.md`
+**Context:** `docs/ui.md` documents `pdg ui`, the safety rules and the whole API (the contract for UI-3); README and runbook link it.
+**Target Files:** `docs/ui.md` (new), `README.md`, `docs/runbook.md`
 
-**Change 1:** `README.md`
-Identifier: the block that starts near line 19 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
+**Change 1:** `docs/ui.md`
+Identifier: whole file
+Instruction: create the file with exactly this content.
 ````markdown
-node bin/pdg.js doctor
-```
-Then set `syncOffsetMs` in `pdg.config.ts` (`node bin/pdg.js calibrate --runs 5`) and check it with `node bin/pdg.js verify-sync`.
-
-## Quick start
-````
-Replace with:
-````markdown
-node bin/pdg.js doctor
-```
-Then set `syncOffsetMs` in `pdg.config.json` (`node bin/pdg.js calibrate --runs 5`) and check it with `node bin/pdg.js verify-sync`.
-
-## Quick start
-````
-
-**Change 2:** `docs/sync.md`
-Identifier: the block that starts near line 12 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-````markdown
-```
-
-It records a built-in animated page with one red flash, finds the flash in the video and prints the offset for each run plus a suggested median. Put the median into `pdg.config.ts`:
-
-```ts
-export default defineConfig({ syncOffsetMs: 70 });
-```
-
-````
-Replace with:
-````markdown
-```
-
-It records a built-in animated page with one red flash, finds the flash in the video and prints the offset for each run plus a suggested median. Put the median into `pdg.config.json`:
-
-```json
-{
-  "$schema": "./pdg.config.schema.json",
-  "syncOffsetMs": 70
-}
-```
-
-````
-
-**Change 3:** `docs/captions.md`
-Identifier: the block that starts near line 9 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-````markdown
-- Cues shorter than `captions.minCueMs` are merged with a neighbour when the result still fits.
-- All cue times include `syncOffsetMs`, so captions stay aligned with the audio that the audio stage places at the same offset.
-- Styling (font, size, colours, margin) is applied when the video is rendered; see `captions` in `pdg.config.ts`.
-
-Tuning in `pdg.config.ts`:
-
-```ts
-export default defineConfig({
-  captions: { maxCharsPerLine: 38, maxLines: 2, minCueMs: 900 },
-});
-```
-````
-Replace with:
-````markdown
-- Cues shorter than `captions.minCueMs` are merged with a neighbour when the result still fits.
-- All cue times include `syncOffsetMs`, so captions stay aligned with the audio that the audio stage places at the same offset.
-- Styling (font, size, colours, margin) is applied when the video is rendered; see `captions` in `pdg.config.json`.
-
-Tuning in `pdg.config.json`:
-
-```json
-{
-  "captions": { "maxCharsPerLine": 38, "maxLines": 2, "minCueMs": 900 }
-}
-```
-````
-
-**Change 4:** `docs/workflow.md`
-Identifier: the block that starts near line 16 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-- Force a stage range: `--from collect --to synthesize`, or `--force`.
-
-Settings: `pdg.config.ts` (all demos) and `demos/my-demo/demo.config.ts` (this demo only; objects are merged, arrays and values are replaced). The log of every run is `.build/my-demo/pipeline.log`.
-```
-Replace with:
-```markdown
-- Force a stage range: `--from collect --to synthesize`, or `--force`.
-
-Settings: `pdg.config.json` (all demos) and `demos/my-demo/demo.config.json` (this demo only; objects are merged, arrays and values are replaced). Both files point to `pdg.config.schema.json`, so editors such as VS Code complete and check the settings. The log of every run is `.build/my-demo/pipeline.log`.
-```
-
-**Change 5:** `docs/kokoro-setup.md`
-Identifier: the block that starts near line 29 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-````markdown
-## Changing voice, speed or pronunciations
-
-Edit `pdg.config.ts`:
-
-```ts
-import { defineConfig } from './src/schemas/index';
-
-export default defineConfig({
-  tts: { voice: 'af_heart', speed: 1 },
-  pronunciations: { GSC: 'G S C' },
-});
-```
-
-````
-Replace with:
-````markdown
-## Changing voice, speed or pronunciations
-
-Edit `pdg.config.json`:
-
-```json
-{
-  "$schema": "./pdg.config.schema.json",
-  "tts": { "voice": "af_heart", "speed": 1 },
-  "pronunciations": { "GSC": "G S C" }
-}
-```
-
-````
-
-**Change 6:** `docs/ai-quickstart.md`
-Identifier: the block that starts near line 13 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-## 1. Configure once
-
-- **Models** (`pdg.config.ts`, or per demo in `demos/<demo>/demo.config.ts`): `ai.narration` is the model that writes the narration and, unless `ai.author.role` says `implementer`, operates the page. Any server with an OpenAI compatible `/v1/chat/completions` works (`baseURL`, `model`). `pdg config-show ai.narration --demo <demo>` prints what a command will really use; `pdg llm-check --role narration --demo <demo>` tests the server.
-- **Thinking models:** switch thinking off for these tasks (`ai.narration.extra: { chat_template_kwargs: { enable_thinking: false } }` on llama.cpp servers). With thinking on, answers take minutes and the request may hit `timeoutMs`.
-- **Describe the product** in the demo config: `ai: { title: '...', description: '...' }`. Without it the narration prompt says so and the writing is generic (`pdg narrate` prints a warning).
-- **Style and length of the narration:** `ai.style` (`concise`, `caption`, `explainer`, `tutorial`, or your own under `ai.styles`), with its own `maxChars` if needed.
+# Local web interface: `pdg ui`
 
 ```
-Replace with:
-```markdown
-## 1. Configure once
-
-- **Models** (`pdg.config.json`, or per demo in `demos/<demo>/demo.config.json`): `ai.narration` is the model that writes the narration and, unless `ai.author.role` says `implementer`, operates the page. Any server with an OpenAI compatible `/v1/chat/completions` works (`baseURL`, `model`). `pdg config-show ai.narration --demo <demo>` prints what a command will really use; `pdg llm-check --role narration --demo <demo>` tests the server.
-- **Thinking models:** switch thinking off for these tasks (`"ai": { "narration": { "extra": { "chat_template_kwargs": { "enable_thinking": false } } } }` on llama.cpp servers). With thinking on, answers take minutes and the request may hit `timeoutMs`.
-- **Describe the product** in the demo config: `"ai": { "title": "...", "description": "..." }`. Without it the narration prompt says so and the writing is generic (`pdg narrate` prints a warning).
-- **Style and length of the narration:** `ai.style` (`concise`, `caption`, `explainer`, `tutorial`, or your own under `ai.styles`), with its own `maxChars` if needed.
-
+node bin/pdg.js ui              # http://127.0.0.1:4321/
+node bin/pdg.js ui --port 5000
 ```
 
-**Change 7:** `docs/acceptance-ai.md`
-Identifier: the block that starts near line 11 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-5. `pdg run <name> --draft`, then `pdg run <name>`; watch the final video once with sound.
+The server runs on your machine only. It answers requests for `127.0.0.1`, `localhost` and `[::1]`, refuses requests from other web sites (an `Origin` that is not its own, or `Sec-Fetch-Site: cross-site`) and accepts request bodies only as `application/json`. Ctrl-C stops it and cancels a running job.
 
-For demo B set the pace in `demos/<name>/demo.config.ts` (for example `slowMo`, `padMs`, `captions.fontSize`), as in Phase 1; write down every setting.
+Everything the interface changes is a file of the repository (the spec, `pdg.config.json`, `demos/<demo>/demo.config.json`); the CLI and your editor keep working next to it, and `git diff` shows every change. Commands run as `node bin/pdg.js <command>` in a child process, exactly as from the terminal.
 
-## Acceptance criteria
-```
-Replace with:
-```markdown
-5. `pdg run <name> --draft`, then `pdg run <name>`; watch the final video once with sound.
+Until the interface is built (UI-3), `/` shows a placeholder page; the API below works.
 
-For demo B set the pace in `demos/<name>/demo.config.json` (for example `slowMo`, `padMs`, `captions.fontSize`), as in Phase 1; write down every setting.
+## API
 
-## Acceptance criteria
-```
+All answers are JSON. An error is `{ "error": "<message>" }` with status 400 (bad request), 403 (not local), 404, 409 (conflict or busy), 413, 415 or 500.
 
-**Change 8:** `docs/acceptance-ai.md`
-Identifier: the block that starts near line 50 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-| Manual baseline for the same demo (minutes: markers, narration, runs) | see `docs/acceptance.md` | see `docs/acceptance.md` |
-| Total minutes of the AI path | (owner) | (owner) |
-| Settings changed in `demo.config.ts` | `ai.title`, `ai.description` | (owner) |
-| Problems found (and whether fixed) | the date goal ended on September 3 instead of 30 (the button `30` was cut from the element list; fixed: numbers in the goal count when the list is built); `Page Filters` and similar toggles are clicked again and again when the model is unsure (guard: an action done twice is refused) | (owner) |
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET /api/health` | | `{ ok, root }` |
+| `GET /api/schema` | | the JSON schema of the settings (`pdg.config.schema.json`) |
+| `GET /api/demos` | | `[{ name, hasSpec, hasConfig, video }]`; `video` is `demo.mp4`, `demo.draft.mp4` or `null` |
+| `GET /api/demos/<demo>` | | `{ name, file, text, fileHash, items, scenes, parseError }`: the spec text, its outline items (as `pdg outline --json`) and its scene markers `[{ id, line, editable, fields, reason }]` |
+| `PUT /api/demos/<demo>/spec` | `{ text, basedOn }` | `{ fileHash }`; 409 when the file changed since `basedOn` (its `fileHash`), 400 when the text does not parse as a demo spec |
+| `POST /api/demos/<demo>/scenes/<id>` | `{ narration?, silent?, caption?, tts?, padMs?, offsetMs?, ai?, clear?: ["caption", ...], rename?, remove? }` | runs `pdg scene`; `{ result, detail }` with the new demo detail |
+| `GET /api/demos/<demo>/preview` | | `{ preview }`: narration, durations, timeline, lint issues and video of the last run, or `null` before the first collect |
+| `GET /api/demos/<demo>/files/<path>` | | a file of `.build/<demo>/` (video, audio, captions, logs); supports `Range` for seeking |
+| `GET /api/config?demo=<demo>` | | `{ global, demo, effective, error }`: the two files as written and the merged settings with API keys masked; `error` when a file is broken |
+| `PUT /api/config` | `{ scope: "global" }` or `{ scope: "demo", demo }`, plus `settings` | writes the file (with `$schema` first) and answers like `GET /api/config`; 400 with the invalid settings named |
+| `GET /api/jobs` | | `{ current, jobs }` (most recent first, the last 20) |
+| `POST /api/jobs` | `{ command, options }` | 202 with the job; 409 while another job runs |
+| `GET /api/jobs/<id>` | | the job with its output `lines` |
+| `GET /api/jobs/<id>/events` | | server-sent events: `line` (one output line; the earlier lines first), then `end` (the job) |
+| `POST /api/jobs/<id>/cancel` | `{}` | `{ cancelled }`; the command and every program it started are stopped |
+| `GET /api/watch` | | server-sent events: `change` `{ kind: "spec" \| "config", demo }` when a file changes on disk, `job` when a job starts or ends |
 
-```
-Replace with:
-```markdown
-| Manual baseline for the same demo (minutes: markers, narration, runs) | see `docs/acceptance.md` | see `docs/acceptance.md` |
-| Total minutes of the AI path | (owner) | (owner) |
-| Settings changed in `demo.config.json` | `ai.title`, `ai.description` | (owner) |
-| Problems found (and whether fixed) | the date goal ended on September 3 instead of 30 (the button `30` was cut from the element list; fixed: numbers in the goal count when the list is built); `Page Filters` and similar toggles are clicked again and again when the model is unsure (guard: an action done twice is refused) | (owner) |
+A job is `{ id, command, demo, argv, state, startedAt, endedAt, exitCode, result, error }`; `state` is `running`, `done`, `failed` or `cancelled`; `result` is what the command wrote to `PDG_RESULT` (see `docs/runbook.md`).
 
-```
+While a job runs for a demo, `PUT .../spec` and `POST .../scenes/...` for that demo answer 409.
 
-**Change 9:** `docs/acceptance.md`
-Identifier: the block that starts near line 18 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
+## Job commands and their options
 
-Hints for demo B (tutorial)
-- Use `demos/<name>/demo.config.ts` to set the pace, for example `defineConfig({ slowMo: 1500, padMs: 800, captions: { fontSize: 32 } })`. Different demo types must work through configuration only. Write down every setting you changed.
-- Use `demo.wait(ms)` for deliberate pauses where the viewer needs time to read.
+`demo` is required everywhere. `placement` is `{ "kind": "append" }`, `{ "kind": "after", "scene": "<id>" }` or `{ "kind": "replace", "scene": "<id>" }`. Unknown options are refused.
 
-```
-Replace with:
-```markdown
-
-Hints for demo B (tutorial)
-- Use `demos/<name>/demo.config.json` to set the pace, for example `{ "slowMo": 1500, "padMs": 800, "captions": { "fontSize": 32 } }`. Different demo types must work through configuration only. Write down every setting you changed.
-- Use `demo.wait(ms)` for deliberate pauses where the viewer needs time to read.
-
-```
-
-**Change 10:** `docs/acceptance.md`
-Identifier: the block that starts near line 46 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-| Time of a re-run after one sentence changed (seconds) |  |  |
-| Stages that re-ran after that change |  |  |
-| Settings changed in `demo.config.ts` |  |  |
-| Problems found (and whether fixed) |  |  |
-
-```
-Replace with:
-```markdown
-| Time of a re-run after one sentence changed (seconds) |  |  |
-| Stages that re-ran after that change |  |  |
-| Settings changed in `demo.config.json` |  |  |
-| Problems found (and whether fixed) |  |  |
-
-```
-
-**Change 11:** `docs/ai.md`
-Identifier: the block that starts near line 5 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-| Level | Where it lives |
+| command | options (CLI flag) |
 |---|---|
-| The product | `ai.title`, `ai.description`, `ai.context`, `ai.style` in `pdg.config.ts` |
-| One demo | the same settings in `demos/<name>/demo.config.ts` |
-| One scene | the `ai` option of `demo.scene(...)` in the spec (`hint`, `context`, `instructions`) |
-| What is on screen | captured by `pdg observe`: screenshots and page text at every scene boundary |
+| `new` | `url` |
+| `run` | `from`, `to`, `force`, `mock`, `draft`, `headed`, `narrate` |
+| `lint`, `preview` | |
+| `propose` | `apply`, `dryRun` |
+| `narrate` | `level`, `dryRun`, `samples`, `regenerate` (list of scene ids), `rewrite` |
+| `stitch` | `placement`, `dryRun` |
+| `codegen` | `url`, `placement`, `noStitch`, `dryRun`, `loadStorage`, `saveStorage` |
+| `author` | `url`, `goals` (list, at least one), `steps`, `vision`, `headed`, `loadStorage`, `placement`, `dryRun`, `narrate` |
+
+`codegen` and `author --headed` open a browser window on your desktop, as from the terminal. A command never asks a question: when the spec already has statements, `stitch`, `codegen` and `author` need a `placement`.
+
+Example:
+
 ```
-Replace with:
-```markdown
-| Level | Where it lives |
-|---|---|
-| The product | `ai.title`, `ai.description`, `ai.context`, `ai.style` in `pdg.config.json` |
-| One demo | the same settings in `demos/<name>/demo.config.json` |
-| One scene | the `ai` option of `demo.scene(...)` in the spec (`hint`, `context`, `instructions`) |
-| What is on screen | captured by `pdg observe`: screenshots and page text at every scene boundary |
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"command":"run","options":{"demo":"my-demo","draft":true}}' http://127.0.0.1:4321/api/jobs
+curl -sN http://127.0.0.1:4321/api/jobs/<id>/events
 ```
-
-**Change 12:** `docs/ai.md`
-Identifier: the block that starts near line 80 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-````markdown
-## Tuning prompts and styles (no code changes)
-
-Everything the model is told is a setting, in `pdg.config.ts` or in `demos/<name>/demo.config.ts`. `node bin/pdg.js config-docs --template` shows all of them with their defaults, ready to copy.
-
-```ts
-export default defineConfig({
-  ai: {
-    title: 'GSC Insight',
-    description: 'A browser tool that analyses Google Search Console exports.',
-    style: 'caption',                                   // a name from ai.styles, or the style text itself
-    styles: {
-      mine: { text: 'Calm, second person, two sentences.', maxChars: 260 },   // your own style (text or { text, minChars, maxChars })
-    },
-    level: 'text',                                      // evidence used by pdg narrate
-    prompt: {
-      system: ['You write ...', '- Style: {{style}}', '{{examplesNote}}', 'Answer with a JSON object: {"narration": "<text>"}]},
-      examples: [],                                     // optional: { user: 'the scene message', narration: 'the answer' }
-    },
-  },
-});
-```
-
-- `ai.prompt.system` placeholders: `{{style}}`, `{{minChars}}`, `{{maxChars}}`, `{{examplesNote}}`.
-````
-Replace with:
-````markdown
-## Tuning prompts and styles (no code changes)
-
-Everything the model is told is a setting, in `pdg.config.json` or in `demos/<name>/demo.config.json`. `docs/config-reference.md` lists all of them with their defaults; `node bin/pdg.js config-show ai --demo <name>` prints the values a demo really uses.
-
-```json
-{
-  "ai": {
-    "title": "GSC Insight",
-    "description": "A browser tool that analyses Google Search Console exports.",
-    "style": "caption",
-    "styles": {
-      "mine": { "text": "Calm, second person, two sentences.", "maxChars": 260 }
-    },
-    "level": "text",
-    "prompt": {
-      "system": ["You write ...", "- Style: {{style}}", "{{examplesNote}}", "Answer with a JSON object: {\"narration\": \"<text>\"}"],
-      "examples": []
-    }
-  }
-}
-```
-
-- `style`: a name from `ai.styles`, or the style text itself.
-- `styles`: your own styles, each a text or `{ "text", "minChars", "maxChars" }`.
-- `level`: the evidence used by `pdg narrate`.
-- `examples`: optional, each `{ "user": "the scene message", "narration": "the answer" }`.
-
-- `ai.prompt.system` placeholders: `{{style}}`, `{{minChars}}`, `{{maxChars}}`, `{{examplesNote}}`.
 ````
 
-**Change 13:** `docs/runbook.md`
-Identifier: the block that starts near line 24 of the original file
+**Change 2:** `README.md`
+Identifier: the block that starts near line 36 of the original file
 Instruction: find this block (it occurs exactly once) and replace it with the new block.
 Find:
 ```markdown
-| Try a TTS server, voice or sentence | `node bin/pdg.js tts-check --text "Your sentence."` (also `--voice`, `--model`, `--speed`); the clip is `.build/tts-check/check.wav` |
-| Check the language model | `node bin/pdg.js llm-check [--role narration\|implementer]` (latency, tokens per second, JSON mode, thinking) |
+- `docs/runbook.md`: commands, files, troubleshooting, pre-publish checklist
+- `docs/security.md`: secrets and personal data
+- `docs/acceptance.md`: Phase 1 acceptance and sign-off
 
-## Files in `.build/<demo>/`
 ```
 Replace with:
 ```markdown
-| Try a TTS server, voice or sentence | `node bin/pdg.js tts-check --text "Your sentence."` (also `--voice`, `--model`, `--speed`); the clip is `.build/tts-check/check.wav` |
-| Check the language model | `node bin/pdg.js llm-check [--role narration\|implementer]` (latency, tokens per second, JSON mode, thinking) |
+- `docs/runbook.md`: commands, files, troubleshooting, pre-publish checklist
+- `docs/security.md`: secrets and personal data
+- `docs/ui.md`: the local web interface (`pdg ui`) and its API
+- `docs/acceptance.md`: Phase 1 acceptance and sign-off
+
+```
+
+**Change 3:** `docs/runbook.md`
+Identifier: the block that starts near line 26 of the original file
+Instruction: find this block (it occurs exactly once) and replace it with the new block.
+Find:
+```markdown
 | Change one scene marker | `node bin/pdg.js scene <demo> <id> --narration "..."` (see `docs/spec-tools.md`) |
 | Convert old `.ts` config files | `node bin/pdg.js config-migrate` |
 
 ## Files in `.build/<demo>/`
 ```
-
-**Change 14:** `docs/runbook.md`
-Identifier: the block that starts near line 30 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-Everything in `.build/` can be deleted; `run` recreates it.
-
-## Troubleshooting
-
-| Symptom (message) | Cause | Fix |
-|---|---|---|
-| `... not found; run "pdg <stage> <demo>" first` | an earlier stage has not run | run that stage or `pdg run <demo>` |
-| `TTS request ... failed` | Kokoro is not running | `docker start kokoro`, then `pdg doctor` |
-```
-Replace with:
-````markdown
-Everything in `.build/` can be deleted; `run` recreates it.
-
-## Results for other programs
-
-When the environment variable `PDG_RESULT` holds a file path, a command writes its result to that file as JSON when it ends: `{ "ok": true, "result": ... }`, or `{ "ok": false, "error": "<message>" }` when it failed. The text output does not change. The result is the data that the command prints: for example the scene rows of `narrate`, the stage rows of `run` and the issues of `lint`. Commands that do not set a result write `"result": null`.
-
-```
-PDG_RESULT=/tmp/result.json node bin/pdg.js lint my-demo
-```
-
-## Troubleshooting
-
-| Symptom (message) | Cause | Fix |
-|---|---|---|
-| `pdg.config.ts is no longer read` (or `demo.config.ts`) | settings are JSON files now | `node bin/pdg.js config-migrate` once |
-| `... not found; run "pdg <stage> <demo>" first` | an earlier stage has not run | run that stage or `pdg run <demo>` |
-| `TTS request ... failed` | Kokoro is not running | `docker start kokoro`, then `pdg doctor` |
-````
-
-**Change 15:** `docs/runbook.md`
-Identifier: the block that starts near line 43 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-| test times out at 60 s during collect | long test | keep `test.setTimeout(120_000)` in the spec (record mode has no timeout) |
-| voice slightly ahead of or behind the picture | `syncOffsetMs` is off for this machine | `pdg calibrate --runs 5`, set the value, `pdg verify-sync` |
-| captions too small or too large | `captions.fontSize` (pixels at video size) | change it in `pdg.config.ts` or `demos/<name>/demo.config.ts`, `pdg run <demo>` (only captions and render re-run) |
-| `record: the page viewport is 1920x1080 but the video size is 1280x800` | the spec sets its own viewport (`test.use({ viewport })`) | remove it; set `video.width` and `video.height` in the config instead |
-| `record: the browser delivered 800x500 frames for a 1280x800 video` | the screencast frames were scaled down (a trace in record mode does this) | keep `trace: false` (the default) |
-```
 Replace with:
 ```markdown
-| test times out at 60 s during collect | long test | keep `test.setTimeout(120_000)` in the spec (record mode has no timeout) |
-| voice slightly ahead of or behind the picture | `syncOffsetMs` is off for this machine | `pdg calibrate --runs 5`, set the value, `pdg verify-sync` |
-| captions too small or too large | `captions.fontSize` (pixels at video size) | change it in `pdg.config.json` or `demos/<name>/demo.config.json`, `pdg run <demo>` (only captions and render re-run) |
-| `record: the page viewport is 1920x1080 but the video size is 1280x800` | the spec sets its own viewport (`test.use({ viewport })`) | remove it; set `video.width` and `video.height` in the config instead |
-| `record: the browser delivered 800x500 frames for a 1280x800 video` | the screencast frames were scaled down (a trace in record mode does this) | keep `trace: false` (the default) |
+| Change one scene marker | `node bin/pdg.js scene <demo> <id> --narration "..."` (see `docs/spec-tools.md`) |
+| Convert old `.ts` config files | `node bin/pdg.js config-migrate` |
+| Local web interface | `node bin/pdg.js ui`, open `http://127.0.0.1:4321/` (see `docs/ui.md`) |
+
+## Files in `.build/<demo>/`
 ```
 
-**Change 16:** `docs/runbook.md`
-Identifier: the block that starts near line 56 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-3. Voice and picture match; captions are readable and correct; no frozen frames at the start or end.
-4. `pdg lint <demo>` has no unexplained warnings.
-5. Commit the spec, `demo.config.ts` and config changes. Never commit `.build/`.
-```
-Replace with:
-```markdown
-3. Voice and picture match; captions are readable and correct; no frozen frames at the start or end.
-4. `pdg lint <demo>` has no unexplained warnings.
-5. Commit the spec, `demo.config.json` and config changes. Never commit `.build/`.
-```
-
-**Change 17:** `docs/render.md`
-Identifier: the block that starts near line 16 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-- `audio` builds `narration.wav` (24 kHz mono): silence plus each clip at `narrationStartMs + syncOffsetMs`, sample-exact. If you re-synthesize after recording it stops and asks you to record again.
-- `render` cuts the video at the end of the narration track (the recorded file has about 0.9 s of frozen frames at the end), burns `captions.srt`, adds the narration and encodes H.264 + AAC.
-- Caption look: `captions.fontName`, `fontSize` (pixels at the video size), `primaryColour`, `outlineColour`, `borderStyle`, `marginV` in `pdg.config.ts`. Colours use the ASS format `&HAABBGGRR`.
-- `node bin/pdg.js verify-sync` records a flash-and-beep demo with a synthetic tone and reports how far apart the flash (video) and the tone (audio) are. It should print PASS. If it does not, re-run `calibrate` and update `syncOffsetMs`.
-```
-Replace with:
-```markdown
-- `audio` builds `narration.wav` (24 kHz mono): silence plus each clip at `narrationStartMs + syncOffsetMs`, sample-exact. If you re-synthesize after recording it stops and asks you to record again.
-- `render` cuts the video at the end of the narration track (the recorded file has about 0.9 s of frozen frames at the end), burns `captions.srt`, adds the narration and encodes H.264 + AAC.
-- Caption look: `captions.fontName`, `fontSize` (pixels at the video size), `primaryColour`, `outlineColour`, `borderStyle`, `marginV` in `pdg.config.json`. Colours use the ASS format `&HAABBGGRR`.
-- `node bin/pdg.js verify-sync` records a flash-and-beep demo with a synthetic tone and reports how far apart the flash (video) and the tone (audio) are. It should print PASS. If it does not, re-run `calibrate` and update `syncOffsetMs`.
-```
-
-**Change 18:** `docs/spec-tools.md`
-Identifier: the block that starts near line 1 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-# Spec tools: outline, apply, scaffold
-
-These commands work on `demos/<demo>/<demo>.spec.ts`. The spec must import the demo fixture and contain exactly one `test(...)` with a function body.
-```
-Replace with:
-```markdown
-# Spec tools: outline, apply, scaffold, scene
-
-These commands work on `demos/<demo>/<demo>.spec.ts`. The spec must import the demo fixture and contain exactly one `test(...)` with a function body.
-```
-
-**Change 19:** `docs/spec-tools.md`
-Identifier: the block that starts near line 45 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-Inserts silent markers `step-1`, `step-2`, ... before every 5th statement (existing markers reset the count). Fill in the narration afterwards by editing the marker lines.
-
-## Recording and stitching: `pdg codegen` and `pdg stitch`
-
-```
-Replace with:
-````markdown
-Inserts silent markers `step-1`, `step-2`, ... before every 5th statement (existing markers reset the count). Fill in the narration afterwards by editing the marker lines.
-
-## scene
-
-```
-node bin/pdg.js scene <demo> <id> --narration "New text."       # change the narration
-node bin/pdg.js scene <demo> <id> --silent                       # no narration
-node bin/pdg.js scene <demo> <id> --caption "Shown" --tts "Spoken" --pad-ms 600 --offset-ms 200 --ai "hint"
-node bin/pdg.js scene <demo> <id> --clear caption,tts            # remove options (caption, tts, padMs, offsetMs, ai)
-node bin/pdg.js scene <demo> <id> --rename new-id
-node bin/pdg.js scene <demo> <id> --remove                       # delete the marker; its statements join the scene before it
-```
-
-Changes one `await demo.scene(...)` marker and nothing else; options that are not named keep their values. `--dry-run` prints the resulting spec. The marker is rewritten on one line. A marker whose narration or options are not plain values (a variable, an `ai` object with `hint`/`context`/`instructions`, a spread) is refused with `edit it by hand`.
-
-## Recording and stitching: `pdg codegen` and `pdg stitch`
-
-````
-
-**Verify:** `grep -rn "defineConfig\|config-docs --template" README.md docs` prints nothing. `grep -rln "config\.ts" README.md docs` prints only `docs/runbook.md`. `npm run check` shows no failed test and ends with `Tests  599 passed (599)`.
+**Verify:** `grep -c "^| \`" docs/ui.md` prints `24`. `npm run check` shows no failed test and ends with `Tests  618 passed (618)`.
 
 ---
 
 ## Review gate (human)
 
-1. `node bin/pdg.js config-migrate` in your working copy converts your own `pdg.config.ts` and every `demo.config.ts` (the GSC demo too); check the JSON files and `node bin/pdg.js config-show ai --demo <demo>` against what you had.
-2. Open `demos/<demo>/demo.config.json` in your editor: completion and hover descriptions come from `pdg.config.schema.json`.
-3. Run one demo end to end as before (`pdg run <demo> --draft`): the video must not change.
-4. Try `pdg scene` on a copy of a spec and read the `git diff`; note any marker it refuses that you would expect it to handle.
-5. `scripts/fresh-clone-check.sh` prints `fresh clone check: OK`.
-6. When this is accepted, UI-2 (the local server: `pdg ui`, one endpoint per authoring command, the job runner with live logs and cancel, file watching) is planned next.
+1. Start `node bin/pdg.js ui` in your repository and open `http://127.0.0.1:4321/`: the placeholder page shows.
+2. Run a real job through the API on one of your demos and watch the output arrive: `curl -s -X POST -H "content-type: application/json" -d '{"command":"run","options":{"demo":"<demo>","draft":true}}' http://127.0.0.1:4321/api/jobs`, then `curl -sN http://127.0.0.1:4321/api/jobs/<id>/events`.
+3. Start a long job (for example `author` with `headed: true`) and cancel it with `curl -s -X POST -H "content-type: application/json" -d "{}" http://127.0.0.1:4321/api/jobs/<id>/cancel`: the browser window closes and the job ends as `cancelled`.
+4. Edit a spec in your editor while `curl -sN http://127.0.0.1:4321/api/watch` runs: one `change` event per save.
+5. Read `docs/ui.md`: it is the contract UI-3 is built on, so say now if an endpoint is missing or shaped wrong.
+6. When this is accepted, UI-3 (the Preact and Zustand frontend built with Vite) is planned next.

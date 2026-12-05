@@ -25,6 +25,7 @@ node bin/pdg.js doctor         # all required lines must show a check mark
 | Check the language model | `node bin/pdg.js llm-check [--role narration\|implementer]` (latency, tokens per second, JSON mode, thinking) |
 | Change one scene marker | `node bin/pdg.js scene <demo> <id> --narration "..."` (see `docs/spec-tools.md`) |
 | Convert old `.ts` config files | `node bin/pdg.js config-migrate` |
+| Local web interface | `node bin/pdg.js ui`, open `http://127.0.0.1:4321/` (see `docs/ui.md`) |
 
 ## Files in `.build/<demo>/`
 

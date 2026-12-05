@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildDir, readJson } from '../io';
 import { loadConfig } from '../config-loader';
-import { renderPreviewHtml } from '../preview';
+import { renderPreviewHtml, type PreviewData } from '../preview';
 import { lintDemo } from './lint';
 import { DurationsFileSchema, NarrationFileSchema, TimelineFileSchema, type Config } from '../schemas/index';
 
@@ -11,7 +11,7 @@ export interface PreviewOptions {
   config?: Config;
 }
 
-export function previewStage(demo: string, opts: PreviewOptions = {}): string {
+export function previewData(demo: string, opts: PreviewOptions = {}): PreviewData {
   const root = opts.root ?? process.cwd();
   const dir = buildDir(demo, root);
   const narrationPath = path.join(dir, 'narration.json');
@@ -27,7 +27,7 @@ export function previewStage(demo: string, opts: PreviewOptions = {}): string {
       ? 'demo.draft.mp4'
       : null;
 
-  const html = renderPreviewHtml({
+  return {
     demo,
     narration: readJson(narrationPath, NarrationFileSchema),
     durations: fs.existsSync(durationsPath) ? readJson(durationsPath, DurationsFileSchema) : null,
@@ -35,8 +35,12 @@ export function previewStage(demo: string, opts: PreviewOptions = {}): string {
     issues: lintDemo(demo, { root, config }),
     video,
     syncOffsetMs: config.syncOffsetMs,
-  });
-  const file = path.join(dir, 'preview.html');
+  };
+}
+
+export function previewStage(demo: string, opts: PreviewOptions = {}): string {
+  const file = path.join(buildDir(demo, opts.root ?? process.cwd()), 'preview.html');
+  const html = renderPreviewHtml(previewData(demo, opts));
   fs.writeFileSync(file, html);
   return file;
 }
