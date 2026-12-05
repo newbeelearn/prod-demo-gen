@@ -73,6 +73,7 @@ program
   .option('--mock', 'use the offline mock TTS')
   .option('--draft', 'render a quick low-resolution preview')
   .option('--headed', 'show the browser while recording')
+  .option('--narrate', 'write narration for scenes with an ai option first (pdg narrate), then run the pipeline')
   .action(
     async (
       demo: string,
@@ -166,7 +167,6 @@ program
   .command('record <demo>')
   .description('record video.webm and timeline.json (needs collected narration and synthesized audio)')
   .option('--headed', 'show the browser window')
-  .option('--narrate', 'write narration for scenes with an ai option first (pdg narrate), then run the pipeline')
   .action((demo: string, options: { headed?: boolean }) => {
     const timeline = recordStage(demo, { headed: options.headed });
     console.log(formatRecordSummary(timeline));
