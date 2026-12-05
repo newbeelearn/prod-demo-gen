@@ -17,7 +17,7 @@ Hints for demo A (GSC)
 - Group the many small actions into 4 to 6 scenes. Narration should be about as long as the actions take (see `lint`: `long-tail`).
 
 Hints for demo B (tutorial)
-- Use `demos/<name>/demo.config.ts` to set the pace, for example `defineConfig({ slowMo: 1500, padMs: 800, captions: { fontSize: 32 } })`. Different demo types must work through configuration only. Write down every setting you changed.
+- Use `demos/<name>/demo.config.json` to set the pace, for example `{ "slowMo": 1500, "padMs": 800, "captions": { "fontSize": 32 } }`. Different demo types must work through configuration only. Write down every setting you changed.
 - Use `demo.wait(ms)` for deliberate pauses where the viewer needs time to read.
 
 ## Acceptance criteria
@@ -45,7 +45,7 @@ Overall:
 | Time of one full `pdg run` (seconds) |  |  |
 | Time of a re-run after one sentence changed (seconds) |  |  |
 | Stages that re-ran after that change |  |  |
-| Settings changed in `demo.config.ts` |  |  |
+| Settings changed in `demo.config.json` |  |  |
 | Problems found (and whether fixed) |  |  |
 
 ## Sign-off

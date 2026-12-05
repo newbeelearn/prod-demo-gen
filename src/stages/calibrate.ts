@@ -52,6 +52,6 @@ export function formatCalibration(result: CalibrationResult): string {
     'calibration results:',
     ...lines,
     `suggested syncOffsetMs: ${result.suggestedMs}`,
-    'set it in pdg.config.ts as: syncOffsetMs: <value>',
+    'set it in pdg.config.json as: "syncOffsetMs": <value>',
   ].join('\n');
 }

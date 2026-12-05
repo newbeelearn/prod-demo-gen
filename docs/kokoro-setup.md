@@ -28,15 +28,14 @@ Expected: a WAV file (`pcm_s16le`, usually 24000 Hz, 1 channel) with a duration 
 
 ## Changing voice, speed or pronunciations
 
-Edit `pdg.config.ts`:
+Edit `pdg.config.json`:
 
-```ts
-import { defineConfig } from './src/schemas/index';
-
-export default defineConfig({
-  tts: { voice: 'af_heart', speed: 1 },
-  pronunciations: { GSC: 'G S C' },
-});
+```json
+{
+  "$schema": "./pdg.config.schema.json",
+  "tts": { "voice": "af_heart", "speed": 1 },
+  "pronunciations": { "GSC": "G S C" }
+}
 ```
 
 Changing any of these (or the audio settings) automatically re-synthesises the affected scenes.

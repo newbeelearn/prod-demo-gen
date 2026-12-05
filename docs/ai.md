@@ -4,8 +4,8 @@
 
 | Level | Where it lives |
 |---|---|
-| The product | `ai.title`, `ai.description`, `ai.context`, `ai.style` in `pdg.config.ts` |
-| One demo | the same settings in `demos/<name>/demo.config.ts` |
+| The product | `ai.title`, `ai.description`, `ai.context`, `ai.style` in `pdg.config.json` |
+| One demo | the same settings in `demos/<name>/demo.config.json` |
 | One scene | the `ai` option of `demo.scene(...)` in the spec (`hint`, `context`, `instructions`) |
 | What is on screen | captured by `pdg observe`: screenshots and page text at every scene boundary |
 
@@ -79,25 +79,30 @@ Hard rules (the model is asked again): length limits, one paragraph, plain text,
 
 ## Tuning prompts and styles (no code changes)
 
-Everything the model is told is a setting, in `pdg.config.ts` or in `demos/<name>/demo.config.ts`. `node bin/pdg.js config-docs --template` shows all of them with their defaults, ready to copy.
+Everything the model is told is a setting, in `pdg.config.json` or in `demos/<name>/demo.config.json`. `docs/config-reference.md` lists all of them with their defaults; `node bin/pdg.js config-show ai --demo <name>` prints the values a demo really uses.
 
-```ts
-export default defineConfig({
-  ai: {
-    title: 'GSC Insight',
-    description: 'A browser tool that analyses Google Search Console exports.',
-    style: 'caption',                                   // a name from ai.styles, or the style text itself
-    styles: {
-      mine: { text: 'Calm, second person, two sentences.', maxChars: 260 },   // your own style (text or { text, minChars, maxChars })
+```json
+{
+  "ai": {
+    "title": "GSC Insight",
+    "description": "A browser tool that analyses Google Search Console exports.",
+    "style": "caption",
+    "styles": {
+      "mine": { "text": "Calm, second person, two sentences.", "maxChars": 260 }
     },
-    level: 'text',                                      // evidence used by pdg narrate
-    prompt: {
-      system: ['You write ...', '- Style: {{style}}', '{{examplesNote}}', 'Answer with a JSON object: {"narration": "<text>"}]},
-      examples: [],                                     // optional: { user: 'the scene message', narration: 'the answer' }
-    },
-  },
-});
+    "level": "text",
+    "prompt": {
+      "system": ["You write ...", "- Style: {{style}}", "{{examplesNote}}", "Answer with a JSON object: {\"narration\": \"<text>\"}"],
+      "examples": []
+    }
+  }
+}
 ```
+
+- `style`: a name from `ai.styles`, or the style text itself.
+- `styles`: your own styles, each a text or `{ "text", "minChars", "maxChars" }`.
+- `level`: the evidence used by `pdg narrate`.
+- `examples`: optional, each `{ "user": "the scene message", "narration": "the answer" }`.
 
 - `ai.prompt.system` placeholders: `{{style}}`, `{{minChars}}`, `{{maxChars}}`, `{{examplesNote}}`.
 - `ai.prompt.user` placeholders: `{{product}}`, `{{background}}`, `{{previous}}`, `{{scene}}`, `{{goal}}`, `{{notes}}`, `{{instructions}}`, `{{steps}}`, `{{pageText}}`, `{{changes}}`, `{{facts}}`, `{{imagesNote}}`, `{{sceneId}}`, `{{position}}`. A line that holds only a placeholder disappears when that block is empty at the chosen level. An unknown placeholder is an error that lists the valid ones.

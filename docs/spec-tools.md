@@ -1,4 +1,4 @@
-# Spec tools: outline, apply, scaffold
+# Spec tools: outline, apply, scaffold, scene
 
 These commands work on `demos/<demo>/<demo>.spec.ts`. The spec must import the demo fixture and contain exactly one `test(...)` with a function body.
 
@@ -43,6 +43,19 @@ node bin/pdg.js scaffold <demo> --every 5 [--dry-run]
 ```
 
 Inserts silent markers `step-1`, `step-2`, ... before every 5th statement (existing markers reset the count). Fill in the narration afterwards by editing the marker lines.
+
+## scene
+
+```
+node bin/pdg.js scene <demo> <id> --narration "New text."       # change the narration
+node bin/pdg.js scene <demo> <id> --silent                       # no narration
+node bin/pdg.js scene <demo> <id> --caption "Shown" --tts "Spoken" --pad-ms 600 --offset-ms 200 --ai "hint"
+node bin/pdg.js scene <demo> <id> --clear caption,tts            # remove options (caption, tts, padMs, offsetMs, ai)
+node bin/pdg.js scene <demo> <id> --rename new-id
+node bin/pdg.js scene <demo> <id> --remove                       # delete the marker; its statements join the scene before it
+```
+
+Changes one `await demo.scene(...)` marker and nothing else; options that are not named keep their values. `--dry-run` prints the resulting spec. The marker is rewritten on one line. A marker whose narration or options are not plain values (a variable, an `ai` object with `hint`/`context`/`instructions`, a spread) is refused with `edit it by hand`.
 
 ## Recording and stitching: `pdg codegen` and `pdg stitch`
 

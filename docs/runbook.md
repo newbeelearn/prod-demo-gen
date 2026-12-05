@@ -23,16 +23,27 @@ node bin/pdg.js doctor         # all required lines must show a check mark
 | Check audio/video sync | `node bin/pdg.js verify-sync` (expect PASS)
 | Try a TTS server, voice or sentence | `node bin/pdg.js tts-check --text "Your sentence."` (also `--voice`, `--model`, `--speed`); the clip is `.build/tts-check/check.wav` |
 | Check the language model | `node bin/pdg.js llm-check [--role narration\|implementer]` (latency, tokens per second, JSON mode, thinking) |
+| Change one scene marker | `node bin/pdg.js scene <demo> <id> --narration "..."` (see `docs/spec-tools.md`) |
+| Convert old `.ts` config files | `node bin/pdg.js config-migrate` |
 
 ## Files in `.build/<demo>/`
 
 `run.json` (what the last stage was told), `narration.json` (collect), `audio/*.wav` + `durations.json` (synthesize), `video.webm` + `timeline.json` (record), `captions.srt`, `narration.wav`, `demo.mp4` / `demo.draft.mp4`, `preview.html`, `manifest.json` (skip hashes), `pipeline.log`, `test-results/` (Playwright traces: never share).
 Everything in `.build/` can be deleted; `run` recreates it.
 
+## Results for other programs
+
+When the environment variable `PDG_RESULT` holds a file path, a command writes its result to that file as JSON when it ends: `{ "ok": true, "result": ... }`, or `{ "ok": false, "error": "<message>" }` when it failed. The text output does not change. The result is the data that the command prints: for example the scene rows of `narrate`, the stage rows of `run` and the issues of `lint`. Commands that do not set a result write `"result": null`.
+
+```
+PDG_RESULT=/tmp/result.json node bin/pdg.js lint my-demo
+```
+
 ## Troubleshooting
 
 | Symptom (message) | Cause | Fix |
 |---|---|---|
+| `pdg.config.ts is no longer read` (or `demo.config.ts`) | settings are JSON files now | `node bin/pdg.js config-migrate` once |
 | `... not found; run "pdg <stage> <demo>" first` | an earlier stage has not run | run that stage or `pdg run <demo>` |
 | `TTS request ... failed` | Kokoro is not running | `docker start kokoro`, then `pdg doctor` |
 | `record: no audio for scene "x"` | scene added or narration changed after synthesize | `pdg synthesize <demo>` (or `pdg run`) |
@@ -42,7 +53,7 @@ Everything in `.build/` can be deleted; `run` recreates it.
 | `the test passed but timeline.json was not written` | the spec does not use the `demo` fixture | import from `../../src/demo-fixture` and add `demo` to the test arguments |
 | test times out at 60 s during collect | long test | keep `test.setTimeout(120_000)` in the spec (record mode has no timeout) |
 | voice slightly ahead of or behind the picture | `syncOffsetMs` is off for this machine | `pdg calibrate --runs 5`, set the value, `pdg verify-sync` |
-| captions too small or too large | `captions.fontSize` (pixels at video size) | change it in `pdg.config.ts` or `demos/<name>/demo.config.ts`, `pdg run <demo>` (only captions and render re-run) |
+| captions too small or too large | `captions.fontSize` (pixels at video size) | change it in `pdg.config.json` or `demos/<name>/demo.config.json`, `pdg run <demo>` (only captions and render re-run) |
 | `record: the page viewport is 1920x1080 but the video size is 1280x800` | the spec sets its own viewport (`test.use({ viewport })`) | remove it; set `video.width` and `video.height` in the config instead |
 | `record: the browser delivered 800x500 frames for a 1280x800 video` | the screencast frames were scaled down (a trace in record mode does this) | keep `trace: false` (the default) |
 | `calibration: no flash was detected` | recording failed to show the flash | run again; check `pdg doctor`; try `--runs 1` headed with `record` on `calibration` |
@@ -55,4 +66,4 @@ Everything in `.build/` can be deleted; `run` recreates it.
 2. Nothing sensitive on screen (see `docs/security.md`); the trace is never published.
 3. Voice and picture match; captions are readable and correct; no frozen frames at the start or end.
 4. `pdg lint <demo>` has no unexplained warnings.
-5. Commit the spec, `demo.config.ts` and config changes. Never commit `.build/`.
+5. Commit the spec, `demo.config.json` and config changes. Never commit `.build/`.

@@ -18,7 +18,7 @@ npx playwright install chromium
 docker run -d --name kokoro -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
 node bin/pdg.js doctor
 ```
-Then set `syncOffsetMs` in `pdg.config.ts` (`node bin/pdg.js calibrate --runs 5`) and check it with `node bin/pdg.js verify-sync`.
+Then set `syncOffsetMs` in `pdg.config.json` (`node bin/pdg.js calibrate --runs 5`) and check it with `node bin/pdg.js verify-sync`.
 
 ## Quick start
 ```

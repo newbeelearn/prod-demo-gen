@@ -8,12 +8,12 @@ Rules
 - A scene's audio duration is shared between its cues in proportion to their character counts. The first cue starts when the narration starts and the last one ends when the audio ends.
 - Cues shorter than `captions.minCueMs` are merged with a neighbour when the result still fits.
 - All cue times include `syncOffsetMs`, so captions stay aligned with the audio that the audio stage places at the same offset.
-- Styling (font, size, colours, margin) is applied when the video is rendered; see `captions` in `pdg.config.ts`.
+- Styling (font, size, colours, margin) is applied when the video is rendered; see `captions` in `pdg.config.json`.
 
-Tuning in `pdg.config.ts`:
+Tuning in `pdg.config.json`:
 
-```ts
-export default defineConfig({
-  captions: { maxCharsPerLine: 38, maxLines: 2, minCueMs: 900 },
-});
+```json
+{
+  "captions": { "maxCharsPerLine": 38, "maxLines": 2, "minCueMs": 900 }
+}
 ```

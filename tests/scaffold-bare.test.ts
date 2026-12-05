@@ -16,7 +16,7 @@ describe('bare demo', () => {
   it('scaffoldBareDemo creates the spec and the demo config', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-bare-'));
     const files = scaffoldBareDemo('my-demo', 'http://x/', root);
-    expect(files.map((f) => path.basename(f))).toEqual(['my-demo.spec.ts', 'demo.config.ts']);
+    expect(files.map((f) => path.basename(f))).toEqual(['my-demo.spec.ts', 'demo.config.json']);
     for (const file of files) expect(fs.existsSync(file)).toBe(true);
   });
 

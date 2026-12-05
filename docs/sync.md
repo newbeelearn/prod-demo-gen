@@ -11,10 +11,13 @@
 node bin/pdg.js calibrate --runs 5
 ```
 
-It records a built-in animated page with one red flash, finds the flash in the video and prints the offset for each run plus a suggested median. Put the median into `pdg.config.ts`:
+It records a built-in animated page with one red flash, finds the flash in the video and prints the offset for each run plus a suggested median. Put the median into `pdg.config.json`:
 
-```ts
-export default defineConfig({ syncOffsetMs: 70 });
+```json
+{
+  "$schema": "./pdg.config.schema.json",
+  "syncOffsetMs": 70
+}
 ```
 
 Re-run calibration after changing the machine, the Playwright version, `video.fps` or the browser. Runs should agree within about one frame (33 ms at 30 fps).

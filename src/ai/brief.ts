@@ -71,7 +71,7 @@ export function styleWarning(config: Config): string | null {
 
 export function productWarning(config: Config): string | null {
   if (config.ai.title || config.ai.description) return null;
-  return 'ai.title and ai.description are not set: the model does not know what the product is. Set them in pdg.config.ts or demos/<name>/demo.config.ts (ai: { title, description }).';
+  return 'ai.title and ai.description are not set: the model does not know what the product is. Set them in pdg.config.json or demos/<name>/demo.config.json ("ai": { "title": ..., "description": ... }).';
 }
 
 export function limitWarning(config: Config): string | null {

@@ -1,6 +1,8 @@
 import { Command } from 'commander';
 import { loadConfig } from './config-loader';
-import { renderConfigReference, renderConfigTemplate } from './config-docs';
+import { renderConfigReference, renderConfigSchema } from './config-docs';
+import { formatMigrate, migrateConfigs } from './config-migrate';
+import { setResult, writeResultFile } from './result-file';
 import { runChecks, checkTts, formatChecks, doctorExitCode } from './doctor';
 import { buildDir } from './io';
 import { appendLog } from './pipeline/manifest';
@@ -18,7 +20,14 @@ import { findOverruns, formatRecordSummary, recordStage } from './stages/record'
 import { renderStage } from './stages/render';
 import { formatSynthesizeTable, synthesizeStage } from './stages/synthesize';
 import { formatOutline } from './ast/outline';
-import { applyDemoEdits, outlineDemo, scaffoldDemoMarkers } from './stages/spec-tools';
+import {
+  applyDemoEdits,
+  editDemoScene,
+  outlineDemo,
+  removeDemoScene,
+  scaffoldDemoMarkers,
+  sceneChangeFromFlags,
+} from './stages/spec-tools';
 import { formatSyncReport, verifySyncStage } from './stages/verify-sync';
 import { DEFAULT_CHECK_TEXT, formatTtsCheck, ttsCheck } from './stages/tts-check';
 import { MockProvider } from './tts/mock-provider';
@@ -47,7 +56,9 @@ program
   .description('create demos/<name>/ with a spec skeleton and a per-demo config')
   .option('--url <url>', 'start URL of the demo', 'http://localhost:3000/')
   .action((name: string, options: { url: string }) => {
-    for (const file of scaffoldDemo(name, options.url)) console.log(`created ${file}`);
+    const files = scaffoldDemo(name, options.url);
+    setResult({ files });
+    for (const file of files) console.log(`created ${file}`);
     console.log(`next: paste your codegen lines into demos/${name}/${name}.spec.ts, then run: pdg run ${name}`);
   });
 
@@ -91,7 +102,8 @@ program
         appendLog(dir, line);
       };
       appendLog(dir, `--- run ${new Date().toISOString()} ---`);
-      if (options.narrate) log(formatNarrate(await narrateDemo(demo, { log })));
+      const narrated = options.narrate ? await narrateDemo(demo, { log }) : null;
+      if (narrated !== null) log(formatNarrate(narrated));
       const stages = buildStages(demo, {
         root,
         config,
@@ -101,6 +113,7 @@ program
         log,
       });
       const rows = await runPipeline(stages, dir, { from, to, force: options.force });
+      setResult({ narrate: narrated, rows });
       log(formatRunReport(rows));
     },
   );
@@ -111,6 +124,7 @@ program
   .option('--strict', 'exit with code 1 when there are warnings')
   .action((demo: string, options: { strict?: boolean }) => {
     const issues = lintDemo(demo);
+    setResult({ issues });
     console.log(formatLint(issues));
     if (options.strict && issues.length > 0) process.exitCode = 1;
   });
@@ -119,7 +133,9 @@ program
   .command('preview <demo>')
   .description('write .build/<demo>/preview.html for reviewing narration, audio and video')
   .action((demo: string) => {
-    console.log(`wrote ${previewStage(demo)}`);
+    const file = previewStage(demo);
+    setResult({ file });
+    console.log(`wrote ${file}`);
   });
 
 program
@@ -203,13 +219,19 @@ program
 
 program
   .command('config-docs')
-  .description('print the settings reference (markdown), or a commented config file with --template')
-  .option('--template', 'print a commented config file with every setting and its default')
-  .option('--global', 'with --template: for pdg.config.ts instead of a demo config')
-  .action((options: { template?: boolean; global?: boolean }) => {
-    process.stdout.write(
-      options.template ? renderConfigTemplate(options.global ? 'global' : 'demo') : renderConfigReference(),
-    );
+  .description('print the settings reference (markdown), or the JSON schema of the config files with --schema')
+  .option('--schema', 'print the JSON schema (the content of pdg.config.schema.json)')
+  .action((options: { schema?: boolean }) => {
+    process.stdout.write(options.schema ? renderConfigSchema() : renderConfigReference());
+  });
+
+program
+  .command('config-migrate')
+  .description('convert pdg.config.ts and demos/*/demo.config.ts into JSON files and delete the .ts files')
+  .action(() => {
+    const rows = migrateConfigs();
+    setResult({ rows });
+    console.log(formatMigrate(rows));
   });
 
 program
@@ -219,7 +241,7 @@ program
   .option('--voice <name>', 'voice to try instead of the configured one')
   .option('--model <name>', 'model to try instead of the configured one')
   .option('--speed <n>', 'speed to try instead of the configured one')
-  .option('--demo <name>', 'use the settings of this demo (demo.config.ts)')
+  .option('--demo <name>', 'use the settings of this demo (demo.config.json)')
   .action(
     async (options: { text: string; voice?: string; model?: string; speed?: string; demo?: string }) => {
       const root = process.cwd();
@@ -243,6 +265,7 @@ program
   .option('--json', 'print JSON (fileHash and items)')
   .action((demo: string, options: { json?: boolean }) => {
     const result = outlineDemo(demo);
+    setResult(result);
     console.log(options.json ? JSON.stringify(result, null, 2) : formatOutline(result.items));
   });
 
@@ -252,6 +275,7 @@ program
   .option('--dry-run', 'print the resulting file instead of writing it')
   .action((demo: string, editsFile: string, options: { dryRun?: boolean }) => {
     const result = applyDemoEdits(demo, editsFile, { dryRun: options.dryRun });
+    setResult(result);
     console.log(options.dryRun ? result.text : `${demo}: inserted ${result.inserted} markers`);
   });
 
@@ -263,6 +287,7 @@ program
   .action((demo: string, options: { every: string; dryRun?: boolean }) => {
     const every = Number.parseInt(options.every, 10);
     const result = scaffoldDemoMarkers(demo, every, { dryRun: options.dryRun });
+    setResult(result);
     console.log(options.dryRun ? result.text : `${demo}: inserted ${result.inserted} markers`);
   });
 
@@ -359,6 +384,7 @@ program
         thinking: thinkingTokens,
         log: (line) => console.error(line),
       });
+      setResult(result);
       console.log(formatNarrate(result, { showReasoning: options.showReasoning === true || thinkingTokens !== undefined }));
     },
   );
@@ -366,7 +392,7 @@ program
 program
   .command('config-show [section]')
   .description('print the effective settings of a demo (global config merged with its demo config), API keys masked')
-  .option('--demo <name>', 'merge demos/<name>/demo.config.ts')
+  .option('--demo <name>', 'merge demos/<name>/demo.config.json')
   .action((section: string | undefined, options: { demo?: string }) => {
     console.log(showConfig({ demo: options.demo, section }));
   });
@@ -377,7 +403,9 @@ program
   .option('--apply', 'insert the proposed markers into the spec right away')
   .option('--dry-run', 'print the proposal and write nothing')
   .action(async (demo: string, options: { apply?: boolean; dryRun?: boolean }) => {
-    console.log(formatPropose(await proposeDemo(demo, { apply: options.apply, dryRun: options.dryRun })));
+    const result = await proposeDemo(demo, { apply: options.apply, dryRun: options.dryRun });
+    setResult(result);
+    console.log(formatPropose(result));
   });
 
 program
@@ -394,6 +422,7 @@ program
       options: { append?: boolean; after?: string; replace?: string; dryRun?: boolean },
     ) => {
       const result = await stitchDemo(demo, { file, mode: stitchModeFromFlags(options), dryRun: options.dryRun });
+      setResult(result);
       console.log(options.dryRun && result.text !== null ? result.text : formatStitch(result));
     },
   );
@@ -439,6 +468,7 @@ program
         saveStorage: options.saveStorage,
         extra: options.arg,
       });
+      setResult(result);
       console.log(formatCodegen(result));
     },
   );
@@ -447,7 +477,7 @@ program
   .command('author-probe <url>')
   .description('probe: let the model operate a page toward a goal and print what it would do (nothing is written to a spec)')
   .requiredOption('--goal <text>', 'what the model should achieve on the page')
-  .option('--demo <name>', 'use the settings of demos/<name>/demo.config.ts')
+  .option('--demo <name>', 'use the settings of demos/<name>/demo.config.json')
   .option('--execute', 'really perform the actions and continue until the goal is reached')
   .option('--steps <n>', 'most steps with --execute (default: ai.author.maxSteps)')
   .option('--headed', 'show the browser')
@@ -546,10 +576,58 @@ program
         mode: stitchModeFromFlags(options),
         dryRun: options.dryRun,
       });
+      setResult({ author: result, narrate: null });
       console.log(formatAuthor(result));
       if (options.narrate === true && result.stitched !== null && !result.stitched.dryRun && !result.stitched.cancelled) {
-        console.log(formatNarrate(await narrateDemo(demo, {})));
+        const narrated = await narrateDemo(demo, {});
+        setResult({ author: result, narrate: narrated });
+        console.log(formatNarrate(narrated));
       }
+    },
+  );
+
+program
+  .command('scene <demo> <id>')
+  .description('change or remove one scene marker in the spec (narration, caption, spoken text, pauses, ai hint, id)')
+  .option('--narration <text>', 'new narration (also the caption unless --caption is set)')
+  .option('--silent', 'remove the narration (a silent scene)')
+  .option('--caption <text>', 'on-screen text when it should differ from the narration')
+  .option('--tts <text>', 'text sent to the speech engine')
+  .option('--pad-ms <n>', 'pause after the narration ends, in ms')
+  .option('--offset-ms <n>', 'delay before the narration starts, in ms')
+  .option('--ai <text>', 'hint for the AI steps')
+  .option('--clear <options>', 'remove these options, comma separated: caption, tts, padMs, offsetMs, ai')
+  .option('--rename <id>', 'new scene id')
+  .option('--remove', 'remove the marker (its statements join the scene before it)')
+  .option('--dry-run', 'print the resulting spec and write nothing')
+  .action(
+    (
+      demo: string,
+      id: string,
+      options: {
+        narration?: string;
+        silent?: boolean;
+        caption?: string;
+        tts?: string;
+        padMs?: string;
+        offsetMs?: string;
+        ai?: string;
+        clear?: string;
+        rename?: string;
+        remove?: boolean;
+        dryRun?: boolean;
+      },
+    ) => {
+      if (options.remove === true) {
+        const result = removeDemoScene(demo, id, { dryRun: options.dryRun });
+        setResult(result);
+        console.log(options.dryRun ? result.text : `${demo}: removed the marker of scene ${id}`);
+        return;
+      }
+      const change = sceneChangeFromFlags(options);
+      const result = editDemoScene(demo, id, change, { dryRun: options.dryRun });
+      setResult(result);
+      console.log(options.dryRun ? result.text : `${demo}: ${result.statement}`);
     },
   );
 
@@ -569,7 +647,7 @@ program
   .option('--role <role>', 'narration or implementer', 'narration')
   .option('--prompt <text>', 'your own question (the answer must be a JSON object with reply and words)')
   .option('--image <file>', 'send this image (png, jpg or webp) with the question; use with --role vision')
-  .option('--demo <name>', 'use the settings of this demo (demo.config.ts)')
+  .option('--demo <name>', 'use the settings of this demo (demo.config.json)')
   .action(async (options: { role: string; prompt?: string; image?: string; demo?: string }) => {
     if (options.role !== 'narration' && options.role !== 'implementer' && options.role !== 'vision') {
       throw new Error('--role must be narration, implementer or vision');
@@ -591,7 +669,11 @@ program
     console.log(formatObserveSummary(observeStage(demo)));
   });
 
-program.parseAsync(process.argv).catch((e: Error) => {
-  console.error(e.message);
-  process.exit(1);
-});
+program
+  .parseAsync(process.argv)
+  .then(() => writeResultFile(null))
+  .catch((e: Error) => {
+    writeResultFile(e);
+    console.error(e.message);
+    process.exit(1);
+  });

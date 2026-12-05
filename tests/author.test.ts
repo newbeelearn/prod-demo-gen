@@ -194,12 +194,12 @@ describe('authorDemo', () => {
   it('creates the spec of a demo folder whose spec file was deleted', async () => {
     const root = makeRoot();
     fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.ts'), '// mine\n');
+    fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.json'), '{ "padMs": 500 }\n');
     const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
     const result = await authorDemo('demo-a', { root, url: 'http://app.test/', goals: [GOAL1], ...base(new FakePage([S0, S1]), client) });
     expect(result.created).toBe(true);
     expect(specOf(root)).toContain("name: 'Last 30 Days'");
-    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.ts'), 'utf8')).toBe('// mine\n');
+    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo.config.json'), 'utf8')).toBe('{ "padMs": 500 }\n');
   });
 
   it('--dry-run records the file but does not change the spec', async () => {

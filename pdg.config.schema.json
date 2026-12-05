@@ -1,0 +1,852 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "path of this schema file, for editors"
+    },
+    "tts": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "baseURL": {
+          "default": "http://localhost:8880/v1",
+          "type": "string",
+          "minLength": 1,
+          "description": "OpenAI-compatible TTS server; requests go to {baseURL}/audio/speech"
+        },
+        "model": {
+          "default": "kokoro",
+          "type": "string",
+          "minLength": 1,
+          "description": "model name sent to the TTS server"
+        },
+        "voice": {
+          "default": "af_heart",
+          "type": "string",
+          "minLength": 1,
+          "description": "voice name"
+        },
+        "format": {
+          "default": "wav",
+          "type": "string",
+          "const": "wav",
+          "description": "audio format requested from the server (only wav is supported)"
+        },
+        "speed": {
+          "default": 1,
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "speaking speed multiplier"
+        },
+        "extra": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {},
+          "description": "extra fields merged into every TTS request body"
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "sent as a Bearer token if your TTS server needs one"
+        }
+      }
+    },
+    "padMs": {
+      "default": 400,
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "pause after the narration of a scene ends, in ms (per scene: { padMs })"
+    },
+    "trace": {
+      "default": false,
+      "type": "boolean",
+      "description": "Playwright trace in record mode; keep false, a trace makes the video show gray margins"
+    },
+    "slowMo": {
+      "default": 1000,
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "delay before each browser action while recording, in ms (collecting always runs at full speed)"
+    },
+    "video": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "width": {
+          "default": 1280,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "video width and browser viewport width, in px"
+        },
+        "height": {
+          "default": 800,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "video height and browser viewport height, in px"
+        },
+        "fps": {
+          "default": 30,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "frames per second of the recording and of the final video"
+        }
+      }
+    },
+    "syncOffsetMs": {
+      "default": 0,
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "how far the video lags the timeline, in ms; measure it with \"pdg calibrate\""
+    },
+    "captions": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "fontName": {
+          "default": "Arial",
+          "type": "string",
+          "description": "font of the burned-in captions"
+        },
+        "fontSize": {
+          "default": 24,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "caption font size in px at the video size"
+        },
+        "primaryColour": {
+          "default": "&H00FFFFFF",
+          "type": "string",
+          "description": "caption text colour, ASS format &HAABBGGRR"
+        },
+        "outlineColour": {
+          "default": "&H00000000",
+          "type": "string",
+          "description": "caption outline colour, ASS format &HAABBGGRR"
+        },
+        "borderStyle": {
+          "default": 1,
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991,
+          "description": "1 = outline with shadow, 3 = opaque box behind the text"
+        },
+        "marginV": {
+          "default": 40,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "distance of the captions from the bottom edge, in px"
+        },
+        "maxCharsPerLine": {
+          "default": 42,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "caption line width in characters"
+        },
+        "maxLines": {
+          "default": 2,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "maximum caption lines per cue"
+        },
+        "minCueMs": {
+          "default": 800,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "caption cues shorter than this are merged with a neighbour, in ms"
+        }
+      }
+    },
+    "audio": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "loudnessLUFS": {
+          "default": -16,
+          "type": "number",
+          "description": "target loudness of every narration clip"
+        },
+        "trimSilence": {
+          "default": true,
+          "type": "boolean",
+          "description": "trim silence at the start and end of every narration clip"
+        }
+      }
+    },
+    "lint": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "msPerChar": {
+          "default": 54,
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "estimated speaking time per character, used by lint"
+        },
+        "maxNarrationMs": {
+          "default": 20000,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "lint warns when the estimated narration of a scene is longer than this, in ms"
+        },
+        "maxTailMs": {
+          "default": 4000,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "lint warns when actions continue this long after the narration ended, in ms"
+        },
+        "maxSilentSceneMs": {
+          "default": 10000,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "lint warns about silent scenes longer than this, in ms"
+        }
+      }
+    },
+    "ai": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "narration": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "baseURL": {
+              "default": "http://localhost:8080/v1",
+              "type": "string",
+              "minLength": 1,
+              "description": "narration model: OpenAI-compatible chat server; requests go to {baseURL}/chat/completions"
+            },
+            "model": {
+              "default": "local",
+              "type": "string",
+              "minLength": 1,
+              "description": "narration model: model name sent to the server"
+            },
+            "apiKey": {
+              "type": "string",
+              "description": "narration model: sent as a Bearer token if the server needs one"
+            },
+            "temperature": {
+              "default": 0.3,
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2,
+              "description": "narration model: sampling temperature; lower is more predictable"
+            },
+            "maxTokens": {
+              "default": 512,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "narration model: maximum tokens in one answer (raise it for models that think before answering)"
+            },
+            "timeoutMs": {
+              "default": 120000,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "narration model: time limit for one request, in ms"
+            },
+            "retries": {
+              "default": 2,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5,
+              "description": "narration model: how often the model is asked again when its answer is invalid"
+            },
+            "jsonMode": {
+              "default": "json_schema",
+              "type": "string",
+              "enum": [
+                "json_schema",
+                "json_object",
+                "none"
+              ],
+              "description": "narration model: how JSON answers are requested: json_schema, json_object or none (falls back automatically)"
+            },
+            "extra": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {},
+              "description": "narration model: extra fields merged into every request body, for example { chat_template_kwargs: { enable_thinking: false } }"
+            }
+          }
+        },
+        "implementer": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "baseURL": {
+              "default": "http://localhost:8080/v1",
+              "type": "string",
+              "minLength": 1,
+              "description": "implementer model (reserved for the scene-proposal step): OpenAI-compatible chat server; requests go to {baseURL}/chat/completions"
+            },
+            "model": {
+              "default": "local",
+              "type": "string",
+              "minLength": 1,
+              "description": "implementer model (reserved for the scene-proposal step): model name sent to the server"
+            },
+            "apiKey": {
+              "type": "string",
+              "description": "implementer model (reserved for the scene-proposal step): sent as a Bearer token if the server needs one"
+            },
+            "temperature": {
+              "default": 0.3,
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2,
+              "description": "implementer model (reserved for the scene-proposal step): sampling temperature; lower is more predictable"
+            },
+            "maxTokens": {
+              "default": 512,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "implementer model (reserved for the scene-proposal step): maximum tokens in one answer (raise it for models that think before answering)"
+            },
+            "timeoutMs": {
+              "default": 120000,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "implementer model (reserved for the scene-proposal step): time limit for one request, in ms"
+            },
+            "retries": {
+              "default": 2,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5,
+              "description": "implementer model (reserved for the scene-proposal step): how often the model is asked again when its answer is invalid"
+            },
+            "jsonMode": {
+              "default": "json_schema",
+              "type": "string",
+              "enum": [
+                "json_schema",
+                "json_object",
+                "none"
+              ],
+              "description": "implementer model (reserved for the scene-proposal step): how JSON answers are requested: json_schema, json_object or none (falls back automatically)"
+            },
+            "extra": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {},
+              "description": "implementer model (reserved for the scene-proposal step): extra fields merged into every request body, for example { chat_template_kwargs: { enable_thinking: false } }"
+            }
+          }
+        },
+        "vision": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "baseURL": {
+              "default": "http://localhost:8080/v1",
+              "type": "string",
+              "minLength": 1,
+              "description": "vision model (reads screenshots of the application): OpenAI-compatible chat server; requests go to {baseURL}/chat/completions"
+            },
+            "model": {
+              "default": "local",
+              "type": "string",
+              "minLength": 1,
+              "description": "vision model (reads screenshots of the application): model name sent to the server"
+            },
+            "apiKey": {
+              "type": "string",
+              "description": "vision model (reads screenshots of the application): sent as a Bearer token if the server needs one"
+            },
+            "temperature": {
+              "default": 0.3,
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2,
+              "description": "vision model (reads screenshots of the application): sampling temperature; lower is more predictable"
+            },
+            "maxTokens": {
+              "default": 512,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "vision model (reads screenshots of the application): maximum tokens in one answer (raise it for models that think before answering)"
+            },
+            "timeoutMs": {
+              "default": 120000,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "vision model (reads screenshots of the application): time limit for one request, in ms"
+            },
+            "retries": {
+              "default": 2,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5,
+              "description": "vision model (reads screenshots of the application): how often the model is asked again when its answer is invalid"
+            },
+            "jsonMode": {
+              "default": "json_schema",
+              "type": "string",
+              "enum": [
+                "json_schema",
+                "json_object",
+                "none"
+              ],
+              "description": "vision model (reads screenshots of the application): how JSON answers are requested: json_schema, json_object or none (falls back automatically)"
+            },
+            "extra": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {},
+              "description": "vision model (reads screenshots of the application): extra fields merged into every request body, for example { chat_template_kwargs: { enable_thinking: false } }"
+            }
+          }
+        },
+        "title": {
+          "type": "string",
+          "description": "product or demo title, given to the model as context"
+        },
+        "description": {
+          "type": "string",
+          "description": "one or two sentences about the product, given to the model as context"
+        },
+        "context": {
+          "type": "string",
+          "description": "facts about the product that the narration may use (longer than the description)"
+        },
+        "style": {
+          "default": "concise",
+          "type": "string",
+          "minLength": 1,
+          "description": "name of a style in ai.styles, or the style text itself"
+        },
+        "styles": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minChars": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "maxChars": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            ]
+          }
+        },
+        "level": {
+          "default": "text",
+          "type": "string",
+          "enum": [
+            "steps",
+            "hint",
+            "text",
+            "facts",
+            "images"
+          ],
+          "description": "evidence level used by pdg narrate: steps, hint, text, facts or images"
+        },
+        "prompt": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "system": {
+              "default": [
+                "You write the spoken narration for a product demo video, one scene at a time.",
+                "Rules:",
+                "- Style: {{style}}",
+                "- Between {{minChars}} and {{maxChars}} characters.",
+                "- Plain text in one paragraph: no markdown, no lists, no emoji, no quotation marks around the text.",
+                "- Say what the viewer sees and why it matters. Do not read button labels out one by one and never mention selectors, code or element names.",
+                "- Use only what the scene information shows. Do not invent features, numbers or results.",
+                "- Continue naturally from the previous narration; do not repeat it and do not greet again unless this is the first scene.",
+                "{{examplesNote}}",
+                "Answer with a JSON object: {\"narration\": \"<text>\"}"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "system prompt, one line per element; placeholders: {{style}} {{minChars}} {{maxChars}} {{examplesNote}}"
+            },
+            "user": {
+              "default": [
+                "{{product}}",
+                "{{background}}",
+                "",
+                "{{previous}}",
+                "",
+                "{{scene}}",
+                "{{goal}}",
+                "{{notes}}",
+                "{{instructions}}",
+                "",
+                "{{steps}}",
+                "",
+                "{{pageText}}",
+                "",
+                "{{changes}}",
+                "",
+                "{{facts}}",
+                "",
+                "{{imagesNote}}",
+                "",
+                "Write the narration for scene \"{{sceneId}}\"."
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "scene message, one line per element; placeholders: {{product}} {{background}} {{previous}} {{scene}} {{goal}} {{notes}} {{instructions}} {{steps}} {{pageText}} {{changes}} {{facts}} {{imagesNote}} {{sceneId}} {{position}} (empty ones disappear)"
+            },
+            "examples": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "user": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "narration": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "user",
+                  "narration"
+                ]
+              },
+              "description": "optional example exchanges, each { user: \"the scene message\", narration: \"the answer\" }; none by default because small models are easily confused by examples"
+            },
+            "factsSystem": {
+              "default": [
+                "Answer questions about the provided images. Base every answer only on what can be seen. Answer with JSON only."
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "system prompt of the vision model that looks at the screenshots (level facts)"
+            },
+            "facts": {
+              "default": [
+                "The first image shows an application before a scene and the second image shows it after the scene.{{goal}}",
+                "Reply with a JSON object with \"facts\": up to 6 short statements about visible labels, values and controls that matter for this scene, and \"change\": one sentence describing what changed between the two images."
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "question to the vision model, one line per element; placeholder: {{goal}}"
+            },
+            "proposeSystem": {
+              "default": [
+                "You split a recorded product demo into scenes for a narrated video.",
+                "Rules:",
+                "- A scene is a short run of consecutive steps that shows one idea to the viewer, for example opening a menu and picking a value, or typing a search and reading the result.",
+                "- At most {{maxScenes}} scenes, and every scene has at least {{minStatements}} steps.",
+                "- \"start\" is the number in square brackets of the first step of the scene. Starts grow from one scene to the next.",
+                "- \"id\" is a short kebab-case name such as \"filter-pages\", different for every scene.",
+                "- \"hint\" is a short phrase of at most 12 words that says what the scene shows, for example \"Compare the metrics with the previous period\". Do not start it with \"The user\". Do not list button labels and do not mention code.",
+                "- Use only the steps shown. Do not invent features.",
+                "Answer with a JSON object: {\"scenes\": [{\"start\": <number>, \"id\": \"<kebab-case>\", \"hint\": \"<sentence>\"}]}"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "system prompt of pdg propose, one line per element; placeholders: {{maxScenes}} {{minStatements}} {{product}} {{existing}} {{outline}} {{startNote}}"
+            },
+            "propose": {
+              "default": [
+                "{{product}}",
+                "",
+                "{{existing}}",
+                "",
+                "Steps of the recording (the number in square brackets is the step number):",
+                "{{outline}}",
+                "",
+                "Split the steps into scenes. {{startNote}}"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "message of pdg propose, one line per element; placeholders: {{product}} {{existing}} {{outline}} {{startNote}} {{maxScenes}} {{minStatements}} (empty ones disappear)"
+            },
+            "authorSystem": {
+              "default": [
+                "You operate a web page to reach a goal. You see the elements you can use.",
+                "Rules:",
+                "- Answer with the next 1 to 4 steps, in order. Each step is one action on one element.",
+                "- \"action\" is one of: click, fill, press, select, check.",
+                "- \"target\" is the name of the element, copied from the list (for example Search Pages... or Apply).",
+                "- To type into a text field use fill with the text; do not click the field first.",
+                "- For a list that shows its options, use select with one of the options.",
+                "- fill and select need a \"value\" (the text to type, or the option to pick). press needs a \"value\" with a key name such as Enter. The other actions use an empty value.",
+                "- Do not repeat steps that are already done. Use only elements from the list.",
+                "- The steps so far show what each step changed, including the new elements that appeared; use them.",
+                "- When the whole goal is reached, answer with done true and no steps.",
+                "Answer with a JSON object: {\"done\": false, \"steps\": [{\"action\": \"<action>\", \"target\": \"<name>\", \"value\": \"<text>\"}]}"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "system prompt of pdg author-probe, one line per element"
+            },
+            "author": {
+              "default": [
+                "{{product}}",
+                "Goal: {{goal}}",
+                "Page: {{title}} ({{url}})",
+                "{{view}}",
+                "",
+                "{{history}}",
+                "",
+                "Elements you can use (copy the name exactly):",
+                "{{elements}}",
+                "",
+                "What are the next steps?"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "message of pdg author-probe, one line per element; placeholders: {{product}} {{goal}} {{title}} {{url}} {{view}} {{history}} {{elements}} (empty ones disappear)"
+            }
+          }
+        },
+        "author": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "role": {
+              "default": "narration",
+              "type": "string",
+              "enum": [
+                "narration",
+                "implementer"
+              ],
+              "description": "which model settings pdg author-probe uses: narration (default) or implementer"
+            },
+            "maxElements": {
+              "default": 40,
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 9007199254740991,
+              "description": "most elements listed to the model in one step; all named elements of the page are candidates, the ones that fit the goal best come first, those in the visible part get a small bonus"
+            },
+            "settleMs": {
+              "default": 1500,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "description": "milliseconds to wait after opening the page and after each action; then it waits (up to 6 seconds) until the page stops changing"
+            },
+            "maxSteps": {
+              "default": 12,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "most steps of pdg author-probe --execute (--steps overrides it)"
+            },
+            "blockWords": {
+              "default": [
+                "delete",
+                "remove",
+                "pay",
+                "purchase",
+                "buy now",
+                "checkout",
+                "sign out",
+                "log out",
+                "logout",
+                "unsubscribe",
+                "cancel"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "an action on an element whose name contains one of these words is not performed unless the goal contains the word"
+            },
+            "vision": {
+              "default": "off",
+              "type": "string",
+              "enum": [
+                "off",
+                "screenshot"
+              ],
+              "description": "give the model a screenshot of the page at every step: off (default) or screenshot; needs a model that accepts images"
+            },
+            "imageQuality": {
+              "default": 60,
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 100,
+              "description": "JPEG quality, 10 to 100, of the screenshots"
+            }
+          }
+        },
+        "propose": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "role": {
+              "default": "narration",
+              "type": "string",
+              "enum": [
+                "narration",
+                "implementer"
+              ],
+              "description": "which model settings pdg propose uses: narration (default) or implementer"
+            },
+            "maxScenes": {
+              "default": 12,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "most scenes pdg propose adds in one run; further proposals are dropped"
+            },
+            "minStatements": {
+              "default": 2,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "fewest steps in a proposed scene; a proposal closer than this to another scene is dropped"
+            }
+          }
+        },
+        "minChars": {
+          "default": 30,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "shortest accepted narration, in characters (a style can carry its own)"
+        },
+        "maxChars": {
+          "default": 220,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "longest accepted narration, in characters (a style can carry its own)"
+        },
+        "observe": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "imageWidth": {
+              "default": 768,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "width of the screenshots stored by \"pdg observe\", in px (smaller images cost fewer tokens)"
+            },
+            "imageQuality": {
+              "default": 70,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "description": "JPEG quality of those screenshots, 1 to 100"
+            }
+          }
+        },
+        "brief": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "maxTextChars": {
+              "default": 1500,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "most characters of page text given to the model per scene"
+            },
+            "maxChangeLines": {
+              "default": 20,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "description": "most added page-text lines listed per scene (removed lines: a third of it)"
+            },
+            "previousScenes": {
+              "default": 2,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "description": "how many earlier narrations the model sees for continuity"
+            }
+          }
+        }
+      }
+    },
+    "pronunciations": {
+      "default": {},
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "words to respell before speaking, for example { GSC: 'G S C' }"
+    }
+  },
+  "title": "pdg settings"
+}

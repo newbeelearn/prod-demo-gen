@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { renderConfigTemplate } from './config-docs';
+import { DEMO_CONFIG_FILE, writeConfigFile } from './config-loader';
 import { assertDemoName } from './project';
 
 export function specTemplate(name: string, url: string): string {
@@ -62,9 +62,9 @@ export function scaffoldDemo(name: string, url: string, root: string = process.c
   if (fs.existsSync(dir)) throw new Error(`demos/${name} already exists`);
   fs.mkdirSync(dir, { recursive: true });
   const spec = path.join(dir, `${name}.spec.ts`);
-  const config = path.join(dir, 'demo.config.ts');
+  const config = path.join(dir, DEMO_CONFIG_FILE);
   fs.writeFileSync(spec, specTemplate(name, url));
-  fs.writeFileSync(config, renderConfigTemplate('demo'));
+  writeConfigFile(config, 'demo', {});
   return [spec, config];
 }
 
@@ -87,14 +87,14 @@ export function scaffoldBareDemo(name: string, url: string, root: string = proce
   assertDemoName(name);
   const dir = path.join(root, 'demos', name);
   const spec = path.join(dir, `${name}.spec.ts`);
-  const config = path.join(dir, 'demo.config.ts');
+  const config = path.join(dir, DEMO_CONFIG_FILE);
   if (fs.existsSync(spec)) throw new Error(`demos/${name} already exists`);
   fs.mkdirSync(dir, { recursive: true });
   const created: string[] = [];
   fs.writeFileSync(spec, bareSpecTemplate(name, url));
   created.push(spec);
   if (!fs.existsSync(config)) {
-    fs.writeFileSync(config, renderConfigTemplate('demo'));
+    writeConfigFile(config, 'demo', {});
     created.push(config);
   }
   return created;

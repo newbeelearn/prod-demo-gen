@@ -10,7 +10,7 @@ The AI path (`docs/ai-quickstart.md`) is accepted when two demos of different ty
 4. `pdg narrate <name>`; review the narration, edit sentences by hand where needed.
 5. `pdg run <name> --draft`, then `pdg run <name>`; watch the final video once with sound.
 
-For demo B set the pace in `demos/<name>/demo.config.ts` (for example `slowMo`, `padMs`, `captions.fontSize`), as in Phase 1; write down every setting.
+For demo B set the pace in `demos/<name>/demo.config.json` (for example `slowMo`, `padMs`, `captions.fontSize`), as in Phase 1; write down every setting.
 
 ## Acceptance criteria
 
@@ -49,7 +49,7 @@ Demo A: measured on the GSC demo, November 2026. Cells marked (owner) are filled
 | Number of scenes | 3 | (owner) |
 | Manual baseline for the same demo (minutes: markers, narration, runs) | see `docs/acceptance.md` | see `docs/acceptance.md` |
 | Total minutes of the AI path | (owner) | (owner) |
-| Settings changed in `demo.config.ts` | `ai.title`, `ai.description` | (owner) |
+| Settings changed in `demo.config.json` | `ai.title`, `ai.description` | (owner) |
 | Problems found (and whether fixed) | the date goal ended on September 3 instead of 30 (the button `30` was cut from the element list; fixed: numbers in the goal count when the list is built); `Page Filters` and similar toggles are clicked again and again when the model is unsure (guard: an action done twice is refused) | (owner) |
 
 Known limits accepted for this phase (`docs/ai-quickstart.md`, section 7): the model decides when a goal is done; no scrolling by itself, drag and drop, canvas charts or hover-only menus; approximate locators inside iframes; re-recording one scene is not automated; the 2B model is not enough for `pdg author` on pages with menus and a date picker.

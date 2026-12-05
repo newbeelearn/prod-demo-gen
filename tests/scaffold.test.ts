@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { renderConfigTemplate } from '../src/config-docs';
 import { scaffoldDemo, specTemplate } from '../src/scaffold';
 
 describe('specTemplate', () => {
@@ -24,12 +23,12 @@ describe('specTemplate', () => {
 });
 
 describe('scaffoldDemo', () => {
-  it('creates the spec and a demo config with every setting commented out', () => {
+  it('creates the spec and an empty demo config that points to the schema', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-new-'));
     const [spec, config] = scaffoldDemo('my-demo', 'http://localhost:3000/', root);
     expect(spec).toBe(path.join(root, 'demos', 'my-demo', 'my-demo.spec.ts'));
     expect(fs.existsSync(spec)).toBe(true);
-    expect(fs.readFileSync(config, 'utf8')).toBe(renderConfigTemplate('demo'));
+    expect(fs.readFileSync(config, 'utf8')).toBe('{\n  "$schema": "../../pdg.config.schema.json"\n}\n');
   });
 
   it('refuses to overwrite an existing demo', () => {

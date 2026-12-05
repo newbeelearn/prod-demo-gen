@@ -15,4 +15,4 @@ When something changes that the pipeline cannot see:
 - The application under test changed: `node bin/pdg.js run my-demo --from record` (re-records and re-renders).
 - Force a stage range: `--from collect --to synthesize`, or `--force`.
 
-Settings: `pdg.config.ts` (all demos) and `demos/my-demo/demo.config.ts` (this demo only; objects are merged, arrays and values are replaced). The log of every run is `.build/my-demo/pipeline.log`.
+Settings: `pdg.config.json` (all demos) and `demos/my-demo/demo.config.json` (this demo only; objects are merged, arrays and values are replaced). Both files point to `pdg.config.schema.json`, so editors such as VS Code complete and check the settings. The log of every run is `.build/my-demo/pipeline.log`.

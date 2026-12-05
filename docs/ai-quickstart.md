@@ -12,9 +12,9 @@ Every step can also be done by hand; the AI commands only write into the spec (`
 
 ## 1. Configure once
 
-- **Models** (`pdg.config.ts`, or per demo in `demos/<demo>/demo.config.ts`): `ai.narration` is the model that writes the narration and, unless `ai.author.role` says `implementer`, operates the page. Any server with an OpenAI compatible `/v1/chat/completions` works (`baseURL`, `model`). `pdg config-show ai.narration --demo <demo>` prints what a command will really use; `pdg llm-check --role narration --demo <demo>` tests the server.
-- **Thinking models:** switch thinking off for these tasks (`ai.narration.extra: { chat_template_kwargs: { enable_thinking: false } }` on llama.cpp servers). With thinking on, answers take minutes and the request may hit `timeoutMs`.
-- **Describe the product** in the demo config: `ai: { title: '...', description: '...' }`. Without it the narration prompt says so and the writing is generic (`pdg narrate` prints a warning).
+- **Models** (`pdg.config.json`, or per demo in `demos/<demo>/demo.config.json`): `ai.narration` is the model that writes the narration and, unless `ai.author.role` says `implementer`, operates the page. Any server with an OpenAI compatible `/v1/chat/completions` works (`baseURL`, `model`). `pdg config-show ai.narration --demo <demo>` prints what a command will really use; `pdg llm-check --role narration --demo <demo>` tests the server.
+- **Thinking models:** switch thinking off for these tasks (`"ai": { "narration": { "extra": { "chat_template_kwargs": { "enable_thinking": false } } } }` on llama.cpp servers). With thinking on, answers take minutes and the request may hit `timeoutMs`.
+- **Describe the product** in the demo config: `"ai": { "title": "...", "description": "..." }`. Without it the narration prompt says so and the writing is generic (`pdg narrate` prints a warning).
 - **Style and length of the narration:** `ai.style` (`concise`, `caption`, `explainer`, `tutorial`, or your own under `ai.styles`), with its own `maxChars` if needed.
 
 ## 2. Which model for which job (measured on the GSC demo, CPU server)
