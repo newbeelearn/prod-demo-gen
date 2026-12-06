@@ -157,7 +157,9 @@ export function createChatTools(opts: ChatRunnerOptions): ChatToolRunner {
           const items = outlineSource(source, file).items;
           const start = items.findIndex((item) => item.markerId === a.scene);
           const steps: string[] = [];
-          for (let i = start + 1; i < items.length && items[i].kind !== 'marker'; i++) steps.push(`  ${steps.length + 1}. ${items[i].summary}`);
+          for (let i = start + 1; i < items.length && items[i].kind !== 'marker' && !/^await demo\.end\(/.test(items[i].text); i++) {
+            steps.push(`  ${steps.length + 1}. ${items[i].summary}`);
+          }
           return [describeScene(scene), 'Recorded steps:', ...(steps.length === 0 ? ['  (none)'] : steps)].join('\n');
         }
         case 'set_narration':

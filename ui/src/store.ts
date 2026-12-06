@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef } from 'preact/hooks';
 import { createStore } from 'zustand/vanilla';
 import { api, type DemoDetail, type DemoSummary, type JobInfo } from './api';
+import type { ChatMessage, PendingCall } from './lib/chat';
 
 export type Tab = 'scenes' | 'spec' | 'settings' | 'ai' | 'run';
 
@@ -8,6 +9,20 @@ export interface Notice {
   kind: 'error' | 'info';
   text: string;
 }
+
+export interface ChatView {
+  demo: string | null;
+  messages: ChatMessage[];
+  pending: PendingCall[];
+  decisions: Record<string, boolean>;
+  busy: boolean;
+  // what the running tool call does, and the output of its job
+  tool: string | null;
+  lines: string[];
+  error: string | null;
+}
+
+export const EMPTY_CHAT: ChatView = { demo: null, messages: [], pending: [], decisions: {}, busy: false, tool: null, lines: [], error: null };
 
 export interface AppState {
   demos: DemoSummary[];
@@ -24,6 +39,10 @@ export interface AppState {
   specDirty: boolean;
   previewVersion: number;
   configVersion: number;
+  chat: ChatView;
+  chatOpen: boolean;
+  chatThinking: boolean;
+  chatHeaded: boolean;
 }
 
 export const store = createStore<AppState>(() => ({
@@ -41,6 +60,10 @@ export const store = createStore<AppState>(() => ({
   specDirty: false,
   previewVersion: 0,
   configVersion: 0,
+  chat: EMPTY_CHAT,
+  chatOpen: false,
+  chatThinking: false,
+  chatHeaded: false,
 }));
 
 // Re-renders the component only when the selected value changes (compared with Object.is).

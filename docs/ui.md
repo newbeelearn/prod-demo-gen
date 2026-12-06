@@ -29,7 +29,7 @@ Without `ui/dist/`, `/` shows a placeholder page; the API below works either way
 - **Middle, Run & preview:** `run` with its options, `lint`, and the preview of the last run: the video, the lint warnings and every scene with its audio; the time button jumps the video to the scene.
 - **Middle, Settings:** every setting with its description, for this demo (`demo.config.json`) or for all demos (`pdg.config.json`). An empty field is inherited and shows the value in use in grey; only the values you set are written.
 - **Bottom, Output:** the live output of the running job, with Cancel, and the earlier jobs of this session with their result.
-- **Right:** reserved for the chat of phase 2.
+- **Right, Chat:** talk with the model about the open demo (`« Chat` opens it). It reads the scenes and changes narrations, captions and pauses by itself; recording a scene, adding a scene and rendering the video wait for **Run it** or **Don't**. A message written instead counts as Don't. Each tool call shows as one line (✓ done, ✗ failed or not run); click it for the result. While it works, **Stop** cancels the answer and the job it started. **Thinking** lets the model think first (slower; its reasoning is folded above the answer); **Show browser** opens the browser window when it records or renders. The chat is kept per demo in this browser (IndexedDB), so it is still there after a reload; **Export** saves it as a JSON file, **Import** replaces the chat of the open demo with such a file, **Clear** deletes it. Clearing the site data of the browser deletes the chats too.
 
 Changes made outside the interface (your editor, the CLI, git) appear by themselves. While a job runs for a demo, its scenes and spec cannot be edited.
 

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { renderConfigSchema } from '../src/config-docs';
+import { chatExport, describeCall, exportFileName, parseChatExport, parseSse, toolResults, type ChatMessage } from '../ui/src/lib/chat';
 import { duration, goalsFromText, isKebab, sceneChange } from '../ui/src/lib/format';
 import {
   formatValue,
@@ -79,5 +80,36 @@ describe('format helpers', () => {
     expect(sceneChange(before, { ...same, narration: '  ', id: 'start' }).change).toEqual({ rename: 'start', silent: true });
     expect(sceneChange(before, { ...same, id: 'Bad Id' }).error).toMatch(/kebab-case/);
     expect(sceneChange(before, { ...same, offsetMs: '1.5' }).error).toMatch(/offsetMs must be a whole number/);
+  });
+});
+
+describe('chat helpers', () => {
+  it('splits a server-sent event stream into events and keeps the incomplete end', () => {
+    const first = parseSse(': connected\n\nevent: message\ndata: {"a":1}\n\nevent: log\ndata: {"line":');
+    expect(first.events).toEqual([{ event: 'message', data: '{"a":1}' }]);
+    expect(first.rest).toBe('event: log\ndata: {"line":');
+    expect(parseSse(`${first.rest}"x"}\r\n\r\n`).events).toEqual([{ event: 'log', data: '{"line":"x"}' }]);
+  });
+
+  it('says what a tool call does', () => {
+    expect(describeCall({ name: 'run_demo', arguments: '{"draft":true}' })).toBe('Render a quick draft video');
+    expect(describeCall({ name: 'add_scene', arguments: '{"goal":"open export"}' })).toBe('Record a new scene at the end: open export');
+    expect(describeCall({ name: 'reauthor_scene', arguments: '{"scene":"dates","goal":"pick May"}' })).toBe('Record scene dates again in the browser: pick May');
+    expect(describeCall({ name: 'set_pause', arguments: 'not json' })).toBe('Set the pause after ? to ? ms');
+  });
+
+  it('exports and reads a chat file, and refuses other files', () => {
+    const messages: ChatMessage[] = [
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'list_scenes', arguments: '{}' } }] },
+      { role: 'tool', content: '- intro', tool_call_id: 'c1' },
+    ];
+    const file = chatExport('demo-a', messages, [], new Date('2026-12-06T10:20:30Z'));
+    expect(parseChatExport(JSON.stringify(file))).toEqual(file);
+    expect(toolResults(messages).get('c1')).toBe('- intro');
+    expect(exportFileName('demo-a', new Date('2026-12-06T10:20:30Z'))).toBe('demo-a-chat-2026-12-06-10-20-30.json');
+    expect(() => parseChatExport('{')).toThrow('the file is not JSON');
+    expect(() => parseChatExport('{"format":"other"}')).toThrow('not a pdg chat export');
+    expect(() => parseChatExport(JSON.stringify({ ...file, messages: [{ role: 'system', content: 'x' }] }))).toThrow('damaged');
   });
 });

@@ -25,8 +25,26 @@ body { margin: 0; }
 .sidebar { grid-area: side; overflow: auto; padding: 12px; border-right: 1px solid var(--line); background: var(--panel); }
 .main { grid-area: main; overflow: auto; display: flex; flex-direction: column; min-width: 0; }
 .main.empty { padding: 24px; }
-.chat { grid-area: chat; border-left: 1px solid var(--line); background: var(--panel); padding: 8px; width: 90px; }
-.chat.open { width: 320px; }
+.chat { grid-area: chat; border-left: 1px solid var(--line); background: var(--panel); padding: 8px; width: 90px; min-height: 0; }
+.chat.open { width: 380px; display: flex; flex-direction: column; gap: 6px; }
+.chat-head { display: flex; justify-content: space-between; align-items: center; }
+.chat-options { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.chat-options label { display: flex; align-items: center; gap: 4px; margin: 0; white-space: nowrap; }
+.chat-options input[type='checkbox'] { width: auto; margin: 0; }
+.chat-list { flex: 1; overflow: auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 4px 2px; }
+.chat-msg { padding: 6px 10px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-msg.user { align-self: flex-end; max-width: 90%; background: #e8eefc; }
+.chat-msg.assistant { background: var(--bg); border: 1px solid var(--line); }
+.chat-call { font-size: 12px; margin-top: 4px; color: var(--ok); }
+.chat-call.failed { color: var(--danger); }
+.chat-call pre, .chat-reasoning pre, .chat-working pre { white-space: pre-wrap; font-size: 11px; margin: 4px 0 0; padding: 6px; background: #16161a; color: #e6e6ea; border-radius: 4px; max-height: 160px; overflow: auto; }
+.chat-reasoning { font-size: 12px; color: var(--muted); }
+.chat-approval { border: 1px solid var(--accent); border-radius: 8px; padding: 8px 10px; background: #f3f6fd; }
+.chat-pending { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 6px; }
+.chat-pending .row { margin: 0; }
+.chat-error { color: var(--danger); background: #fdecea; padding: 6px 10px; border-radius: 6px; }
+.chat-input { display: flex; gap: 6px; align-items: flex-end; }
+.chat-input textarea { resize: vertical; }
 .joblog { grid-area: log; border-top: 1px solid var(--line); background: var(--panel); }
 .joblog-head { white-space: nowrap; display: flex; gap: 12px; align-items: center; padding: 6px 12px; }
 .joblog-body { padding: 0 12px 8px; }

@@ -1,4 +1,5 @@
 // Types and calls of the pdg ui API (docs/ui.md).
+import { parseSse, type ChatMessage, type SseEvent } from './lib/chat';
 
 export interface DemoSummary {
   name: string;
@@ -88,6 +89,14 @@ export interface PreviewData {
 
 export type Placement = { kind: 'append' } | { kind: 'after'; scene: string } | { kind: 'replace'; scene: string };
 
+export interface ChatBody {
+  demo: string;
+  messages: ChatMessage[];
+  decisions?: Record<string, boolean>;
+  thinking?: 'on' | 'off';
+  headed?: boolean;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly body: Record<string, unknown>;
@@ -111,7 +120,30 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
 
 const enc = encodeURIComponent;
 
+// POST /api/chat answers with server-sent events; fetch reads them as they arrive (EventSource only does GET).
+async function chat(body: ChatBody, onEvent: (event: SseEvent) => void): Promise<void> {
+  const res = await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok || res.body === null) {
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    throw new ApiError(res.status, data);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const parsed = parseSse(buffer + decoder.decode(value, { stream: true }));
+    buffer = parsed.rest;
+    parsed.events.forEach(onEvent);
+  }
+  parseSse(`${buffer}\n\n`).events.forEach(onEvent);
+}
+
 export const api = {
+  health: () => call<{ ok: boolean; root: string }>('GET', '/api/health'),
+  chat,
+  cancelChat: () => call<{ cancelled: boolean }>('POST', '/api/chat/cancel', {}),
   demos: () => call<DemoSummary[]>('GET', '/api/demos'),
   demo: (demo: string) => call<DemoDetail>('GET', `/api/demos/${enc(demo)}`),
   saveSpec: (demo: string, text: string, basedOn: string) =>

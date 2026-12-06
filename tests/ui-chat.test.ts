@@ -98,6 +98,8 @@ describe('chat tools on the server', () => {
     expect(system).toContain('- details: (silent), ai hint "show the details"');
     const shown = await tools().run({ id: 'c', name: 'show_scene', arguments: '{"scene":"intro"}' }, () => undefined);
     expect(shown.split('\n').slice(1)).toEqual(['Recorded steps:', '  1. click button "Go"', '  2. click link "Pages"']);
+    const last = await tools().run({ id: 'c', name: 'show_scene', arguments: '{"scene":"details"}' }, () => undefined);
+    expect(last.split('\n').slice(1)).toEqual(['Recorded steps:', '  (none)']);
     await expect(tools().run({ id: 'c', name: 'show_scene', arguments: '{"scene":"nope"}' }, () => undefined)).rejects.toThrow(
       'scene "nope" not found (scenes: intro, details)',
     );
