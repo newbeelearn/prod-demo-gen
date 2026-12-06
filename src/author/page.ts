@@ -9,6 +9,8 @@ export interface ProbePage {
   options(ref: string): Promise<{ labels: string[] | null; info: string }>;
   act(choice: ActionChoice): Promise<void>;
   settle(ms: number): Promise<void>;
+  // runs statements of a spec (Playwright code using page, expect and demo) in this page
+  run(code: string): Promise<void>;
   close(): Promise<void>;
 }
 

@@ -194,6 +194,7 @@ describe('formatNarrate', () => {
   it('prints warnings, one line per scene and a summary', () => {
     const text = formatNarrate({
       warnings: ['ai.title and ai.description are not set'],
+      caption: false,
       observed: true,
       rows: [
         { id: 'one', status: 'written', reason: 'x', samples: ['We open it.'], attempts: 1, soft: ['starts like the previous narration'], error: null },
@@ -208,5 +209,54 @@ describe('formatNarrate', () => {
     expect(text).toContain('two    skipped   (no ai option)');
     expect(text).toContain('three  failed    boom');
     expect(text).toContain('1 narration written into the spec; review with git diff.');
+  });
+});
+
+describe('narrateDemo with an instruction or a caption', () => {
+  const userTextOf = (client: FnClient): string =>
+    client.requests[0].messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
+
+  it('--instruction rewrites only the given scenes and gives the model the instruction and the current narration', async () => {
+    const { root, spec } = makeRoot();
+    const client = new FnClient(good);
+    const result = await narrateDemo('demo-a', { root, config, regenerate: ['three'], instruction: 'Mention the receipt.', client });
+    expect(result.rows.map((r) => [r.id, r.status])).toEqual([
+      ['one', 'skipped'],
+      ['two', 'skipped'],
+      ['three', 'written'],
+      ['four', 'skipped'],
+    ]);
+    expect(result.rows[0].reason).toBe('not in --regenerate');
+    expect(client.requests).toHaveLength(1);
+    expect(userTextOf(client)).toContain('Extra instructions: The current narration is: "Keep me.". Mention the receipt.');
+    expect(specLine(spec, 'three')).toBe(
+      "  await demo.scene('three', 'In part 1 we use the shop and watch it change.', { ai: 'Pay for the order' });",
+    );
+  });
+
+  it('--caption writes the caption and leaves the narration as it is', async () => {
+    const { root, spec } = makeRoot();
+    const client = new FnClient(good);
+    const result = await narrateDemo('demo-a', { root, config, regenerate: ['three'], caption: true, client });
+    expect(result.caption).toBe(true);
+    expect(result.rows[2]).toMatchObject({ status: 'written', reason: 'caption' });
+    expect(userTextOf(client)).toContain('Write the on-screen caption for this scene, not the spoken narration. The spoken narration is: "Keep me.".');
+    expect(userTextOf(client)).toContain('at most 12 words');
+    expect(specLine(spec, 'three')).toBe(
+      "  await demo.scene('three', 'Keep me.', { caption: 'In part 1 we use the shop and watch it change.', ai: 'Pay for the order' });",
+    );
+    expect(formatNarrate(result)).toContain('1 caption written into the spec');
+  });
+
+  it('--instruction and --caption need --regenerate, and --instruction needs a level above steps', async () => {
+    const { root } = makeRoot();
+    const client = new FnClient(good);
+    await expect(narrateDemo('demo-a', { root, config, caption: true, client })).rejects.toThrow(
+      '--instruction and --caption need --regenerate <ids>',
+    );
+    await expect(
+      narrateDemo('demo-a', { root, config, regenerate: ['one'], instruction: 'Shorter.', level: 'steps', client }),
+    ).rejects.toThrow('--instruction is not used at level steps');
+    expect(client.requests).toHaveLength(0);
   });
 });

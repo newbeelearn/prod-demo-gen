@@ -3,7 +3,9 @@ import * as path from 'node:path';
 import { OpenAiChatClient, type LlmClient } from '../ai/llm';
 import { markerStatement } from '../ast/edits';
 import { outlineSpec } from '../ast/outline';
+import { updateScene } from '../ast/scene-edit';
 import type { OpenPageOptions, ProbePage } from '../author/page';
+import { replayPlan, type ReplayPlan } from '../author/replay';
 import { runGoal, shortMessage, type GoalRun, type VisionMode } from '../author/run';
 import { loadConfig } from '../config-loader';
 import { buildDir } from '../io';
@@ -23,6 +25,7 @@ export interface AuthorOptions {
   loadStorage?: string;
   vision?: VisionMode;
   mode?: StitchOptions['mode'];
+  fresh?: boolean;
   dryRun?: boolean;
   interactive?: boolean;
   choose?: StitchOptions['choose'];
@@ -46,6 +49,7 @@ export interface AuthorResult {
   url: string;
   goals: GoalSummary[];
   notRun: string[];
+  replayed: number;
   recordedFile: string | null;
   detailsFile: string;
   stitched: StitchStageResult | null;
@@ -68,10 +72,10 @@ export function sceneIdFor(goal: string, used: Set<string>, n: number): string {
   return id;
 }
 
-export function authorCodegenText(url: string, runs: { id: string; run: GoalRun }[]): string {
+export function authorCodegenText(url: string, runs: { id: string; run: GoalRun }[], markers = true): string {
   const body: string[] = [];
   for (const { id, run } of runs) {
-    body.push(`  ${markerStatement({ insertBefore: 0, id, ai: run.goal })}`);
+    if (markers) body.push(`  ${markerStatement({ insertBefore: 0, id, ai: run.goal })}`);
     for (const statement of run.statements) body.push(`  ${statement}`);
     for (const statement of run.noEffect) body.push(`  // no visible effect, left out: ${statement}`);
     if (run.stopped !== 'done') body.push(`  // goal not reached (${run.stopped}): ${run.goal}`);
@@ -89,6 +93,10 @@ export function authorCodegenText(url: string, runs: { id: string; run: GoalRun 
 
 export async function authorDemo(demo: string, opts: AuthorOptions): Promise<AuthorResult> {
   if (opts.goals.length === 0) throw new Error('give at least one goal (--goal "..." or --goals-file <file>)');
+  const replace = opts.mode?.kind === 'replace' ? opts.mode.scene : null;
+  if (replace !== null && opts.goals.length !== 1) {
+    throw new Error(`--replace ${replace} takes exactly one goal (given ${opts.goals.length})`);
+  }
   const root = opts.root ?? process.cwd();
   const spec = specFile(demo, root);
   let created = false;
@@ -108,6 +116,11 @@ export async function authorDemo(demo: string, opts: AuthorOptions): Promise<Aut
   if (config.ai.title) product.push(`Product: ${config.ai.title}`);
   if (config.ai.description) product.push(`About: ${config.ai.description}`);
 
+  const replay: ReplayPlan | null =
+    opts.mode !== undefined && opts.fresh !== true && !created
+      ? replayPlan(fs.readFileSync(spec, 'utf8'), spec, opts.mode)
+      : null;
+
   const used = new Set(outlineSpec(spec).items.map((item) => item.markerId).filter((id): id is string => id !== null));
   const dir = buildDir(demo, root);
   const open =
@@ -121,6 +134,18 @@ export async function authorDemo(demo: string, opts: AuthorOptions): Promise<Aut
     settleMs: author.settleMs,
     imageQuality: author.imageQuality,
   });
+
+  if (replay !== null && replay.statements > 0) {
+    try {
+      await page.run(replay.code);
+    } catch (e) {
+      await page.close();
+      throw new Error(
+        `could not bring the browser to ${replay.point}: ${shortMessage(e)}\n` +
+          'the spec statements before that point are replayed in a fresh browser; statements that use variables from outside the test cannot run there. Give --fresh to start from the URL instead.',
+      );
+    }
+  }
 
   const client = opts.client ?? new OpenAiChatClient(settings);
   const runs: { id: string; run: GoalRun }[] = [];
@@ -184,7 +209,7 @@ export async function authorDemo(demo: string, opts: AuthorOptions): Promise<Aut
   let stitched: StitchStageResult | null = null;
   if (total > 0) {
     recordedFile = recordedFileOf(demo, root);
-    fs.writeFileSync(recordedFile, authorCodegenText(url, runs));
+    fs.writeFileSync(recordedFile, authorCodegenText(url, runs, replace === null));
     stitched = await stitchDemo(demo, {
       root,
       file: recordedFile,
@@ -193,13 +218,17 @@ export async function authorDemo(demo: string, opts: AuthorOptions): Promise<Aut
       interactive: opts.interactive,
       choose: opts.choose,
     });
+    if (replace !== null && !stitched.dryRun && !stitched.cancelled) updateScene(spec, replace, { ai: runs[0].run.goal });
   }
-  return { demo, created, url, goals, notRun, recordedFile, detailsFile, stitched };
+  return { demo, created, url, goals, notRun, replayed: replay?.statements ?? 0, recordedFile, detailsFile, stitched };
 }
 
 export function formatAuthor(result: AuthorResult): string {
   const lines: string[] = [];
   if (result.created) lines.push(`created demos/${result.demo}/ (bare spec)`);
+  if (result.replayed > 0) {
+    lines.push(`replayed ${result.replayed} spec statement${result.replayed === 1 ? '' : 's'} before the first goal`);
+  }
   result.goals.forEach((g, i) => {
     const ok = g.stopped === 'done';
     lines.push(

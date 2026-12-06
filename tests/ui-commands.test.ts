@@ -18,6 +18,19 @@ describe('jobRequest', () => {
     expect(jobRequest('lint', { demo: 'd' })).toEqual({ command: 'lint', demo: 'd', argv: ['lint', 'd'] });
   });
 
+  it('passes the scene-level options of author and narrate', () => {
+    expect(
+      jobRequest('author', { demo: 'd', goals: ['pick a date'], placement: { kind: 'replace', scene: 'dates' }, fresh: true }).argv,
+    ).toEqual(['author', 'd', '--goal=pick a date', '--replace=dates', '--fresh']);
+    expect(jobRequest('narrate', { demo: 'd', regenerate: ['a'], instruction: '-shorter', caption: true }).argv).toEqual([
+      'narrate',
+      'd',
+      '--regenerate=a',
+      '--instruction=-shorter',
+      '--caption',
+    ]);
+  });
+
   it('refuses unknown commands, unknown options and bad values', () => {
     expect(() => jobRequest('doctor', {})).toThrow(/unknown command "doctor"/);
     expect(() => jobRequest('run', { demo: 'd', shell: 'rm' })).toThrow(/run: .*Unrecognized key/);

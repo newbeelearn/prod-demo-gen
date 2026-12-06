@@ -1,16 +1,18 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { LEVELS, assembleBrief, configWarnings, type Level } from '../ai/brief';
+import { LEVELS, assembleBrief, configWarnings, type Brief, type Level } from '../ai/brief';
 import { OpenAiChatClient, type LlmClient } from '../ai/llm';
 import { generateNarration, observeFacts } from '../ai/narration';
 import { buildNarrationMessages } from '../ai/prompt';
 import { loadDemoEvidence } from '../ai/scenes';
 import { setNarrations } from '../ast/narration-edit';
+import { updateScene } from '../ast/scene-edit';
 import { loadConfig } from '../config-loader';
 import { buildDir, readJson } from '../io';
 import { specFile } from '../project';
 import { ObserveFileSchema, type Config } from '../schemas/index';
+import { DEFAULT_STYLES } from '../schemas/prompt-defaults';
 import { specHashOf } from '../spec-hash';
 import { observeStage } from './observe';
 
@@ -22,6 +24,8 @@ export interface NarrateOptions {
   samples?: number;
   regenerate?: string[];
   rewrite?: boolean;
+  instruction?: string;
+  caption?: boolean;
   thinking?: number;
   client?: LlmClient;
   visionClient?: LlmClient;
@@ -43,6 +47,7 @@ export interface NarrateRow {
 
 export interface NarrateResult {
   rows: NarrateRow[];
+  caption: boolean;
   observed: boolean;
   warnings: string[];
 }
@@ -58,6 +63,33 @@ export function thinkingSettings(settings: Config['ai']['narration'], tokens: nu
     timeoutMs: Math.max(settings.timeoutMs, 600_000),
     extra: { ...extra, chat_template_kwargs: { ...kwargs, enable_thinking: true } },
   };
+}
+
+// The brief for one regenerated scene: the instruction and, for a caption, the caption style and length.
+export function steerBrief(
+  config: Config,
+  brief: Brief,
+  current: string | null,
+  opts: { instruction?: string; caption?: boolean },
+): Brief {
+  const extra: string[] = [];
+  const instructions = brief.ai?.instructions;
+  if (instructions !== undefined) extra.push(instructions);
+  if (opts.caption === true) {
+    extra.push('Write the on-screen caption for this scene, not the spoken narration.');
+    if (current !== null) extra.push(`The spoken narration is: "${current}".`);
+  } else if (opts.instruction !== undefined && current !== null) {
+    extra.push(`The current narration is: "${current}".`);
+  }
+  if (opts.instruction !== undefined) extra.push(opts.instruction.trim());
+  const next: Brief = { ...brief, ai: { ...(brief.ai ?? {}), instructions: extra.join(' ') } };
+  if (opts.caption === true) {
+    const entry = config.ai.styles.caption;
+    next.style = typeof entry === 'string' ? entry : entry !== undefined ? entry.text : DEFAULT_STYLES.caption;
+    next.minChars = 10;
+    next.maxChars = config.captions.maxCharsPerLine * config.captions.maxLines;
+  }
+  return next;
 }
 
 function observationIsCurrent(dir: string, spec: string): boolean {
@@ -78,6 +110,15 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
   const spec = specFile(demo, root);
   if (!fs.existsSync(spec)) throw new Error(`spec not found: ${spec}`);
   const dir = buildDir(demo, root);
+  const caption = opts.caption === true;
+  const steered = caption || opts.instruction !== undefined;
+  if (steered && (opts.regenerate ?? []).length === 0) {
+    throw new Error('--instruction and --caption need --regenerate <ids> (the scenes to write)');
+  }
+  if (opts.instruction !== undefined && opts.instruction.trim() === '') throw new Error('--instruction is empty');
+  if (opts.instruction !== undefined && level === 'steps') {
+    throw new Error('--instruction is not used at level steps; use --level hint or higher');
+  }
   const samples = opts.samples ?? 1;
   const dryRun = opts.dryRun === true || samples > 1;
   const log = opts.log ?? ((): void => {});
@@ -110,6 +151,7 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
 
   const rows: NarrateRow[] = [];
   const toWrite: { id: string; narration: string }[] = [];
+  const captions: { id: string; caption: string }[] = [];
   const previous: { id: string; narration: string }[] = [];
 
   for (let i = 0; i < scenes.length; i++) {
@@ -117,13 +159,13 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
     const existing = scene.reference;
     const empty = existing === null || /^todo\b/i.test(existing);
     const forced = regenerate.has(scene.id);
-    const rewrite = opts.rewrite === true && !empty;
-    if (!forced && !rewrite && !(scene.ai !== null && empty)) {
+    const rewrite = opts.rewrite === true && !empty && !steered;
+    if (!forced && (steered || (!rewrite && !(scene.ai !== null && empty)))) {
       if (!empty && existing !== null) previous.push({ id: scene.id, narration: existing });
       rows.push({
         id: scene.id,
         status: 'skipped',
-        reason: scene.ai === null ? 'no ai option' : 'already has narration',
+        reason: steered ? 'not in --regenerate' : scene.ai === null ? 'no ai option' : 'already has narration',
         samples: [],
         attempts: 0,
         soft: [],
@@ -131,12 +173,13 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
       });
       continue;
     }
-    const reason = forced ? 'regenerate' : rewrite ? 'rewrite' : 'no narration yet';
+    const reason = caption ? 'caption' : forced ? 'regenerate' : rewrite ? 'rewrite' : 'no narration yet';
 
     try {
       const evidence =
         rewrite && scene.ai === null && existing !== null ? { ...scene, ai: { hint: existing } } : scene;
-      const brief = assembleBrief(config, evidence, i, scenes.length, previous);
+      const assembled = assembleBrief(config, evidence, i, scenes.length, previous);
+      const brief = forced && steered ? steerBrief(config, assembled, empty ? null : existing, opts) : assembled;
       if (level === 'images' && scene.images === null) throw new Error('no screenshots for this scene');
       if (level === 'facts') {
         if (scene.images === null) throw new Error('no screenshots for this scene');
@@ -173,6 +216,8 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
             model: settings.model,
             promptHash,
             narration: r.narration,
+            target: caption ? 'caption' : 'narration',
+            instruction: opts.instruction ?? null,
             attempts: r.attempts,
             soft: r.soft,
             thinking: opts.thinking !== undefined,
@@ -181,8 +226,13 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
           }) + '\n',
         );
       });
-      previous.push({ id: scene.id, narration: first.narration });
-      if (!dryRun) toWrite.push({ id: scene.id, narration: first.narration });
+      if (caption) {
+        if (!empty && existing !== null) previous.push({ id: scene.id, narration: existing });
+        if (!dryRun) captions.push({ id: scene.id, caption: first.narration });
+      } else {
+        previous.push({ id: scene.id, narration: first.narration });
+        if (!dryRun) toWrite.push({ id: scene.id, narration: first.narration });
+      }
       rows.push({
         id: scene.id,
         status: samples > 1 ? 'sampled' : dryRun ? 'dry-run' : 'written',
@@ -207,7 +257,8 @@ export async function narrateDemo(demo: string, opts: NarrateOptions = {}): Prom
   }
 
   if (toWrite.length > 0) setNarrations(spec, toWrite);
-  return { rows, observed, warnings: configWarnings(config) };
+  for (const c of captions) updateScene(spec, c.id, { caption: c.caption });
+  return { rows, caption, observed, warnings: configWarnings(config) };
 }
 
 export function formatNarrate(result: NarrateResult, opts: { showReasoning?: boolean } = {}): string {
@@ -237,7 +288,8 @@ export function formatNarrate(result: NarrateResult, opts: { showReasoning?: boo
   }
   const written = result.rows.filter((r) => r.status === 'written').length;
   if (written > 0) {
-    lines.push('', `${written} narration${written === 1 ? '' : 's'} written into the spec; review with git diff.`);
+    const what = result.caption ? 'caption' : 'narration';
+    lines.push('', `${written} ${what}${written === 1 ? '' : 's'} written into the spec; review with git diff.`);
   }
   return lines.join('\n');
 }

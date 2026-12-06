@@ -25,6 +25,7 @@ class ScriptedClient implements LlmClient {
 
 class FakePage implements ProbePage {
   acts: ActionChoice[] = [];
+  ran: string[] = [];
   closed = false;
   private index = 0;
   constructor(private snapshots: string[]) {}
@@ -51,6 +52,9 @@ class FakePage implements ProbePage {
     this.index++;
   }
   async settle(): Promise<void> {}
+  async run(code: string): Promise<void> {
+    this.ran.push(code);
+  }
   async close(): Promise<void> {
     this.closed = true;
   }
@@ -255,5 +259,83 @@ describe('readGoals', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-goals-')), 'goals.txt');
     fs.writeFileSync(file, '# the tour\nopen the date menu\n\n  filter the pages by the word tool  \r\n# last\n');
     expect(readGoals(file)).toEqual(['open the date menu', 'filter the pages by the word tool']);
+  });
+});
+
+describe('authorDemo in place', () => {
+  const EXISTING = [
+    "import { test, expect } from '../../src/demo-fixture';",
+    '',
+    "test('t', async ({ page, demo }) => {",
+    '  await page.goto("http://app.test/");',
+    "  await demo.scene('open', 'We open it.');",
+    "  await page.getByRole('button', { name: 'Open' }).click();",
+    "  await demo.scene('dates', 'We pick a date.', { ai: 'old goal' });",
+    "  await page.getByRole('button', { name: 'Old' }).click();",
+    '  await demo.end();',
+    '});',
+    '',
+  ].join('\n');
+  const OPEN = "await page.getByRole('button', { name: 'Open' }).click();";
+
+  it('--replace replays the spec to the start of the scene, keeps its marker and narration and sets the goal as its ai hint', async () => {
+    const root = makeRoot(EXISTING);
+    const page = new FakePage([S0, S1]);
+    const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
+    const result = await authorDemo('demo-a', { root, goals: [GOAL1], mode: { kind: 'replace', scene: 'dates' }, ...base(page, client) });
+    expect(page.ran).toEqual([`await demo.scene('open', 'We open it.');\n${OPEN}`]);
+    expect(result.replayed).toBe(2);
+    const spec = specOf(root);
+    expect(spec).toContain("  await demo.scene('dates', 'We pick a date.', { ai: 'open the date menu' });");
+    expect(spec).toContain("  await page.getByRole('button', { name: 'Last 30 Days' }).click();");
+    expect(spec).not.toContain("name: 'Old'");
+    expect(spec.match(/demo\.scene\(/g)).toHaveLength(2);
+    expect(formatAuthor(result)).toContain('replayed 2 spec statements before the first goal');
+  });
+
+  it('--replace takes exactly one goal and the browser is not opened otherwise', async () => {
+    const root = makeRoot(EXISTING);
+    let opened = false;
+    const page = new FakePage([S0]);
+    await expect(
+      authorDemo('demo-a', {
+        root,
+        goals: [GOAL1, GOAL2],
+        mode: { kind: 'replace', scene: 'dates' },
+        ...base(page, new ScriptedClient([])),
+        openPage: async () => {
+          opened = true;
+          return page;
+        },
+      }),
+    ).rejects.toThrow('--replace dates takes exactly one goal (given 2)');
+    expect(opened).toBe(false);
+  });
+
+  it('--after replays to the end of the scene; --fresh starts from the URL', async () => {
+    const root = makeRoot(EXISTING);
+    const page = new FakePage([S0, S1]);
+    const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
+    await authorDemo('demo-a', { root, goals: [GOAL1], mode: { kind: 'after', scene: 'open' }, dryRun: true, ...base(page, client) });
+    expect(page.ran).toEqual([`await demo.scene('open', 'We open it.');\n${OPEN}`]);
+
+    const fresh = new FakePage([S0, S1]);
+    const client2 = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
+    const result = await authorDemo('demo-a', { root, goals: [GOAL1], mode: { kind: 'append' }, fresh: true, dryRun: true, ...base(fresh, client2) });
+    expect(fresh.ran).toEqual([]);
+    expect(result.replayed).toBe(0);
+  });
+
+  it('a replay that fails closes the browser, leaves the spec as it is and suggests --fresh', async () => {
+    const root = makeRoot(EXISTING);
+    const page = new FakePage([S0]);
+    page.run = async (): Promise<void> => {
+      throw new ReferenceError('pageUrl is not defined');
+    };
+    await expect(
+      authorDemo('demo-a', { root, goals: [GOAL1], mode: { kind: 'append' }, ...base(page, new ScriptedClient([])) }),
+    ).rejects.toThrow('could not bring the browser to the end of the demo: pageUrl is not defined');
+    expect(page.closed).toBe(true);
+    expect(specOf(root)).toBe(EXISTING);
   });
 });

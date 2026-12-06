@@ -23,6 +23,7 @@ class ScriptedClient implements LlmClient {
 
 class FakePage implements ProbePage {
   acts: ActionChoice[] = [];
+  ran: string[] = [];
   closed = false;
   private index = 0;
   private attempts = 0;
@@ -57,6 +58,9 @@ class FakePage implements ProbePage {
     this.index++;
   }
   async settle(): Promise<void> {}
+  async run(code: string): Promise<void> {
+    this.ran.push(code);
+  }
   async close(): Promise<void> {
     this.closed = true;
   }

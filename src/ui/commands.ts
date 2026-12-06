@@ -40,6 +40,8 @@ const Jobs = {
       samples: Count.optional(),
       regenerate: z.array(Name).optional(),
       rewrite: z.boolean().optional(),
+      instruction: Text.optional(),
+      caption: z.boolean().optional(),
     })
     .strict(),
   stitch: z.object({ demo: Name, placement: Placement.optional(), dryRun: z.boolean().optional() }).strict(),
@@ -64,6 +66,7 @@ const Jobs = {
       headed: z.boolean().optional(),
       loadStorage: Text.optional(),
       placement: Placement.optional(),
+      fresh: z.boolean().optional(),
       dryRun: z.boolean().optional(),
       narrate: z.boolean().optional(),
     })
@@ -122,7 +125,7 @@ export function jobRequest(command: string, options: unknown): JobRequest {
       argv = ['propose', demo, ...flag(o.apply, '--apply'), ...flag(o.dryRun, '--dry-run')];
       break;
     case 'narrate':
-      argv = ['narrate', demo, ...value(o.level, '--level'), ...flag(o.dryRun, '--dry-run'), ...value(o.samples, '--samples'), ...(o.regenerate !== undefined && o.regenerate.length > 0 ? value(o.regenerate.join(','), '--regenerate') : []), ...flag(o.rewrite, '--rewrite')];
+      argv = ['narrate', demo, ...value(o.level, '--level'), ...flag(o.dryRun, '--dry-run'), ...value(o.samples, '--samples'), ...(o.regenerate !== undefined && o.regenerate.length > 0 ? value(o.regenerate.join(','), '--regenerate') : []), ...flag(o.rewrite, '--rewrite'), ...value(o.instruction, '--instruction'), ...flag(o.caption, '--caption')];
       break;
     case 'stitch':
       argv = ['stitch', demo, ...placementFlags(o.placement), ...flag(o.dryRun, '--dry-run')];
@@ -131,7 +134,7 @@ export function jobRequest(command: string, options: unknown): JobRequest {
       argv = ['codegen', demo, ...value(o.url, '--url'), ...placementFlags(o.placement), ...flag(o.noStitch, '--no-stitch'), ...flag(o.dryRun, '--dry-run'), ...value(o.loadStorage, '--load-storage'), ...value(o.saveStorage, '--save-storage')];
       break;
     case 'author':
-      argv = ['author', demo, ...value(o.url, '--url'), ...(o.goals as string[]).flatMap((g) => value(g, '--goal')), ...value(o.steps, '--steps'), ...value(o.vision, '--vision'), ...flag(o.headed, '--headed'), ...value(o.loadStorage, '--load-storage'), ...placementFlags(o.placement), ...flag(o.dryRun, '--dry-run'), ...flag(o.narrate, '--narrate')];
+      argv = ['author', demo, ...value(o.url, '--url'), ...(o.goals as string[]).flatMap((g) => value(g, '--goal')), ...value(o.steps, '--steps'), ...value(o.vision, '--vision'), ...flag(o.headed, '--headed'), ...value(o.loadStorage, '--load-storage'), ...placementFlags(o.placement), ...flag(o.fresh, '--fresh'), ...flag(o.dryRun, '--dry-run'), ...flag(o.narrate, '--narrate')];
       break;
   }
   return { command: command as JobCommand, demo, argv };

@@ -135,11 +135,17 @@ node bin/pdg.js narrate <demo> --dry-run             # print only
 node bin/pdg.js narrate <demo> --samples 3           # three alternatives per scene, writes nothing
 node bin/pdg.js narrate <demo> --regenerate a,b      # also (re)write these scenes
 node bin/pdg.js narrate <demo> --level hint          # evidence level (default: ai.level)
+node bin/pdg.js narrate <demo> --regenerate a --instruction "shorter, mention the export button"
+node bin/pdg.js narrate <demo> --regenerate a --caption   # write the caption only
 ```
 
 A scene is filled in when it has an `ai` option and its narration is missing, `null` or starts with `TODO`. The demo is observed first when `observe.json` is missing or older than the spec. Only the narration argument of the marker is replaced (or inserted after the id); caption, `tts`, `padMs`, the `ai` option and all other statements stay untouched. Scenes are processed in order and see the previous narrations. A scene that fails the checks is left unchanged and reported.
 
 More options: `--rewrite` also rewrites scenes that already have a narration, using it as the hint (scenes with an `ai` option keep their hint), so short manual narrations can be upgraded without annotating every scene. `pdg run <demo> --narrate` runs `narrate` first and then the whole pipeline.
+
+`--instruction <text>` (with `--regenerate`) says what to change. Only the scenes in `--regenerate` are written; the model gets the instruction and the current narration as extra instructions, after the scene's own `ai.instructions`. It needs a level above `steps`, because the prompt has no extra instructions at that level.
+
+`--caption` (with `--regenerate`) writes a short on-screen caption into the marker's `caption` option instead of the narration, so the text on screen can differ from the audio. The narration, `tts` and the audio stay as they are. The caption uses the `caption` style (`ai.styles.caption`, or the built-in "One short sentence of at most 12 words ..."), at least 10 and at most `captions.maxCharsPerLine` x `captions.maxLines` characters (84 by default), and the model gets the spoken narration. `--instruction` can be added.
 
 ## pdg propose
 
@@ -162,6 +168,19 @@ node bin/pdg.js author <demo> --goals-file goals.txt --narrate
 ```
 
 The model operates the page for each goal (the same engine as `pdg author-probe`, see below), the goals run one after the other in one browser session, and every goal becomes a scene: `await demo.scene('<id>', null, { ai: '<the goal>' });` followed by the statements that had an effect. The recording is written to `.build/<demo>/codegen.ts` and stitched into the spec like `pdg codegen` does (a missing demo is created as a bare demo and needs `--url`; for a spec that already has statements give `--append`, `--after <scene>` or `--replace <scene>`, or the terminal asks; `--dry-run` records without changing the spec; the old spec is saved to `.build/<demo>/spec.before-stitch.ts`). The first goal that is not reached stops the run (the page is then in an unknown state); what it did before is kept, with a comment `// goal not reached (...)` in the recorded file. Steps that changed nothing are left out of the spec and shown as comments in the recorded file. The goals are the hints of the scenes, so `pdg narrate <demo>` (or `--narrate`) writes the narrations next. Details are in `.build/<demo>/author.json`. The model decides when a goal is done: say in the goal what the end state is (for example "from September 1 to September 30"), and look at the result before you make the video.
+
+### Changing one scene in place
+
+```
+node bin/pdg.js author <demo> --replace <scene> --goal "pick September 2026 in the date menu"
+node bin/pdg.js author <demo> --after <scene> --goal "open the export menu"
+```
+
+With `--append`, `--after <scene>` or `--replace <scene>` the browser is first brought to that point: the spec statements before it are run in the new browser (the first `page.goto` is left out, because the browser already opens the start URL; `demo.scene`, `demo.wait` and `demo.end` do nothing there). `--replace` runs up to the scene's marker, `--after` up to the end of the scene, `--append` up to `demo.end()`. Then the goals run from there. The output says how many statements were replayed. `--fresh` skips the replay and starts from the URL, as before.
+
+`--replace <scene>` takes exactly one goal. The scene keeps its marker, id, narration and caption; its statements are replaced by the new ones and its `ai` hint becomes the goal. Rewrite the narration afterwards with `pdg narrate <demo> --regenerate <scene>`.
+
+The replay runs the statements as plain JavaScript in one function, with `page`, `expect` and `demo` defined (TypeScript types are taken out on Node 22.13 or newer). A statement that uses a variable defined outside the test (for example a URL built at the top of the file) cannot run there; the error says "could not bring the browser to ..." and names the failure. Use `--fresh` then, or move the value into the test.
 
 ## pdg author-probe (experiment)
 

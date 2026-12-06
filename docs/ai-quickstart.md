@@ -40,6 +40,7 @@ pdg author gsc-demo --url http://localhost:8000/tools/gsc-insight/app/index.html
 or `--goals-file goals.txt` (one goal per line; empty lines and lines starting with `#` are ignored).
 
 - A demo that does not exist is created as a bare demo (`--url` needed); a spec that already has statements needs `--append`, `--after <scene>` or `--replace <scene>` (or the terminal asks). The old spec is saved to `.build/<demo>/spec.before-stitch.ts`. `--dry-run` records without changing the spec.
+- With `--append`, `--after` or `--replace` the spec is first replayed up to that point, so the goals start where the new steps go. `--replace <scene> --goal "..."` re-records one scene in place (one goal). `--fresh` starts from the URL instead.
 - The goals run in one browser session, in order. The first goal that is not reached stops the run; what it did is kept with a comment in `.build/<demo>/codegen.ts`.
 - **Write the end state into the goal** ("from September 1 to September 30"). The model decides itself when a goal is done, and it can be wrong.
 - Logged-in pages: save a storage state with `pdg codegen <demo> --save-storage auth.json` once, then `--load-storage auth.json`. The tool never types passwords.
@@ -62,6 +63,7 @@ pdg run <demo> --draft                  # quick draft; then pdg run <demo> for t
 ```
 
 - `pdg narrate <demo> --rewrite` rewrites scenes that already have a narration, using the old text as the hint.
+- `pdg narrate <demo> --regenerate <scene> --instruction "shorter"` rewrites one scene with an instruction; add `--caption` to write only the on-screen caption.
 - `pdg run <demo> --narrate` narrates first, then runs the pipeline.
 - To change the narration of one scene, edit it in the spec; `pdg run` then re-runs only what depends on it.
 

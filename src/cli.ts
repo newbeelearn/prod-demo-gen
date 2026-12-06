@@ -355,6 +355,8 @@ program
   .option('--samples <n>', 'print n alternative narrations per scene and write nothing', '1')
   .option('--regenerate <ids>', 'also (re)write these scenes, comma separated')
   .option('--rewrite', 'also rewrite scenes that already have a narration, using it as the hint')
+  .option('--instruction <text>', 'with --regenerate: what to change, for example "shorter, mention the export button" (the current narration is given to the model)')
+  .option('--caption', 'with --regenerate: write a short on-screen caption instead; the narration and the audio stay as they are')
   .option('--show-reasoning', 'print the reasoning of the model (only when it thinks)')
   .option('--thinking [tokens]', 'let the model think in this run (answer limit in tokens, default 8192) and show its reasoning; slow')
   .action(
@@ -366,6 +368,8 @@ program
         samples: string;
         regenerate?: string;
         rewrite?: boolean;
+        instruction?: string;
+        caption?: boolean;
         showReasoning?: boolean;
         thinking?: string | boolean;
       },
@@ -384,6 +388,8 @@ program
         samples,
         regenerate: options.regenerate === undefined ? [] : options.regenerate.split(',').map((s) => s.trim()),
 	rewrite: options.rewrite,
+        instruction: options.instruction,
+        caption: options.caption,
         thinking: thinkingTokens,
         log: (line) => console.error(line),
       });
@@ -542,7 +548,8 @@ program
   .option('--load-storage <file>', 'start logged in with a storage state file')
   .option('--append', 'insert before demo.end()')
   .option('--after <scene>', 'insert at the end of that scene')
-  .option('--replace <scene>', 'replace the statements of that scene')
+  .option('--replace <scene>', 'replace the statements of that scene (takes exactly one goal; the goal becomes the scene\'s ai hint)')
+  .option('--fresh', 'start from the URL; without it --append, --after and --replace first replay the spec up to that point')
   .option('--dry-run', 'record the steps but do not change the spec')
   .option('--narrate', 'run pdg narrate afterwards (writes narrations for the new scenes)')
   .action(
@@ -559,6 +566,7 @@ program
         append?: boolean;
         after?: string;
         replace?: string;
+        fresh?: boolean;
         dryRun?: boolean;
         narrate?: boolean;
       },
@@ -577,6 +585,7 @@ program
         headed: options.headed,
         loadStorage: options.loadStorage,
         mode: stitchModeFromFlags(options),
+        fresh: options.fresh,
         dryRun: options.dryRun,
       });
       setResult({ author: result, narrate: null });

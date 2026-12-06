@@ -1,4 +1,4 @@
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import type { ActionChoice } from './statement';
 import type { OpenPageOptions, ProbePage } from './page';
 
@@ -62,6 +62,14 @@ export async function openPlaywrightPage(url: string, opts: OpenPageOptions): Pr
       else await locator.check({ timeout: 5000 });
     },
     settle,
+    run: async (code: string): Promise<void> => {
+      const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
+        ...args: string[]
+      ) => (...values: unknown[]) => Promise<void>;
+      const demo = { scene: async (): Promise<void> => undefined, wait: async (): Promise<void> => undefined, end: async (): Promise<void> => undefined };
+      await new AsyncFunction('page', 'expect', 'demo', code)(page, expect, demo);
+      await settle(opts.settleMs);
+    },
     close: async (): Promise<void> => {
       await browser.close();
     },

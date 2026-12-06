@@ -69,10 +69,10 @@ While a job runs for a demo, `PUT .../spec` and `POST .../scenes/...` for that d
 | `run` | `from`, `to`, `force`, `mock`, `draft`, `headed`, `narrate` |
 | `lint`, `preview` | |
 | `propose` | `apply`, `dryRun` |
-| `narrate` | `level`, `dryRun`, `samples`, `regenerate` (list of scene ids), `rewrite` |
+| `narrate` | `level`, `dryRun`, `samples`, `regenerate` (list of scene ids), `rewrite`, `instruction`, `caption` |
 | `stitch` | `placement`, `dryRun` |
 | `codegen` | `url`, `placement`, `noStitch`, `dryRun`, `loadStorage`, `saveStorage` |
-| `author` | `url`, `goals` (list, at least one), `steps`, `vision`, `headed`, `loadStorage`, `placement`, `dryRun`, `narrate` |
+| `author` | `url`, `goals` (list, at least one), `steps`, `vision`, `headed`, `loadStorage`, `placement`, `fresh`, `dryRun`, `narrate` |
 
 `codegen` and `author --headed` open a browser window on your desktop, as from the terminal. A command never asks a question: when the spec already has statements, `stitch`, `codegen` and `author` need a `placement`.
 
