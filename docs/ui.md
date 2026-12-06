@@ -54,6 +54,8 @@ All answers are JSON. An error is `{ "error": "<message>" }` with status 400 (ba
 | `GET /api/jobs/<id>/events` | | server-sent events: `line` (one output line; the earlier lines first), then `end` (the job) |
 | `POST /api/jobs/<id>/cancel` | `{}` | `{ cancelled }`; the command and every program it started are stopped |
 | `GET /api/watch` | | server-sent events: `change` `{ kind: "spec" \| "config", demo }` when a file changes on disk, `job` when a job starts or ends |
+| `POST /api/chat` | `{ demo, messages, decisions?, thinking?, headed?, role? }` | server-sent events in the answer (see "Chat" below); 400 for a bad body, 409 while another chat answer runs |
+| `POST /api/chat/cancel` | `{}` | `{ cancelled }`; stops the running chat answer and the job it started |
 
 A job is `{ id, command, demo, argv, state, startedAt, endedAt, exitCode, result, error }`; `state` is `running`, `done`, `failed` or `cancelled`; `result` is what the command wrote to `PDG_RESULT` (see `docs/runbook.md`).
 
@@ -83,3 +85,31 @@ curl -s -X POST -H 'content-type: application/json' \
   -d '{"command":"run","options":{"demo":"my-demo","draft":true}}' http://127.0.0.1:4321/api/jobs
 curl -sN http://127.0.0.1:4321/api/jobs/<id>/events
 ```
+
+## Chat
+
+The chat (phase 2) lets the model change one demo through the tools in `src/ai/chat-tools.ts`. The server keeps no conversation: the client sends the whole history with every request and stores the new messages it gets back.
+
+Body of `POST /api/chat`:
+
+- `demo`: the demo the chat works on.
+- `messages`: the conversation, oldest first. A message is `{ role: "user", content }`, `{ role: "assistant", content, tool_calls?, reasoning? }` or `{ role: "tool", content, tool_call_id }`, as the events delivered them. The last message is a user message, or the assistant message whose actions wait for a decision.
+- `decisions`: `{ "<tool call id>": true | false }` for the actions that wait for approval.
+- `thinking`: `off` (default), `on` or `config` (as set in `chat_template_kwargs` of the settings).
+- `headed`: `true` shows the browser window when a tool records steps or renders the video.
+- `role`: `narration` (default) or `implementer`: which model settings (`ai.narration` or `ai.implementer`) the chat uses.
+
+The answer is a stream of server-sent events:
+
+| event | data |
+|---|---|
+| `message` | `{ message }`: a new assistant or tool message; append it to the history |
+| `tool` | `{ id, name }`: a tool call starts |
+| `log` | `{ id, line }`: an output line of the job a tool call started |
+| `end` | `{ state, pending, error }`: `state` is `done`, `needs-approval`, `cancelled` or `failed`; `pending` lists the calls `[{ id, name, arguments }]` that wait for approval |
+
+How a turn runs: the server sends the history to the model, with a system prompt that names the product and lists the current scenes. When the model calls tools, the server runs them and sends the results back to the model, until the model answers in text (at most 8 rounds). Reads (`list_scenes`, `show_scene`) run in the server; `set_narration`, `set_caption`, `set_pause` and `remove_scene` run `pdg scene`; `rewrite_narration` and `write_caption` run `pdg narrate --regenerate <scene> --instruction ...` (with `--caption` for the caption) as a job.
+
+`reauthor_scene` (`pdg author --replace <scene>`), `add_scene` (`pdg author --after <scene>` or `--append`) and `run_demo` (`pdg run`, with `--draft` when asked) take minutes and open a browser, so the turn ends with `needs-approval` instead. The client shows the pending calls and sends the same history again with `decisions`. Approved calls run as jobs, refused ones get the answer "Not run: the user declined this action.", and the model continues. A user message sent instead of a decision counts as a refusal. Jobs started by the chat show in `GET /api/jobs` like any other job; while another job runs, a tool that needs a job answers with an error that the model reads.
+
+A tool that fails (unknown scene, bad arguments, a failed job) does not end the turn: the model gets the error as the tool result and can try again or ask. One chat answer runs at a time. `POST /api/chat/cancel`, or closing the connection, stops it; a tool call that was running gets the answer "Stopped: the user cancelled the chat.".

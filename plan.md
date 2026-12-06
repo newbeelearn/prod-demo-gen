@@ -1,1443 +1,1053 @@
-# prd-demo-gen — P2-2 (phase 2, step 2: scene-level commands)
+# prd-demo-gen — P2-3 (phase 2, step 3: the chat loop on the server)
 
-**Scope:** the commands the chat (P2-3) will call to change one scene, usable from the terminal and the UI today. Needs P2-1 and the `testTimeout: 30000` line in `vitest.config.ts`.
+**Scope:** `POST /api/chat`: the model talks with you about one demo and changes it through the eleven chat tools of P2-1, using the scene-level commands of P2-2. Reads and scene edits run at once; recording a scene, adding a scene and rendering the video wait for your approval. No chat panel yet: that is P2-4, which also stores the history in IndexedDB. Needs P2-2.
 
 **What changes:**
 
-1. `pdg author` with `--append`, `--after <scene>` or `--replace <scene>` first replays the spec up to that point in the new browser, then runs the goals from there. `--fresh` keeps the old behaviour (start from the URL). The first `page.goto` is not replayed, because the browser already opens the start URL.
-2. `pdg author --replace <scene>` takes exactly one goal and re-records that scene in place: the marker, id, narration and caption stay, the statements are replaced, and the `ai` hint becomes the goal.
-3. `pdg narrate --regenerate <ids> --instruction "<text>"` rewrites those scenes only, giving the model the instruction and the current narration.
-4. `pdg narrate --regenerate <ids> --caption` writes a short on-screen caption into the marker's `caption` option; the narration and the audio stay as they are.
-5. The UI job API accepts `fresh` for `author` and `instruction` and `caption` for `narrate`. The UI screens do not change; the chat uses these in P2-3.
+1. `src/ai/chat.ts`: the loop. The client sends the whole conversation each time (the server keeps none); the server asks the model, runs the tool calls, gives the results back, and repeats until the model answers in text (at most 8 rounds). New messages and tool output stream back as server-sent events. Calls of `reauthor_scene`, `add_scene` and `run_demo` end the turn with `needs-approval`; the client sends the history again with `decisions`.
+2. `src/ui/chat-runner.ts`: what each tool does. Reads in the server, `set_*` and `remove_scene` through `pdg scene`, `rewrite_narration` and `write_caption` through `pdg narrate --instruction` / `--caption`, `reauthor_scene` and `add_scene` through `pdg author --replace` / `--after` / `--append`, `run_demo` through `pdg run`. The slow ones run as jobs, so they show in the Run tab, stream their output and can be cancelled. Arguments are checked and errors go back to the model as text. The system prompt lists the current scenes before every model call.
+3. `POST /api/chat` and `POST /api/chat/cancel`. Thinking is off unless the request says `on` (or `config`); `headed` shows the browser for recording and rendering; `role` picks `ai.narration` (default) or `ai.implementer`.
 
 ## Rules for the implementing model (read before every prompt)
 
 1. Do exactly what the prompt says. Change only the files named in **Target Files**.
-2. Copy content exactly. Do not rename, reformat or "improve". Keep the indentation of the blocks, including the one line in `src/cli.ts` that starts with a tab (`\trewrite: options.rewrite,`); it is in a Find block and must stay as it is.
+2. Copy content exactly. Do not rename, reformat or "improve". Keep the indentation of the blocks.
 3. A **Find** block must be found exactly once in the file. If it is not found, or found more than once, STOP and paste the block and the file.
 4. Run the Verify commands. If any output differs from what the Verify line says, STOP and paste the full output.
 
 Prompts must be run in order. The test counts assume the end-to-end tests run, as for `npm run check` today.
 
-This plan was checked by applying every change, in order, to a clean clone with UI-1 to UI-3, the `--narrate` fix, P2-1 and the test timeout applied, and running each Verify; the result matched the reference implementation file for file.
+This plan was checked by applying every change, in order, to a clean clone with P2-2 applied and running each Verify; the result matched the reference implementation file for file.
 
 ---
 
-## Prompt 1: the page can run spec statements
+## Prompt 1: the chat loop
 
-**Context:** Adds `run(code)` to the page the author uses: it runs Playwright statements of a spec in that page, with `page`, `expect` and a `demo` whose `scene`, `wait` and `end` do nothing, then waits for the page to settle. The fake pages of the tests get the method too; the one in `tests/author.test.ts` records the code it was given.
-**Target Files:** `src/author/page.ts`, `src/author/browser.ts`, `tests/author-probe.test.ts`, `tests/author.test.ts`
+**Context:** The request body schema, the wire messages, the events, the loop `runChat` with approval, cancel and the round limit, and the helpers `pendingCalls` and `modelMessages` (which leaves out `reasoning` and answers tool calls that were never decided). The tools are reached through the `ChatToolRunner` interface, so the test runs the loop with a scripted model and fake tools.
+**Target Files:** `src/ai/chat.ts` (new), `tests/chat.test.ts` (new)
 
-**Change 1:** `src/author/page.ts`
-Identifier: the block that starts near line 10 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  act(choice: ActionChoice): Promise<void>;
-  settle(ms: number): Promise<void>;
-  close(): Promise<void>;
-}
-```
-Replace with:
-```ts
-  act(choice: ActionChoice): Promise<void>;
-  settle(ms: number): Promise<void>;
-  // runs statements of a spec (Playwright code using page, expect and demo) in this page
-  run(code: string): Promise<void>;
-  close(): Promise<void>;
-}
-```
-
-**Change 2:** `src/author/browser.ts`
-Identifier: the block that starts near line 1 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import { chromium } from '@playwright/test';
-import type { ActionChoice } from './statement';
-import type { OpenPageOptions, ProbePage } from './page';
-```
-Replace with:
-```ts
-import { chromium, expect } from '@playwright/test';
-import type { ActionChoice } from './statement';
-import type { OpenPageOptions, ProbePage } from './page';
-```
-
-**Change 3:** `src/author/browser.ts`
-Identifier: the block that starts near line 63 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    },
-    settle,
-    close: async (): Promise<void> => {
-      await browser.close();
-```
-Replace with:
-```ts
-    },
-    settle,
-    run: async (code: string): Promise<void> => {
-      const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
-        ...args: string[]
-      ) => (...values: unknown[]) => Promise<void>;
-      const demo = { scene: async (): Promise<void> => undefined, wait: async (): Promise<void> => undefined, end: async (): Promise<void> => undefined };
-      await new AsyncFunction('page', 'expect', 'demo', code)(page, expect, demo);
-      await settle(opts.settleMs);
-    },
-    close: async (): Promise<void> => {
-      await browser.close();
-```
-
-**Change 4:** `tests/author-probe.test.ts`
-Identifier: the block that starts near line 24 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-class FakePage implements ProbePage {
-  acts: ActionChoice[] = [];
-  closed = false;
-  private index = 0;
-```
-Replace with:
-```ts
-class FakePage implements ProbePage {
-  acts: ActionChoice[] = [];
-  ran: string[] = [];
-  closed = false;
-  private index = 0;
-```
-
-**Change 5:** `tests/author-probe.test.ts`
-Identifier: the block that starts near line 58 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  }
-  async settle(): Promise<void> {}
-  async close(): Promise<void> {
-    this.closed = true;
-```
-Replace with:
-```ts
-  }
-  async settle(): Promise<void> {}
-  async run(code: string): Promise<void> {
-    this.ran.push(code);
-  }
-  async close(): Promise<void> {
-    this.closed = true;
-```
-
-**Change 6:** `tests/author.test.ts`
-Identifier: the first lines of `class FakePage`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-class FakePage implements ProbePage {
-  acts: ActionChoice[] = [];
-```
-Replace with:
-```ts
-class FakePage implements ProbePage {
-  acts: ActionChoice[] = [];
-  ran: string[] = [];
-```
-
-**Change 7:** `tests/author.test.ts`
-Identifier: the `settle` and `close` methods of `class FakePage`
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  async settle(): Promise<void> {}
-  async close(): Promise<void> {
-```
-Replace with:
-```ts
-  async settle(): Promise<void> {}
-  async run(code: string): Promise<void> {
-    this.ran.push(code);
-  }
-  async close(): Promise<void> {
-```
-
-**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/author.test.ts tests/author-probe.test.ts` ends with `Tests  29 passed (29)`.
-
----
-
-## Prompt 2: which statements bring the browser to a scene
-
-**Context:** `replayPlan(source, label, mode)` returns the code to replay for a stitch mode (up to the marker for replace, to the end of the scene for after, to `demo.end()` for append), without a first `page.goto`, with TypeScript types taken out where Node can do it (22.13 or newer), and how many statements that is.
-**Target Files:** `src/author/replay.ts` (new), `tests/author-replay.test.ts` (new)
-
-**Change 1:** `src/author/replay.ts`
+**Change 1:** `src/ai/chat.ts`
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
-import * as nodeModule from 'node:module';
-import { outlineSource } from '../ast/outline';
-import { parseSpec } from '../ast/source';
-import type { StitchMode } from '../ast/stitch';
+import { z } from 'zod';
+import { SCENE_ID_PATTERN } from '../schemas/index';
+import { CHAT_TOOLS } from './chat-tools';
+import type { ChatMessage, LlmClient, ToolCall } from './llm';
 
-export interface ReplayPlan {
-  code: string;
-  statements: number;
-  point: string;
+// The chat of phase 2: the model answers the user and changes the demo through the chat tools.
+// The server keeps no history: the client sends the whole conversation with every request
+// and receives the new messages as events.
+
+export type ThinkingMode = 'on' | 'off' | 'config';
+
+const WireToolCall = z
+  .object({
+    id: z.string().min(1).max(200),
+    type: z.literal('function'),
+    function: z.object({ name: z.string().max(100), arguments: z.string().max(20_000) }).strict(),
+  })
+  .strict();
+
+const WireMessage = z.discriminatedUnion('role', [
+  z.object({ role: z.literal('user'), content: z.string().min(1).max(20_000) }).strict(),
+  z
+    .object({
+      role: z.literal('assistant'),
+      content: z.string().max(50_000),
+      tool_calls: z.array(WireToolCall).max(20).optional(),
+      reasoning: z.string().max(200_000).optional(),
+    })
+    .strict(),
+  z.object({ role: z.literal('tool'), content: z.string().max(50_000), tool_call_id: z.string().min(1).max(200) }).strict(),
+]);
+
+export type ChatWireMessage = z.infer<typeof WireMessage>;
+
+export const ChatBodySchema = z
+  .object({
+    demo: z.string().regex(SCENE_ID_PATTERN, 'must be kebab-case'),
+    messages: z.array(WireMessage).min(1).max(400),
+    decisions: z.record(z.string(), z.boolean()).optional(),
+    thinking: z.enum(['on', 'off', 'config']).optional(),
+    headed: z.boolean().optional(),
+    role: z.enum(['narration', 'implementer']).optional(),
+  })
+  .strict();
+
+export type ChatBody = z.infer<typeof ChatBodySchema>;
+
+export interface PendingCall {
+  id: string;
+  name: string;
+  arguments: string;
 }
 
-const isEnd = (text: string): boolean => /^await demo\.end\(/.test(text);
-const isGoto = (text: string): boolean => /^await page\.goto\(/.test(text);
+export type ChatEndState = 'done' | 'needs-approval' | 'cancelled' | 'failed';
 
-// Node 22.13+ can strip TypeScript types without a compiler; older versions get the code as it is.
-function stripTypes(code: string): string {
-  const strip = (nodeModule as { stripTypeScriptTypes?: (code: string) => string }).stripTypeScriptTypes;
-  if (typeof strip !== 'function') return code;
-  const emit = process.emitWarning;
-  process.emitWarning = (() => undefined) as typeof process.emitWarning;
-  try {
-    return strip(code);
-  } finally {
-    process.emitWarning = emit;
-  }
+export type ChatEvent =
+  | { event: 'message'; data: { message: ChatWireMessage } }
+  | { event: 'tool'; data: { id: string; name: string } }
+  | { event: 'log'; data: { id: string; line: string } }
+  | { event: 'end'; data: { state: ChatEndState; pending: PendingCall[]; error: string | null } };
+
+export interface ChatToolRunner {
+  // true for the tools that take minutes or open a browser: the user approves them first
+  needsApproval(name: string): boolean;
+  // runs one tool call and returns the text the model gets back; throws when it cannot run
+  run(call: PendingCall, log: (line: string) => void): Promise<string>;
+  // stops the running tool, if any
+  cancel(): void;
 }
 
-// The statements of the spec that bring the browser to the point where the new steps of a stitch mode go:
-// the start of the scene for replace, the end of the scene for after, the end of the demo for append.
-// A first "await page.goto(...)" is left out, because the author opens the start URL itself.
-export function replayPlan(source: string, label: string, mode: StitchMode): ReplayPlan {
-  const spec = parseSpec(source, label);
-  const items = outlineSource(source, label).items;
-  let stop: number;
-  let point: string;
-  if (mode.kind === 'append') {
-    stop = items.findIndex((item) => item.kind === 'statement' && isEnd(item.text));
-    if (stop < 0) stop = items.length;
-    point = 'the end of the demo';
-  } else {
-    const marker = items.findIndex((item) => item.markerId === mode.scene);
-    if (marker < 0) {
-      const ids = items.map((item) => item.markerId).filter((id): id is string => id !== null);
-      throw new Error(`scene "${mode.scene}" not found (scenes: ${ids.join(', ') || 'none'})`);
-    }
-    if (mode.kind === 'replace') {
-      stop = marker;
-      point = `the start of scene "${mode.scene}"`;
-    } else {
-      stop = items.findIndex((item, i) => i > marker && (item.kind === 'marker' || isEnd(item.text)));
-      if (stop < 0) stop = items.length;
-      point = `the end of scene "${mode.scene}"`;
-    }
+export interface ChatOptions {
+  messages: ChatWireMessage[];
+  decisions?: Record<string, boolean>;
+  client: LlmClient;
+  tools: ChatToolRunner;
+  // the system prompt; called before every model call, so it shows the scenes as they are now
+  system: () => string;
+  emit: (e: ChatEvent) => void;
+  signal: AbortSignal;
+  maxRounds?: number;
+}
+
+export const MAX_ROUNDS = 8;
+export const DECLINED = 'Not run: the user declined this action.';
+export const NOT_DECIDED = 'Not run: the user went on without approving this action.';
+export const CANCELLED = 'Stopped: the user cancelled the chat.';
+
+const callsOf = (m: ChatWireMessage): PendingCall[] =>
+  m.role === 'assistant' ? (m.tool_calls ?? []).map((c) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments })) : [];
+
+// The tool calls of the last assistant message that have no tool answer yet, when nothing else came after them.
+export function pendingCalls(messages: ChatWireMessage[]): PendingCall[] {
+  let i = messages.length - 1;
+  const answered = new Set<string>();
+  while (i >= 0 && messages[i].role === 'tool') {
+    answered.add((messages[i] as { tool_call_id: string }).tool_call_id);
+    i--;
   }
-  const start = items.length > 0 && isGoto(items[0].text) ? 1 : 0;
-  const code = spec.statements
-    .slice(start, Math.max(start, stop))
-    .map((s) => source.slice(s.start, s.end))
-    .join('\n');
-  return { code: stripTypes(code), statements: Math.max(0, stop - start), point };
+  if (i < 0 || messages[i].role !== 'assistant') return [];
+  return callsOf(messages[i]).filter((c) => !answered.has(c.id));
+}
+
+// The messages for the model: no reasoning, and every tool call that was never answered gets an answer,
+// because the chat API needs one answer per call.
+export function modelMessages(system: string, messages: ChatWireMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [{ role: 'system', content: system }];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === 'assistant') {
+      out.push({ role: 'assistant', content: m.content, ...(m.tool_calls !== undefined && m.tool_calls.length > 0 ? { tool_calls: m.tool_calls } : {}) });
+      const answered = new Set<string>();
+      for (let k = i + 1; k < messages.length && messages[k].role === 'tool'; k++) {
+        answered.add((messages[k] as { tool_call_id: string }).tool_call_id);
+      }
+      let k = i + 1;
+      while (k < messages.length && messages[k].role === 'tool') {
+        const t = messages[k] as { content: string; tool_call_id: string };
+        out.push({ role: 'tool', content: t.content, tool_call_id: t.tool_call_id });
+        k++;
+      }
+      for (const c of callsOf(m)) if (!answered.has(c.id)) out.push({ role: 'tool', content: NOT_DECIDED, tool_call_id: c.id });
+      i = k - 1;
+    } else if (m.role === 'user') {
+      out.push({ role: 'user', content: m.content });
+    }
+    // a tool message without its assistant message before it is left out
+  }
+  return out;
+}
+
+function aborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    if (signal.aborted) reject(new Error('cancelled'));
+    signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+  });
+}
+
+export async function runChat(opts: ChatOptions): Promise<ChatWireMessage[]> {
+  const history = [...opts.messages];
+  const added: ChatWireMessage[] = [];
+  const push = (message: ChatWireMessage): void => {
+    history.push(message);
+    added.push(message);
+    opts.emit({ event: 'message', data: { message } });
+  };
+  const end = (state: ChatEndState, pending: PendingCall[] = [], error: string | null = null): ChatWireMessage[] => {
+    opts.emit({ event: 'end', data: { state, pending, error } });
+    return added;
+  };
+
+  const runCalls = async (calls: PendingCall[]): Promise<boolean> => {
+    for (const call of calls) {
+      if (opts.signal.aborted) {
+        push({ role: 'tool', content: CANCELLED, tool_call_id: call.id });
+        continue;
+      }
+      if (opts.tools.needsApproval(call.name) && opts.decisions?.[call.id] !== true) {
+        push({ role: 'tool', content: DECLINED, tool_call_id: call.id });
+        continue;
+      }
+      opts.emit({ event: 'tool', data: { id: call.id, name: call.name } });
+      let content: string;
+      try {
+        content = await Promise.race([
+          opts.tools.run(call, (line) => opts.emit({ event: 'log', data: { id: call.id, line } })),
+          aborted(opts.signal),
+        ]);
+      } catch (e) {
+        if (opts.signal.aborted) {
+          opts.tools.cancel();
+          content = CANCELLED;
+        } else {
+          content = `Error: ${(e as Error).message}`;
+        }
+      }
+      push({ role: 'tool', content, tool_call_id: call.id });
+    }
+    return !opts.signal.aborted;
+  };
+
+  const pending = pendingCalls(history);
+  if (pending.length > 0) {
+    const undecided = pending.filter((c) => opts.tools.needsApproval(c.name) && opts.decisions?.[c.id] === undefined);
+    if (undecided.length > 0) {
+      throw new Error(`decide on the waiting actions first: ${undecided.map((c) => `${c.name} (${c.id})`).join(', ')}`);
+    }
+    if (!(await runCalls(pending))) return end('cancelled');
+  } else if (history[history.length - 1].role !== 'user') {
+    throw new Error('the last message must be a user message, or an assistant message with actions to decide on');
+  }
+
+  const rounds = opts.maxRounds ?? MAX_ROUNDS;
+  for (let round = 0; round < rounds; round++) {
+    let answer;
+    try {
+      answer = await Promise.race([
+        opts.client.chat({ messages: modelMessages(opts.system(), history), tools: CHAT_TOOLS, toolChoice: 'auto' }),
+        aborted(opts.signal),
+      ]);
+    } catch (e) {
+      if (opts.signal.aborted) return end('cancelled');
+      return end('failed', [], (e as Error).message);
+    }
+    const calls: ToolCall[] = answer.toolCalls ?? [];
+    push({
+      role: 'assistant',
+      content: answer.content,
+      ...(calls.length > 0
+        ? { tool_calls: calls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments } })) }
+        : {}),
+      ...(answer.reasoning !== undefined && answer.reasoning !== '' ? { reasoning: answer.reasoning } : {}),
+    });
+    if (calls.length === 0) return end('done');
+    const waiting = calls.filter((c) => opts.tools.needsApproval(c.name)).map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }));
+    if (waiting.length > 0) return end('needs-approval', waiting);
+    if (!(await runCalls(calls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }))))) return end('cancelled');
+  }
+  return end('failed', [], `stopped after ${rounds} rounds of tool calls without an answer; say what to do next`);
 }
 ```
 
-**Change 2:** `tests/author-replay.test.ts`
+**Change 2:** `tests/chat.test.ts`
 Identifier: whole file
 Instruction: create the file with exactly this content.
 ```ts
 import { describe, it, expect } from 'vitest';
-import { replayPlan } from '../src/author/replay';
+import {
+  CANCELLED,
+  ChatBodySchema,
+  DECLINED,
+  NOT_DECIDED,
+  modelMessages,
+  pendingCalls,
+  runChat,
+  type ChatEvent,
+  type ChatToolRunner,
+  type ChatWireMessage,
+  type PendingCall,
+} from '../src/ai/chat';
+import type { ChatRequest, ChatResponse, LlmClient, ToolCall } from '../src/ai/llm';
+
+class ScriptedClient implements LlmClient {
+  requests: ChatRequest[] = [];
+  constructor(private answers: (ChatResponse | Promise<ChatResponse>)[]) {}
+  async chat(req: ChatRequest): Promise<ChatResponse> {
+    this.requests.push(req);
+    const next = this.answers.shift();
+    if (next === undefined) throw new Error('no more answers');
+    return next;
+  }
+}
+
+class FakeTools implements ChatToolRunner {
+  ran: PendingCall[] = [];
+  cancelled = false;
+  constructor(private results: Record<string, string | ((log: (l: string) => void) => Promise<string>)> = {}) {}
+  needsApproval(name: string): boolean {
+    return name === 'run_demo';
+  }
+  async run(call: PendingCall, log: (line: string) => void): Promise<string> {
+    this.ran.push(call);
+    const r = this.results[call.name];
+    if (r === undefined) throw new Error(`no ${call.name} here`);
+    return typeof r === 'string' ? r : r(log);
+  }
+  cancel(): void {
+    this.cancelled = true;
+  }
+}
+
+const call = (id: string, name: string, args: unknown = {}): ToolCall => ({ id, name, arguments: JSON.stringify(args) });
+const say = (content: string, toolCalls?: ToolCall[]): ChatResponse => ({ content, ...(toolCalls ? { toolCalls } : {}) });
+const user = (content: string): ChatWireMessage => ({ role: 'user', content });
+
+async function chat(
+  messages: ChatWireMessage[],
+  client: LlmClient,
+  tools: ChatToolRunner,
+  extra: { decisions?: Record<string, boolean>; signal?: AbortSignal } = {},
+): Promise<{ added: ChatWireMessage[]; events: ChatEvent[] }> {
+  const events: ChatEvent[] = [];
+  const added = await runChat({
+    messages,
+    client,
+    tools,
+    system: () => 'SYSTEM',
+    emit: (e) => events.push(e),
+    signal: extra.signal ?? new AbortController().signal,
+    decisions: extra.decisions,
+  });
+  return { added, events };
+}
+
+const endOf = (events: ChatEvent[]): Extract<ChatEvent, { event: 'end' }> => {
+  const last = events[events.length - 1];
+  if (last.event !== 'end') throw new Error(`the last event is ${last.event}, not end`);
+  return last;
+};
+
+describe('runChat', () => {
+  it('runs the free tools, gives the results back to the model and ends with its answer', async () => {
+    const client = new ScriptedClient([
+      say('', [call('c1', 'set_caption', { scene: 'intro', caption: 'Hi' })]),
+      say('The caption of intro is now "Hi".'),
+    ]);
+    const tools = new FakeTools({ set_caption: 'Done.' });
+    const { added, events } = await chat([user('caption intro: Hi')], client, tools);
+    expect(added.map((m) => m.role)).toEqual(['assistant', 'tool', 'assistant']);
+    expect(added[1]).toEqual({ role: 'tool', content: 'Done.', tool_call_id: 'c1' });
+    expect(events.map((e) => e.event)).toEqual(['message', 'tool', 'message', 'message', 'end']);
+    expect(endOf(events).data).toEqual({ state: 'done', pending: [], error: null });
+    expect(client.requests[0].messages[0]).toEqual({ role: 'system', content: 'SYSTEM' });
+    expect(client.requests[0].tools?.map((t) => t.name)).toContain('reauthor_scene');
+    expect(client.requests[1].messages.slice(-2)).toEqual([
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'set_caption', arguments: '{"scene":"intro","caption":"Hi"}' } }] },
+      { role: 'tool', content: 'Done.', tool_call_id: 'c1' },
+    ]);
+  });
+
+  it('a tool error goes back to the model as text, and logs are passed on', async () => {
+    const client = new ScriptedClient([say('', [call('c1', 'show_scene', { scene: 'x' }), call('c2', 'list_scenes')]), say('ok')]);
+    const tools = new FakeTools({
+      list_scenes: async (log) => {
+        log('reading');
+        return 'intro';
+      },
+    });
+    const { added, events } = await chat([user('show x')], client, tools);
+    expect(added[1]).toEqual({ role: 'tool', content: 'Error: no show_scene here', tool_call_id: 'c1' });
+    expect(events).toContainEqual({ event: 'log', data: { id: 'c2', line: 'reading' } });
+  });
+
+  it('stops for approval, then runs an approved action and declines a refused one', async () => {
+    const client = new ScriptedClient([say('I will render a draft.', [call('c1', 'run_demo', { draft: true })])]);
+    const tools = new FakeTools({ run_demo: 'Done. video written' });
+    const first = await chat([user('make a draft')], client, tools);
+    expect(endOf(first.events).data).toEqual({ state: 'needs-approval', pending: [{ id: 'c1', name: 'run_demo', arguments: '{"draft":true}' }], error: null });
+    expect(tools.ran).toEqual([]);
+
+    const history = [user('make a draft'), ...first.added];
+    await expect(chat(history, new ScriptedClient([]), tools)).rejects.toThrow('decide on the waiting actions first: run_demo (c1)');
+
+    const yes = await chat(history, new ScriptedClient([say('The draft is ready.')]), tools, { decisions: { c1: true } });
+    expect(yes.added.map((m) => m.content)).toEqual(['Done. video written', 'The draft is ready.']);
+
+    const no = await chat(history, new ScriptedClient([say('Fine, no draft.')]), new FakeTools(), { decisions: { c1: false } });
+    expect(no.added[0]).toEqual({ role: 'tool', content: DECLINED, tool_call_id: 'c1' });
+  });
+
+  it('cancel stops a running tool and the model is not asked again', async () => {
+    const controller = new AbortController();
+    const client = new ScriptedClient([say('', [call('c1', 'rewrite_narration', { scene: 'a', instruction: 'x' })])]);
+    const tools = new FakeTools({
+      rewrite_narration: () => {
+        setTimeout(() => controller.abort(), 10);
+        return new Promise(() => undefined);
+      },
+    });
+    const { added, events } = await chat([user('rewrite a')], client, tools, { signal: controller.signal });
+    expect(added[1]).toEqual({ role: 'tool', content: CANCELLED, tool_call_id: 'c1' });
+    expect(tools.cancelled).toBe(true);
+    expect(endOf(events).data.state).toBe('cancelled');
+    expect(client.requests).toHaveLength(1);
+  });
+
+  it('a failing model ends the turn as failed, and endless tool calls stop after the round limit', async () => {
+    const failed = await chat([user('hi')], new ScriptedClient([Promise.reject(new Error('ECONNREFUSED'))]), new FakeTools());
+    expect(endOf(failed.events).data).toEqual({ state: 'failed', pending: [], error: 'ECONNREFUSED' });
+
+    const loop = Array.from({ length: 8 }, (_, i) => say('', [call(`c${i}`, 'list_scenes')]));
+    const looped = await chat([user('hi')], new ScriptedClient(loop), new FakeTools({ list_scenes: 'intro' }));
+    expect(endOf(looped.events).data.error).toBe('stopped after 8 rounds of tool calls without an answer; say what to do next');
+  });
+});
+
+describe('chat messages', () => {
+  it('finds the waiting calls and answers calls that were never decided', () => {
+    const asked: ChatWireMessage = {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run_demo', arguments: '{}' } }],
+      reasoning: 'hmm',
+    };
+    expect(pendingCalls([user('a'), asked])).toEqual([{ id: 'c1', name: 'run_demo', arguments: '{}' }]);
+    expect(pendingCalls([user('a'), asked, user('never mind')])).toEqual([]);
+    const sent = modelMessages('S', [user('a'), asked, user('never mind')]);
+    expect(sent.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'user']);
+    expect(sent[3]).toEqual({ role: 'tool', content: NOT_DECIDED, tool_call_id: 'c1' });
+    expect(JSON.stringify(sent)).not.toContain('hmm');
+  });
+
+  it('checks the request body', () => {
+    expect(ChatBodySchema.safeParse({ demo: 'd', messages: [user('hi')], thinking: 'on' }).success).toBe(true);
+    expect(ChatBodySchema.safeParse({ demo: 'd', messages: [{ role: 'system', content: 'x' }] }).success).toBe(false);
+    expect(ChatBodySchema.safeParse({ demo: 'd', messages: [] }).success).toBe(false);
+    expect(ChatBodySchema.safeParse({ demo: 'D', messages: [user('hi')] }).success).toBe(false);
+  });
+});
+```
+
+**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/chat.test.ts` ends with `Tests  7 passed (7)`.
+
+---
+
+## Prompt 2: the chat tools on the server
+
+**Context:** `createChatTools` maps every chat tool to a read, a `pdg scene` call or a job; `APPROVAL_TOOLS` names the three that wait for approval; `chatSystemPrompt` names the product and lists the scenes; `parseToolArguments` checks the arguments (a pause given as a string of digits is accepted).
+**Target Files:** `src/ui/chat-runner.ts` (new)
+
+**Change 1:** `src/ui/chat-runner.ts`
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import * as fs from 'node:fs';
+import { z } from 'zod';
+import type { ChatToolRunner, PendingCall } from '../ai/chat';
+import { outlineSource } from '../ast/outline';
+import { sceneListOf, type SceneEntry } from '../ast/scene-edit';
+import { specFile } from '../project';
+import type { Config } from '../schemas/index';
+import { jobRequest, sceneArgv } from './commands';
+import { BusyError, runCli, type CliOptions, type JobInfo, type JobRunner } from './jobs';
+
+// The chat tools on the server: reads in process, scene edits through `pdg scene`,
+// and the slow tools (narrate, author, run) as jobs, so they show in the Run tab and can be cancelled.
+
+export const APPROVAL_TOOLS = new Set(['reauthor_scene', 'add_scene', 'run_demo']);
+
+export interface ChatRunnerOptions {
+  root: string;
+  cli: CliOptions;
+  runner: JobRunner;
+  demo: string;
+  headed: boolean;
+}
+
+const Scene = z.string().min(1);
+const Text = z.string().trim().min(1);
+const ARGS: Record<string, z.ZodType> = {
+  list_scenes: z.object({}),
+  show_scene: z.object({ scene: Scene }),
+  set_narration: z.object({ scene: Scene, narration: Text }),
+  rewrite_narration: z.object({ scene: Scene, instruction: Text }),
+  set_caption: z.object({ scene: Scene, caption: Text }),
+  write_caption: z.object({ scene: Scene, instruction: Text }),
+  set_pause: z.object({ scene: Scene, padMs: z.coerce.number().int().min(0) }),
+  reauthor_scene: z.object({ scene: Scene, goal: Text }),
+  add_scene: z.object({ goal: Text, after: Scene.optional() }),
+  remove_scene: z.object({ scene: Scene }),
+  run_demo: z.object({ draft: z.boolean() }),
+};
+
+const TAIL_LINES = 20;
+
+export function parseToolArguments(call: PendingCall): Record<string, any> {
+  const schema = ARGS[call.name];
+  if (schema === undefined) throw new Error(`unknown tool "${call.name}"; use one of: ${Object.keys(ARGS).join(', ')}`);
+  let raw: unknown;
+  try {
+    raw = call.arguments.trim() === '' ? {} : JSON.parse(call.arguments);
+  } catch {
+    throw new Error(`the arguments of ${call.name} are not JSON: ${call.arguments.slice(0, 200)}`);
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(`${call.name}: ${parsed.error.issues.map((i) => `${i.path.map(String).join('.') || '(arguments)'}: ${i.message}`).join('; ')}`);
+  }
+  return parsed.data as Record<string, any>;
+}
+
+export function describeScene(s: SceneEntry): string {
+  if (s.fields === null) return `- ${s.id}: (written as code, change it in the spec: ${s.reason ?? 'not a plain marker'})`;
+  const f = s.fields;
+  const parts = [f.narration === null ? '(silent)' : JSON.stringify(f.narration)];
+  if (f.caption !== undefined) parts.push(`caption ${JSON.stringify(f.caption)}`);
+  if (f.tts !== undefined) parts.push(`spoken as ${JSON.stringify(f.tts)}`);
+  if (f.padMs !== undefined) parts.push(`pause ${f.padMs} ms`);
+  if (f.offsetMs !== undefined) parts.push(`starts ${f.offsetMs} ms late`);
+  if (f.ai !== undefined) parts.push(`ai hint ${JSON.stringify(f.ai)}`);
+  return `- ${s.id}: ${parts.join(', ')}`;
+}
+
+function readScenes(root: string, demo: string): { source: string; file: string; scenes: SceneEntry[] } {
+  const file = specFile(demo, root);
+  const source = fs.readFileSync(file, 'utf8');
+  return { source, file, scenes: sceneListOf(source, file) };
+}
+
+export function chatSystemPrompt(root: string, demo: string, config: Config): string {
+  const lines = [`You help the user improve the narrated product demo video "${demo}", scene by scene.`];
+  if (config.ai.title) lines.push(`Product: ${config.ai.title}`);
+  if (config.ai.description) lines.push(`About: ${config.ai.description}`);
+  lines.push(
+    'Use the tools to look at the demo and to change it. Use the scene ids exactly as listed.',
+    'reauthor_scene, add_scene and run_demo take minutes; the user approves them before they run.',
+    'After a change, tell the user in one or two sentences what changed. When a request is unclear, ask instead of guessing.',
+  );
+  let scenes: string[];
+  try {
+    const list = readScenes(root, demo).scenes;
+    scenes = list.length === 0 ? ['(no scenes yet)'] : list.map(describeScene);
+  } catch (e) {
+    scenes = [`(the spec cannot be read: ${(e as Error).message})`];
+  }
+  lines.push('The demo has these scenes, in order:', ...scenes);
+  return lines.join('\n');
+}
+
+export function createChatTools(opts: ChatRunnerOptions): ChatToolRunner {
+  let current: string | null = null;
+
+  const sceneOf = (id: string): SceneEntry => {
+    const { scenes } = readScenes(opts.root, opts.demo);
+    const scene = scenes.find((s) => s.id === id);
+    if (scene === undefined) throw new Error(`scene "${id}" not found (scenes: ${scenes.map((s) => s.id).join(', ') || 'none'})`);
+    return scene;
+  };
+
+  const edit = async (scene: string, change: Record<string, unknown>): Promise<string> => {
+    sceneOf(scene);
+    const outcome = await runCli(opts.cli, sceneArgv(opts.demo, scene, change));
+    if (!outcome.ok) throw new Error(outcome.error ?? outcome.lines.join('\n'));
+    const after = change.remove === true ? null : sceneOf(scene);
+    return after === null ? `Done. The marker of scene "${scene}" was removed.` : `Done. The scene now:\n${describeScene(after)}`;
+  };
+
+  const job = (command: string, options: Record<string, unknown>, log: (line: string) => void): Promise<string> => {
+    const request = jobRequest(command, { demo: opts.demo, ...options });
+    let info: JobInfo;
+    try {
+      info = opts.runner.start(request.command, request.demo, request.argv);
+    } catch (e) {
+      if (e instanceof BusyError) throw new Error(`${e.message}; wait for it or cancel it in the Run tab`);
+      throw e;
+    }
+    current = info.id;
+    return new Promise((resolve, reject) => {
+      const onLine = (id: string, line: string): void => {
+        if (id === info.id) log(line);
+      };
+      const onEnd = (ended: JobInfo): void => {
+        if (ended.id !== info.id) return;
+        opts.runner.off('line', onLine);
+        opts.runner.off('end', onEnd);
+        current = null;
+        const tail = opts.runner.lines(info.id).slice(-TAIL_LINES).join('\n');
+        if (ended.state === 'done') resolve(`Done (pdg ${request.argv.join(' ')}). Last output:\n${tail}`);
+        else reject(new Error(`pdg ${command} ${ended.state}${ended.error !== null ? `: ${ended.error}` : ''}\nLast output:\n${tail}`));
+      };
+      opts.runner.on('line', onLine);
+      opts.runner.on('end', onEnd);
+    });
+  };
+
+  return {
+    needsApproval: (name: string): boolean => APPROVAL_TOOLS.has(name),
+    cancel: (): void => {
+      if (current !== null) opts.runner.cancel(current);
+    },
+    run: async (call: PendingCall, log: (line: string) => void): Promise<string> => {
+      const a = parseToolArguments(call);
+      switch (call.name) {
+        case 'list_scenes': {
+          const { scenes } = readScenes(opts.root, opts.demo);
+          return scenes.length === 0 ? 'The demo has no scenes yet.' : scenes.map(describeScene).join('\n');
+        }
+        case 'show_scene': {
+          const scene = sceneOf(a.scene);
+          const { source, file } = readScenes(opts.root, opts.demo);
+          const items = outlineSource(source, file).items;
+          const start = items.findIndex((item) => item.markerId === a.scene);
+          const steps: string[] = [];
+          for (let i = start + 1; i < items.length && items[i].kind !== 'marker'; i++) steps.push(`  ${steps.length + 1}. ${items[i].summary}`);
+          return [describeScene(scene), 'Recorded steps:', ...(steps.length === 0 ? ['  (none)'] : steps)].join('\n');
+        }
+        case 'set_narration':
+          return edit(a.scene, { narration: a.narration });
+        case 'set_caption':
+          return edit(a.scene, { caption: a.caption });
+        case 'set_pause':
+          return edit(a.scene, { padMs: a.padMs });
+        case 'remove_scene':
+          return edit(a.scene, { remove: true });
+        case 'rewrite_narration':
+          sceneOf(a.scene);
+          return job('narrate', { regenerate: [a.scene], instruction: a.instruction }, log);
+        case 'write_caption':
+          sceneOf(a.scene);
+          return job('narrate', { regenerate: [a.scene], instruction: a.instruction, caption: true }, log);
+        case 'reauthor_scene':
+          sceneOf(a.scene);
+          return job('author', { goals: [a.goal], placement: { kind: 'replace', scene: a.scene }, headed: opts.headed }, log);
+        case 'add_scene':
+          if (a.after !== undefined) sceneOf(a.after);
+          return job(
+            'author',
+            { goals: [a.goal], placement: a.after === undefined ? { kind: 'append' } : { kind: 'after', scene: a.after }, headed: opts.headed },
+            log,
+          );
+        case 'run_demo':
+          return job('run', { draft: a.draft, headed: opts.headed }, log);
+        default:
+          throw new Error(`unknown tool "${call.name}"`);
+      }
+    },
+  };
+}
+```
+
+**Verify:** `npx tsc --noEmit` prints nothing. `grep -c "^        case '" src/ui/chat-runner.ts` prints `11`.
+
+---
+
+## Prompt 3: POST /api/chat
+
+**Context:** The two routes. The event stream opens with the first event, so a request that is refused before anything happened (bad body, undecided actions, broken settings) gets a plain 400 answer. One chat answer runs at a time; closing the connection cancels it, and so does closing the server. The test runs the server against a fake llama.cpp server: a tool call that edits the spec through `pdg scene`, an action that waits for approval and is declined, and refused requests.
+**Target Files:** `src/ui/server.ts`, `tests/ui-chat.test.ts` (new)
+
+**Change 1:** `src/ui/server.ts`
+Identifier: the block that starts near line 3 of the original file
+Instruction: find this block (it occurs exactly once) and replace it with the new block.
+Find:
+```ts
+import type { AddressInfo } from 'node:net';
+import * as path from 'node:path';
+import { renderConfigSchema } from '../config-docs';
+import { buildDir } from '../io';
+import { jobRequest, sceneArgv } from './commands';
+import { configData, demoDetail, listDemos, previewOf, saveConfig, saveSpec, assertDemo } from './data';
+```
+Replace with:
+```ts
+import type { AddressInfo } from 'node:net';
+import * as path from 'node:path';
+import { ChatBodySchema, runChat, type ChatEvent } from '../ai/chat';
+import { OpenAiChatClient } from '../ai/llm';
+import { renderConfigSchema } from '../config-docs';
+import { loadConfig } from '../config-loader';
+import { buildDir } from '../io';
+import { settingsWithThinking } from '../stages/tool-check';
+import { chatSystemPrompt, createChatTools } from './chat-runner';
+import { jobRequest, sceneArgv } from './commands';
+import { configData, demoDetail, listDemos, previewOf, saveConfig, saveSpec, assertDemo } from './data';
+```
+
+**Change 2:** `src/ui/server.ts`
+Identifier: the block that starts near line 70 of the original file
+Instruction: find this block (it occurs exactly once) and replace it with the new block.
+Find:
+```ts
+  const openStreams = new Set<http.ServerResponse>();
+  let stopWatching: (() => void) | null = null;
+
+  const busyFor = (demo: string): void => {
+```
+Replace with:
+```ts
+  const openStreams = new Set<http.ServerResponse>();
+  let stopWatching: (() => void) | null = null;
+  let activeChat: AbortController | null = null;
+
+  const busyFor = (demo: string): void => {
+```
+
+**Change 3:** `src/ui/server.ts`
+Identifier: the block that starts near line 209 of the original file
+Instruction: find this block (it occurs exactly once) and replace it with the new block.
+Find:
+```ts
+    ],
+    [
+      'GET',
+      /^\/api\/watch$/,
+```
+Replace with:
+```ts
+    ],
+    [
+      'POST',
+      /^\/api\/chat$/,
+      async (req, res) => {
+        const parsed = ChatBodySchema.safeParse(await readJsonBody(req));
+        if (!parsed.success) {
+          throw new HttpError(400, parsed.error.issues.map((i) => `${i.path.map(String).join('.') || '(body)'}: ${i.message}`).join('; '));
+        }
+        const body = parsed.data;
+        assertDemo(opts.root, body.demo);
+        if (activeChat !== null) throw new HttpError(409, 'the chat is answering already; wait for it or cancel it');
+        let config;
+        try {
+          config = loadConfig(opts.root, body.demo);
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        const settings = settingsWithThinking(config.ai[body.role ?? 'narration'], body.thinking ?? 'off');
+        const controller = new AbortController();
+        activeChat = controller;
+        let send: ((event: string, data: unknown) => void) | null = null;
+        let finished = false;
+        const emit = (e: ChatEvent): void => {
+          if (send === null) {
+            send = openEvents(res);
+            openStreams.add(res);
+          }
+          send(e.event, e.data);
+        };
+        res.on('close', () => {
+          if (!finished) controller.abort();
+        });
+        try {
+          await runChat({
+            messages: body.messages,
+            decisions: body.decisions,
+            client: new OpenAiChatClient(settings),
+            tools: createChatTools({ root: opts.root, cli, runner, demo: body.demo, headed: body.headed === true }),
+            system: () => chatSystemPrompt(opts.root, body.demo, config),
+            emit,
+            signal: controller.signal,
+          });
+        } catch (e) {
+          if (send === null) throw new HttpError(400, (e as Error).message);
+          emit({ event: 'end', data: { state: 'failed', pending: [], error: (e as Error).message } });
+        } finally {
+          finished = true;
+          activeChat = null;
+          openStreams.delete(res);
+          if (send !== null) res.end();
+        }
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/chat\/cancel$/,
+      async (req, res) => {
+        await readJsonBody(req);
+        const chat = activeChat;
+        if (chat !== null) chat.abort();
+        sendJson(res, 200, { cancelled: chat !== null });
+      },
+    ],
+    [
+      'GET',
+      /^\/api\/watch$/,
+```
+
+**Change 4:** `src/ui/server.ts`
+Identifier: the block that starts near line 291 of the original file
+Instruction: find this block (it occurs exactly once) and replace it with the new block.
+Find:
+```ts
+    close(): Promise<void> {
+      stopWatching?.();
+      const job = runner.current();
+      if (job !== null) runner.cancel(job.id);
+```
+Replace with:
+```ts
+    close(): Promise<void> {
+      stopWatching?.();
+      activeChat?.abort();
+      const job = runner.current();
+      if (job !== null) runner.cancel(job.id);
+```
+
+**Change 5:** `tests/ui-chat.test.ts`
+Identifier: whole file
+Instruction: create the file with exactly this content.
+```ts
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { resolveConfig } from '../src/schemas/index';
+import { chatSystemPrompt, createChatTools, parseToolArguments } from '../src/ui/chat-runner';
+import { JobRunner } from '../src/ui/jobs';
+import { createUiServer, type UiServer } from '../src/ui/server';
 
 const SPEC = [
   "import { test, expect } from '../../src/demo-fixture';",
   '',
-  "test('t', async ({ page, demo }) => {",
-  '  await page.goto("http://app.test/");',
-  "  await demo.scene('open', 'We open it.');",
-  "  await page.getByRole('button', { name: 'Open' }).click();",
-  "  await demo.scene('filter', 'We filter.');",
-  "  const box = page.getByRole('textbox') as any;",
-  "  await box.fill('tool');",
-  "  await demo.scene('wrap-up');",
+  "test('demo-a', async ({ page, demo }) => {",
+  "  await page.goto('http://app.test/');",
+  "  await demo.scene('intro', 'Open the app.', { padMs: 400 });",
+  "  await page.getByRole('button', { name: 'Go' }).click();",
+  "  await page.getByRole('link', { name: 'Pages' }).click();",
+  "  await demo.scene('details', null, { ai: 'show the details' });",
   '  await demo.end();',
   '});',
   '',
 ].join('\n');
 
-describe('replayPlan', () => {
-  it('replays up to the start of the scene for replace, without the first page.goto', () => {
-    const plan = replayPlan(SPEC, 'demo.spec.ts', { kind: 'replace', scene: 'filter' });
-    expect(plan.point).toBe('the start of scene "filter"');
-    expect(plan.statements).toBe(2);
-    expect(plan.code).toBe("await demo.scene('open', 'We open it.');\nawait page.getByRole('button', { name: 'Open' }).click();");
-  });
+type Answer = { content?: string; calls?: { id: string; name: string; args: unknown }[] };
 
-  it('replays to the end of the scene for after, with the TypeScript types taken out', () => {
-    const plan = replayPlan(SPEC, 'demo.spec.ts', { kind: 'after', scene: 'filter' });
-    expect(plan.point).toBe('the end of scene "filter"');
-    expect(plan.statements).toBe(5);
-    expect(plan.code).not.toContain(' as any');
-    expect(plan.code).toContain("await box.fill('tool');");
-  });
+let root: string;
+let ui: UiServer;
+let port: number;
+let llama: http.Server;
+const answers: Answer[] = [];
+const bodies: any[] = [];
 
-  it('replays everything before demo.end() for append', () => {
-    const plan = replayPlan(SPEC, 'demo.spec.ts', { kind: 'append' });
-    expect(plan.point).toBe('the end of the demo');
-    expect(plan.statements).toBe(6);
-    expect(plan.code).toContain("await demo.scene('wrap-up');");
-    expect(plan.code).not.toContain('demo.end');
-  });
-
-  it('names the scenes when the scene does not exist', () => {
-    expect(() => replayPlan(SPEC, 'demo.spec.ts', { kind: 'replace', scene: 'nope' })).toThrow(
-      'scene "nope" not found (scenes: open, filter, wrap-up)',
-    );
-  });
-});
-```
-
-**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/author-replay.test.ts` ends with `Tests  4 passed (4)`.
-
----
-
-## Prompt 3: pdg author replays the spec; --replace re-records one scene; --fresh
-
-**Context:** `authorDemo` replays the spec before the first goal when a mode is given (not with `fresh`, not for a demo it just created). A failed replay closes the browser, changes nothing and says what failed. `--replace` takes exactly one goal (checked before the browser opens), writes no new marker for it, and sets the goal as the `ai` hint of the scene after the stitch. The result has `replayed` (number of statements) and the output says it.
-**Target Files:** `src/stages/author.ts`, `src/cli.ts`, `tests/author.test.ts`
-
-**Change 1:** `src/stages/author.ts`
-Identifier: the block that starts near line 4 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import { markerStatement } from '../ast/edits';
-import { outlineSpec } from '../ast/outline';
-import type { OpenPageOptions, ProbePage } from '../author/page';
-import { runGoal, shortMessage, type GoalRun, type VisionMode } from '../author/run';
-import { loadConfig } from '../config-loader';
-```
-Replace with:
-```ts
-import { markerStatement } from '../ast/edits';
-import { outlineSpec } from '../ast/outline';
-import { updateScene } from '../ast/scene-edit';
-import type { OpenPageOptions, ProbePage } from '../author/page';
-import { replayPlan, type ReplayPlan } from '../author/replay';
-import { runGoal, shortMessage, type GoalRun, type VisionMode } from '../author/run';
-import { loadConfig } from '../config-loader';
-```
-
-**Change 2:** `src/stages/author.ts`
-Identifier: the block that starts near line 24 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  vision?: VisionMode;
-  mode?: StitchOptions['mode'];
-  dryRun?: boolean;
-  interactive?: boolean;
-```
-Replace with:
-```ts
-  vision?: VisionMode;
-  mode?: StitchOptions['mode'];
-  fresh?: boolean;
-  dryRun?: boolean;
-  interactive?: boolean;
-```
-
-**Change 3:** `src/stages/author.ts`
-Identifier: the block that starts near line 47 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  goals: GoalSummary[];
-  notRun: string[];
-  recordedFile: string | null;
-  detailsFile: string;
-```
-Replace with:
-```ts
-  goals: GoalSummary[];
-  notRun: string[];
-  replayed: number;
-  recordedFile: string | null;
-  detailsFile: string;
-```
-
-**Change 4:** `src/stages/author.ts`
-Identifier: the block that starts near line 69 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-}
-
-export function authorCodegenText(url: string, runs: { id: string; run: GoalRun }[]): string {
-  const body: string[] = [];
-  for (const { id, run } of runs) {
-    body.push(`  ${markerStatement({ insertBefore: 0, id, ai: run.goal })}`);
-    for (const statement of run.statements) body.push(`  ${statement}`);
-    for (const statement of run.noEffect) body.push(`  // no visible effect, left out: ${statement}`);
-```
-Replace with:
-```ts
-}
-
-export function authorCodegenText(url: string, runs: { id: string; run: GoalRun }[], markers = true): string {
-  const body: string[] = [];
-  for (const { id, run } of runs) {
-    if (markers) body.push(`  ${markerStatement({ insertBefore: 0, id, ai: run.goal })}`);
-    for (const statement of run.statements) body.push(`  ${statement}`);
-    for (const statement of run.noEffect) body.push(`  // no visible effect, left out: ${statement}`);
-```
-
-**Change 5:** `src/stages/author.ts`
-Identifier: the block that starts near line 90 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-export async function authorDemo(demo: string, opts: AuthorOptions): Promise<AuthorResult> {
-  if (opts.goals.length === 0) throw new Error('give at least one goal (--goal "..." or --goals-file <file>)');
-  const root = opts.root ?? process.cwd();
-  const spec = specFile(demo, root);
-```
-Replace with:
-```ts
-export async function authorDemo(demo: string, opts: AuthorOptions): Promise<AuthorResult> {
-  if (opts.goals.length === 0) throw new Error('give at least one goal (--goal "..." or --goals-file <file>)');
-  const replace = opts.mode?.kind === 'replace' ? opts.mode.scene : null;
-  if (replace !== null && opts.goals.length !== 1) {
-    throw new Error(`--replace ${replace} takes exactly one goal (given ${opts.goals.length})`);
-  }
-  const root = opts.root ?? process.cwd();
-  const spec = specFile(demo, root);
-```
-
-**Change 6:** `src/stages/author.ts`
-Identifier: the block that starts near line 109 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  if (config.ai.description) product.push(`About: ${config.ai.description}`);
-
-  const used = new Set(outlineSpec(spec).items.map((item) => item.markerId).filter((id): id is string => id !== null));
-  const dir = buildDir(demo, root);
-```
-Replace with:
-```ts
-  if (config.ai.description) product.push(`About: ${config.ai.description}`);
-
-  const replay: ReplayPlan | null =
-    opts.mode !== undefined && opts.fresh !== true && !created
-      ? replayPlan(fs.readFileSync(spec, 'utf8'), spec, opts.mode)
-      : null;
-
-  const used = new Set(outlineSpec(spec).items.map((item) => item.markerId).filter((id): id is string => id !== null));
-  const dir = buildDir(demo, root);
-```
-
-**Change 7:** `src/stages/author.ts`
-Identifier: the block that starts near line 122 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    imageQuality: author.imageQuality,
-  });
-
-  const client = opts.client ?? new OpenAiChatClient(settings);
-```
-Replace with:
-```ts
-    imageQuality: author.imageQuality,
-  });
-
-  if (replay !== null && replay.statements > 0) {
-    try {
-      await page.run(replay.code);
-    } catch (e) {
-      await page.close();
-      throw new Error(
-        `could not bring the browser to ${replay.point}: ${shortMessage(e)}\n` +
-          'the spec statements before that point are replayed in a fresh browser; statements that use variables from outside the test cannot run there. Give --fresh to start from the URL instead.',
-      );
-    }
-  }
-
-  const client = opts.client ?? new OpenAiChatClient(settings);
-```
-
-**Change 8:** `src/stages/author.ts`
-Identifier: the block that starts near line 185 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  if (total > 0) {
-    recordedFile = recordedFileOf(demo, root);
-    fs.writeFileSync(recordedFile, authorCodegenText(url, runs));
-    stitched = await stitchDemo(demo, {
-      root,
-```
-Replace with:
-```ts
-  if (total > 0) {
-    recordedFile = recordedFileOf(demo, root);
-    fs.writeFileSync(recordedFile, authorCodegenText(url, runs, replace === null));
-    stitched = await stitchDemo(demo, {
-      root,
-```
-
-**Change 9:** `src/stages/author.ts`
-Identifier: the block that starts near line 194 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-      choose: opts.choose,
-    });
-  }
-  return { demo, created, url, goals, notRun, recordedFile, detailsFile, stitched };
-}
-
-```
-Replace with:
-```ts
-      choose: opts.choose,
-    });
-    if (replace !== null && !stitched.dryRun && !stitched.cancelled) updateScene(spec, replace, { ai: runs[0].run.goal });
-  }
-  return { demo, created, url, goals, notRun, replayed: replay?.statements ?? 0, recordedFile, detailsFile, stitched };
-}
-
-```
-
-**Change 10:** `src/stages/author.ts`
-Identifier: the block that starts near line 201 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  const lines: string[] = [];
-  if (result.created) lines.push(`created demos/${result.demo}/ (bare spec)`);
-  result.goals.forEach((g, i) => {
-    const ok = g.stopped === 'done';
-```
-Replace with:
-```ts
-  const lines: string[] = [];
-  if (result.created) lines.push(`created demos/${result.demo}/ (bare spec)`);
-  if (result.replayed > 0) {
-    lines.push(`replayed ${result.replayed} spec statement${result.replayed === 1 ? '' : 's'} before the first goal`);
-  }
-  result.goals.forEach((g, i) => {
-    const ok = g.stopped === 'done';
-```
-
-**Change 11:** `src/cli.ts`
-Identifier: the options of the `author` command
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  .option('--replace <scene>', 'replace the statements of that scene')
-  .option('--dry-run', 'record the steps but do not change the spec')
-  .option('--narrate', 'run pdg narrate afterwards (writes narrations for the new scenes)')
-```
-Replace with:
-```ts
-  .option('--replace <scene>', 'replace the statements of that scene (takes exactly one goal; the goal becomes the scene\'s ai hint)')
-  .option('--fresh', 'start from the URL; without it --append, --after and --replace first replay the spec up to that point')
-  .option('--dry-run', 'record the steps but do not change the spec')
-  .option('--narrate', 'run pdg narrate afterwards (writes narrations for the new scenes)')
-```
-
-**Change 12:** `src/cli.ts`
-Identifier: the option types of the `author` command
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-        replace?: string;
-        dryRun?: boolean;
-        narrate?: boolean;
+function post(url: string, body: unknown): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const req = http.request(
+      { host: '127.0.0.1', port, path: url, method: 'POST', headers: { 'content-type': 'application/json' } },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => (text += c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, text }));
       },
-```
-Replace with:
-```ts
-        replace?: string;
-        fresh?: boolean;
-        dryRun?: boolean;
-        narrate?: boolean;
-      },
-```
-
-**Change 13:** `src/cli.ts`
-Identifier: the call of `authorDemo` in the `author` command
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-        mode: stitchModeFromFlags(options),
-        dryRun: options.dryRun,
-      });
-      setResult({ author: result, narrate: null });
-```
-Replace with:
-```ts
-        mode: stitchModeFromFlags(options),
-        fresh: options.fresh,
-        dryRun: options.dryRun,
-      });
-      setResult({ author: result, narrate: null });
-```
-
-**Change 14:** `tests/author.test.ts`
-Identifier: the `readGoals` tests at the end of the file; the new tests go after them
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-describe('readGoals', () => {
-  it('reads one goal per line and ignores empty lines and comments', () => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-goals-')), 'goals.txt');
-    fs.writeFileSync(file, '# the tour\nopen the date menu\n\n  filter the pages by the word tool  \r\n# last\n');
-    expect(readGoals(file)).toEqual(['open the date menu', 'filter the pages by the word tool']);
+    );
+    req.on('error', reject);
+    req.end(data);
   });
-});
-```
-Replace with:
-```ts
-describe('readGoals', () => {
-  it('reads one goal per line and ignores empty lines and comments', () => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-goals-')), 'goals.txt');
-    fs.writeFileSync(file, '# the tour\nopen the date menu\n\n  filter the pages by the word tool  \r\n# last\n');
-    expect(readGoals(file)).toEqual(['open the date menu', 'filter the pages by the word tool']);
-  });
-});
-
-describe('authorDemo in place', () => {
-  const EXISTING = [
-    "import { test, expect } from '../../src/demo-fixture';",
-    '',
-    "test('t', async ({ page, demo }) => {",
-    '  await page.goto("http://app.test/");',
-    "  await demo.scene('open', 'We open it.');",
-    "  await page.getByRole('button', { name: 'Open' }).click();",
-    "  await demo.scene('dates', 'We pick a date.', { ai: 'old goal' });",
-    "  await page.getByRole('button', { name: 'Old' }).click();",
-    '  await demo.end();',
-    '});',
-    '',
-  ].join('\n');
-  const OPEN = "await page.getByRole('button', { name: 'Open' }).click();";
-
-  it('--replace replays the spec to the start of the scene, keeps its marker and narration and sets the goal as its ai hint', async () => {
-    const root = makeRoot(EXISTING);
-    const page = new FakePage([S0, S1]);
-    const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
-    const result = await authorDemo('demo-a', { root, goals: [GOAL1], mode: { kind: 'replace', scene: 'dates' }, ...base(page, client) });
-    expect(page.ran).toEqual([`await demo.scene('open', 'We open it.');\n${OPEN}`]);
-    expect(result.replayed).toBe(2);
-    const spec = specOf(root);
-    expect(spec).toContain("  await demo.scene('dates', 'We pick a date.', { ai: 'open the date menu' });");
-    expect(spec).toContain("  await page.getByRole('button', { name: 'Last 30 Days' }).click();");
-    expect(spec).not.toContain("name: 'Old'");
-    expect(spec.match(/demo\.scene\(/g)).toHaveLength(2);
-    expect(formatAuthor(result)).toContain('replayed 2 spec statements before the first goal');
-  });
-
-  it('--replace takes exactly one goal and the browser is not opened otherwise', async () => {
-    const root = makeRoot(EXISTING);
-    let opened = false;
-    const page = new FakePage([S0]);
-    await expect(
-      authorDemo('demo-a', {
-        root,
-        goals: [GOAL1, GOAL2],
-        mode: { kind: 'replace', scene: 'dates' },
-        ...base(page, new ScriptedClient([])),
-        openPage: async () => {
-          opened = true;
-          return page;
-        },
-      }),
-    ).rejects.toThrow('--replace dates takes exactly one goal (given 2)');
-    expect(opened).toBe(false);
-  });
-
-  it('--after replays to the end of the scene; --fresh starts from the URL', async () => {
-    const root = makeRoot(EXISTING);
-    const page = new FakePage([S0, S1]);
-    const client = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
-    await authorDemo('demo-a', { root, goals: [GOAL1], mode: { kind: 'after', scene: 'open' }, dryRun: true, ...base(page, client) });
-    expect(page.ran).toEqual([`await demo.scene('open', 'We open it.');\n${OPEN}`]);
-
-    const fresh = new FakePage([S0, S1]);
-    const client2 = new ScriptedClient([answer([step('click', 'Last 30 Days')]), DONE]);
-    const result = await authorDemo('demo-a', { root, goals: [GOAL1], mode: { kind: 'append' }, fresh: true, dryRun: true, ...base(fresh, client2) });
-    expect(fresh.ran).toEqual([]);
-    expect(result.replayed).toBe(0);
-  });
-
-  it('a replay that fails closes the browser, leaves the spec as it is and suggests --fresh', async () => {
-    const root = makeRoot(EXISTING);
-    const page = new FakePage([S0]);
-    page.run = async (): Promise<void> => {
-      throw new ReferenceError('pageUrl is not defined');
-    };
-    await expect(
-      authorDemo('demo-a', { root, goals: [GOAL1], mode: { kind: 'append' }, ...base(page, new ScriptedClient([])) }),
-    ).rejects.toThrow('could not bring the browser to the end of the demo: pageUrl is not defined');
-    expect(page.closed).toBe(true);
-    expect(specOf(root)).toBe(EXISTING);
-  });
-});
-```
-
-**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/author.test.ts tests/author-replay.test.ts` ends with `Tests  19 passed (19)`. `node bin/pdg.js author --help | grep -c "fresh"` prints `1`.
-
----
-
-## Prompt 4: pdg narrate --instruction and --caption
-
-**Context:** `steerBrief` adds the instruction and the current narration to the extra instructions of the brief, and for a caption the caption style and length (at least 10, at most `captions.maxCharsPerLine` x `captions.maxLines` characters). With either option only the scenes in `--regenerate` are written; a caption goes into the `caption` option through `updateScene`. The result has `caption`, and the summary line says "caption" instead of "narration". The history line records `target` and `instruction`.
-**Target Files:** `src/stages/narrate.ts`, `src/cli.ts`, `tests/narrate.test.ts`
-
-**Change 1:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 2 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { LEVELS, assembleBrief, configWarnings, type Level } from '../ai/brief';
-import { OpenAiChatClient, type LlmClient } from '../ai/llm';
-import { generateNarration, observeFacts } from '../ai/narration';
-```
-Replace with:
-```ts
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { LEVELS, assembleBrief, configWarnings, type Brief, type Level } from '../ai/brief';
-import { OpenAiChatClient, type LlmClient } from '../ai/llm';
-import { generateNarration, observeFacts } from '../ai/narration';
-```
-
-**Change 2:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 8 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-import { loadDemoEvidence } from '../ai/scenes';
-import { setNarrations } from '../ast/narration-edit';
-import { loadConfig } from '../config-loader';
-import { buildDir, readJson } from '../io';
-import { specFile } from '../project';
-import { ObserveFileSchema, type Config } from '../schemas/index';
-import { specHashOf } from '../spec-hash';
-import { observeStage } from './observe';
-```
-Replace with:
-```ts
-import { loadDemoEvidence } from '../ai/scenes';
-import { setNarrations } from '../ast/narration-edit';
-import { updateScene } from '../ast/scene-edit';
-import { loadConfig } from '../config-loader';
-import { buildDir, readJson } from '../io';
-import { specFile } from '../project';
-import { ObserveFileSchema, type Config } from '../schemas/index';
-import { DEFAULT_STYLES } from '../schemas/prompt-defaults';
-import { specHashOf } from '../spec-hash';
-import { observeStage } from './observe';
-```
-
-**Change 3:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 23 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  regenerate?: string[];
-  rewrite?: boolean;
-  thinking?: number;
-  client?: LlmClient;
-```
-Replace with:
-```ts
-  regenerate?: string[];
-  rewrite?: boolean;
-  instruction?: string;
-  caption?: boolean;
-  thinking?: number;
-  client?: LlmClient;
-```
-
-**Change 4:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 44 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-export interface NarrateResult {
-  rows: NarrateRow[];
-  observed: boolean;
-  warnings: string[];
-```
-Replace with:
-```ts
-export interface NarrateResult {
-  rows: NarrateRow[];
-  caption: boolean;
-  observed: boolean;
-  warnings: string[];
-```
-
-**Change 5:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 59 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    extra: { ...extra, chat_template_kwargs: { ...kwargs, enable_thinking: true } },
-  };
 }
 
-```
-Replace with:
-```ts
-    extra: { ...extra, chat_template_kwargs: { ...kwargs, enable_thinking: true } },
-  };
+function eventsOf(text: string): { event: string; data: any }[] {
+  return text
+    .split('\n\n')
+    .filter((block) => block.startsWith('event: '))
+    .map((block) => {
+      const [first, second] = block.split('\n');
+      return { event: first.slice('event: '.length), data: JSON.parse(second.slice('data: '.length)) };
+    });
 }
 
-// The brief for one regenerated scene: the instruction and, for a caption, the caption style and length.
-export function steerBrief(
-  config: Config,
-  brief: Brief,
-  current: string | null,
-  opts: { instruction?: string; caption?: boolean },
-): Brief {
-  const extra: string[] = [];
-  const instructions = brief.ai?.instructions;
-  if (instructions !== undefined) extra.push(instructions);
-  if (opts.caption === true) {
-    extra.push('Write the on-screen caption for this scene, not the spoken narration.');
-    if (current !== null) extra.push(`The spoken narration is: "${current}".`);
-  } else if (opts.instruction !== undefined && current !== null) {
-    extra.push(`The current narration is: "${current}".`);
-  }
-  if (opts.instruction !== undefined) extra.push(opts.instruction.trim());
-  const next: Brief = { ...brief, ai: { ...(brief.ai ?? {}), instructions: extra.join(' ') } };
-  if (opts.caption === true) {
-    const entry = config.ai.styles.caption;
-    next.style = typeof entry === 'string' ? entry : entry !== undefined ? entry.text : DEFAULT_STYLES.caption;
-    next.minChars = 10;
-    next.maxChars = config.captions.maxCharsPerLine * config.captions.maxLines;
-  }
-  return next;
-}
-
-```
-
-**Change 6:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 79 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  if (!fs.existsSync(spec)) throw new Error(`spec not found: ${spec}`);
-  const dir = buildDir(demo, root);
-  const samples = opts.samples ?? 1;
-  const dryRun = opts.dryRun === true || samples > 1;
-```
-Replace with:
-```ts
-  if (!fs.existsSync(spec)) throw new Error(`spec not found: ${spec}`);
-  const dir = buildDir(demo, root);
-  const caption = opts.caption === true;
-  const steered = caption || opts.instruction !== undefined;
-  if (steered && (opts.regenerate ?? []).length === 0) {
-    throw new Error('--instruction and --caption need --regenerate <ids> (the scenes to write)');
-  }
-  if (opts.instruction !== undefined && opts.instruction.trim() === '') throw new Error('--instruction is empty');
-  if (opts.instruction !== undefined && level === 'steps') {
-    throw new Error('--instruction is not used at level steps; use --level hint or higher');
-  }
-  const samples = opts.samples ?? 1;
-  const dryRun = opts.dryRun === true || samples > 1;
-```
-
-**Change 7:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 111 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  const rows: NarrateRow[] = [];
-  const toWrite: { id: string; narration: string }[] = [];
-  const previous: { id: string; narration: string }[] = [];
-
-```
-Replace with:
-```ts
-  const rows: NarrateRow[] = [];
-  const toWrite: { id: string; narration: string }[] = [];
-  const captions: { id: string; caption: string }[] = [];
-  const previous: { id: string; narration: string }[] = [];
-
-```
-
-**Change 8:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 118 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    const empty = existing === null || /^todo\b/i.test(existing);
-    const forced = regenerate.has(scene.id);
-    const rewrite = opts.rewrite === true && !empty;
-    if (!forced && !rewrite && !(scene.ai !== null && empty)) {
-      if (!empty && existing !== null) previous.push({ id: scene.id, narration: existing });
-      rows.push({
-        id: scene.id,
-        status: 'skipped',
-        reason: scene.ai === null ? 'no ai option' : 'already has narration',
-        samples: [],
-        attempts: 0,
-```
-Replace with:
-```ts
-    const empty = existing === null || /^todo\b/i.test(existing);
-    const forced = regenerate.has(scene.id);
-    const rewrite = opts.rewrite === true && !empty && !steered;
-    if (!forced && (steered || (!rewrite && !(scene.ai !== null && empty)))) {
-      if (!empty && existing !== null) previous.push({ id: scene.id, narration: existing });
-      rows.push({
-        id: scene.id,
-        status: 'skipped',
-        reason: steered ? 'not in --regenerate' : scene.ai === null ? 'no ai option' : 'already has narration',
-        samples: [],
-        attempts: 0,
-```
-
-**Change 9:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 132 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-      continue;
-    }
-    const reason = forced ? 'regenerate' : rewrite ? 'rewrite' : 'no narration yet';
-
-    try {
-      const evidence =
-        rewrite && scene.ai === null && existing !== null ? { ...scene, ai: { hint: existing } } : scene;
-      const brief = assembleBrief(config, evidence, i, scenes.length, previous);
-      if (level === 'images' && scene.images === null) throw new Error('no screenshots for this scene');
-      if (level === 'facts') {
-```
-Replace with:
-```ts
-      continue;
-    }
-    const reason = caption ? 'caption' : forced ? 'regenerate' : rewrite ? 'rewrite' : 'no narration yet';
-
-    try {
-      const evidence =
-        rewrite && scene.ai === null && existing !== null ? { ...scene, ai: { hint: existing } } : scene;
-      const assembled = assembleBrief(config, evidence, i, scenes.length, previous);
-      const brief = forced && steered ? steerBrief(config, assembled, empty ? null : existing, opts) : assembled;
-      if (level === 'images' && scene.images === null) throw new Error('no screenshots for this scene');
-      if (level === 'facts') {
-```
-
-**Change 10:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 174 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-            promptHash,
-            narration: r.narration,
-            attempts: r.attempts,
-            soft: r.soft,
-```
-Replace with:
-```ts
-            promptHash,
-            narration: r.narration,
-            target: caption ? 'caption' : 'narration',
-            instruction: opts.instruction ?? null,
-            attempts: r.attempts,
-            soft: r.soft,
-```
-
-**Change 11:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 182 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-        );
-      });
-      previous.push({ id: scene.id, narration: first.narration });
-      if (!dryRun) toWrite.push({ id: scene.id, narration: first.narration });
-      rows.push({
-        id: scene.id,
-```
-Replace with:
-```ts
-        );
-      });
-      if (caption) {
-        if (!empty && existing !== null) previous.push({ id: scene.id, narration: existing });
-        if (!dryRun) captions.push({ id: scene.id, caption: first.narration });
-      } else {
-        previous.push({ id: scene.id, narration: first.narration });
-        if (!dryRun) toWrite.push({ id: scene.id, narration: first.narration });
-      }
-      rows.push({
-        id: scene.id,
-```
-
-**Change 12:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 208 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-
-  if (toWrite.length > 0) setNarrations(spec, toWrite);
-  return { rows, observed, warnings: configWarnings(config) };
-}
-
-```
-Replace with:
-```ts
-
-  if (toWrite.length > 0) setNarrations(spec, toWrite);
-  for (const c of captions) updateScene(spec, c.id, { caption: c.caption });
-  return { rows, caption, observed, warnings: configWarnings(config) };
-}
-
-```
-
-**Change 13:** `src/stages/narrate.ts`
-Identifier: the block that starts near line 238 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  const written = result.rows.filter((r) => r.status === 'written').length;
-  if (written > 0) {
-    lines.push('', `${written} narration${written === 1 ? '' : 's'} written into the spec; review with git diff.`);
-  }
-  return lines.join('\n');
-```
-Replace with:
-```ts
-  const written = result.rows.filter((r) => r.status === 'written').length;
-  if (written > 0) {
-    const what = result.caption ? 'caption' : 'narration';
-    lines.push('', `${written} ${what}${written === 1 ? '' : 's'} written into the spec; review with git diff.`);
-  }
-  return lines.join('\n');
-```
-
-**Change 14:** `src/cli.ts`
-Identifier: the options of the `narrate` command
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-  .option('--rewrite', 'also rewrite scenes that already have a narration, using it as the hint')
-  .option('--show-reasoning', 'print the reasoning of the model (only when it thinks)')
-```
-Replace with:
-```ts
-  .option('--rewrite', 'also rewrite scenes that already have a narration, using it as the hint')
-  .option('--instruction <text>', 'with --regenerate: what to change, for example "shorter, mention the export button" (the current narration is given to the model)')
-  .option('--caption', 'with --regenerate: write a short on-screen caption instead; the narration and the audio stay as they are')
-  .option('--show-reasoning', 'print the reasoning of the model (only when it thinks)')
-```
-
-**Change 15:** `src/cli.ts`
-Identifier: the option types of the `narrate` command
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-        rewrite?: boolean;
-        showReasoning?: boolean;
-```
-Replace with:
-```ts
-        rewrite?: boolean;
-        instruction?: string;
-        caption?: boolean;
-        showReasoning?: boolean;
-```
-
-**Change 16:** `src/cli.ts`
-Identifier: the call of `narrateDemo` in the `narrate` command (the first line starts with a tab)
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-	rewrite: options.rewrite,
-        thinking: thinkingTokens,
-```
-Replace with:
-```ts
-	rewrite: options.rewrite,
-        instruction: options.instruction,
-        caption: options.caption,
-        thinking: thinkingTokens,
-```
-
-**Change 17:** `tests/narrate.test.ts`
-Identifier: the block that starts near line 195 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    const text = formatNarrate({
-      warnings: ['ai.title and ai.description are not set'],
-      observed: true,
-      rows: [
-```
-Replace with:
-```ts
-    const text = formatNarrate({
-      warnings: ['ai.title and ai.description are not set'],
-      caption: false,
-      observed: true,
-      rows: [
-```
-
-**Change 18:** `tests/narrate.test.ts`
-Identifier: the block that starts near line 210 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    expect(text).toContain('1 narration written into the spec; review with git diff.');
+beforeAll(async () => {
+  llama = http.createServer((req, res) => {
+    let text = '';
+    req.on('data', (c) => (text += c));
+    req.on('end', () => {
+      bodies.push(JSON.parse(text));
+      const a = answers.shift() ?? { content: 'no more answers' };
+      const tool_calls = (a.calls ?? []).map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: a.content ?? null, ...(tool_calls.length > 0 ? { tool_calls } : {}) } }] }));
+    });
   });
-});
-```
-Replace with:
-```ts
-    expect(text).toContain('1 narration written into the spec; review with git diff.');
-  });
+  await new Promise<void>((resolve) => llama.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(llama.address() as AddressInfo).port}/v1`;
+
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-ui-chat-'));
+  fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), SPEC);
+  fs.writeFileSync(path.join(root, 'pdg.config.json'), JSON.stringify({ ai: { title: 'Shop', narration: { baseURL: url } } }));
+  ui = createUiServer({ root, cliPath: path.join(process.cwd(), 'bin', 'pdg.js'), staticDir: path.join(root, 'no-ui'), watch: false });
+  port = await ui.listen(0);
 });
 
-describe('narrateDemo with an instruction or a caption', () => {
-  const userTextOf = (client: FnClient): string =>
-    client.requests[0].messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
+afterAll(async () => {
+  await ui.close();
+  await new Promise<void>((resolve) => llama.close(() => resolve()));
+});
 
-  it('--instruction rewrites only the given scenes and gives the model the instruction and the current narration', async () => {
-    const { root, spec } = makeRoot();
-    const client = new FnClient(good);
-    const result = await narrateDemo('demo-a', { root, config, regenerate: ['three'], instruction: 'Mention the receipt.', client });
-    expect(result.rows.map((r) => [r.id, r.status])).toEqual([
-      ['one', 'skipped'],
-      ['two', 'skipped'],
-      ['three', 'written'],
-      ['four', 'skipped'],
-    ]);
-    expect(result.rows[0].reason).toBe('not in --regenerate');
-    expect(client.requests).toHaveLength(1);
-    expect(userTextOf(client)).toContain('Extra instructions: The current narration is: "Keep me.". Mention the receipt.');
-    expect(specLine(spec, 'three')).toBe(
-      "  await demo.scene('three', 'In part 1 we use the shop and watch it change.', { ai: 'Pay for the order' });",
+describe('chat tools on the server', () => {
+  const tools = () =>
+    createChatTools({ root, cli: { root, cliPath: path.join(process.cwd(), 'bin', 'pdg.js') }, runner: new JobRunner({ root, cliPath: 'unused' }), demo: 'demo-a', headed: false });
+
+  it('lists the scenes in the system prompt and shows the steps of a scene', async () => {
+    const system = chatSystemPrompt(root, 'demo-a', resolveConfig({ ai: { title: 'Shop' } }));
+    expect(system).toContain('Product: Shop');
+    expect(system).toContain('- intro: "Open the app.", pause 400 ms');
+    expect(system).toContain('- details: (silent), ai hint "show the details"');
+    const shown = await tools().run({ id: 'c', name: 'show_scene', arguments: '{"scene":"intro"}' }, () => undefined);
+    expect(shown.split('\n').slice(1)).toEqual(['Recorded steps:', '  1. click button "Go"', '  2. click link "Pages"']);
+    await expect(tools().run({ id: 'c', name: 'show_scene', arguments: '{"scene":"nope"}' }, () => undefined)).rejects.toThrow(
+      'scene "nope" not found (scenes: intro, details)',
     );
   });
 
-  it('--caption writes the caption and leaves the narration as it is', async () => {
-    const { root, spec } = makeRoot();
-    const client = new FnClient(good);
-    const result = await narrateDemo('demo-a', { root, config, regenerate: ['three'], caption: true, client });
-    expect(result.caption).toBe(true);
-    expect(result.rows[2]).toMatchObject({ status: 'written', reason: 'caption' });
-    expect(userTextOf(client)).toContain('Write the on-screen caption for this scene, not the spoken narration. The spoken narration is: "Keep me.".');
-    expect(userTextOf(client)).toContain('at most 12 words');
-    expect(specLine(spec, 'three')).toBe(
-      "  await demo.scene('three', 'Keep me.', { caption: 'In part 1 we use the shop and watch it change.', ai: 'Pay for the order' });",
-    );
-    expect(formatNarrate(result)).toContain('1 caption written into the spec');
+  it('checks the arguments of a call', () => {
+    expect(parseToolArguments({ id: 'c', name: 'set_pause', arguments: '{"scene":"intro","padMs":"800"}' })).toEqual({ scene: 'intro', padMs: 800 });
+    expect(() => parseToolArguments({ id: 'c', name: 'set_pause', arguments: '{"scene":"intro"}' })).toThrow('set_pause: padMs:');
+    expect(() => parseToolArguments({ id: 'c', name: 'fly', arguments: '{}' })).toThrow('unknown tool "fly"');
+    expect(() => parseToolArguments({ id: 'c', name: 'run_demo', arguments: '{draft' })).toThrow('are not JSON');
+  });
+});
+
+describe('POST /api/chat', () => {
+  it('edits a scene through a tool call and streams the new messages', async () => {
+    answers.push({ calls: [{ id: 'c1', name: 'set_caption', args: { scene: 'intro', caption: 'Welcome' } }] }, { content: 'The caption of intro is now "Welcome".' });
+    const res = await post('/api/chat', { demo: 'demo-a', messages: [{ role: 'user', content: 'caption for intro: Welcome' }] });
+    expect(res.status).toBe(200);
+    const events = eventsOf(res.text);
+    expect(events.map((e) => e.event)).toEqual(['message', 'tool', 'message', 'message', 'end']);
+    expect(events[2].data.message.content).toContain('caption "Welcome"');
+    expect(events[4].data).toEqual({ state: 'done', pending: [], error: null });
+    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8')).toContain("{ caption: 'Welcome', padMs: 400 }");
+    expect(bodies[bodies.length - 1].chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(bodies[0].messages[0].content).toContain('You help the user improve the narrated product demo video "demo-a"');
   });
 
-  it('--instruction and --caption need --regenerate, and --instruction needs a level above steps', async () => {
-    const { root } = makeRoot();
-    const client = new FnClient(good);
-    await expect(narrateDemo('demo-a', { root, config, caption: true, client })).rejects.toThrow(
-      '--instruction and --caption need --regenerate <ids>',
-    );
-    await expect(
-      narrateDemo('demo-a', { root, config, regenerate: ['one'], instruction: 'Shorter.', level: 'steps', client }),
-    ).rejects.toThrow('--instruction is not used at level steps');
-    expect(client.requests).toHaveLength(0);
+  it('asks before a long action and declines it when the user says no', async () => {
+    answers.push({ content: 'Rendering a draft.', calls: [{ id: 'r1', name: 'run_demo', args: { draft: true } }] });
+    const first = eventsOf((await post('/api/chat', { demo: 'demo-a', messages: [{ role: 'user', content: 'draft please' }] })).text);
+    const end = first[first.length - 1];
+    expect(end.data).toEqual({ state: 'needs-approval', pending: [{ id: 'r1', name: 'run_demo', arguments: '{"draft":true}' }], error: null });
+    const history = [{ role: 'user', content: 'draft please' }, first[0].data.message];
+
+    const undecided = await post('/api/chat', { demo: 'demo-a', messages: history });
+    expect(undecided.status).toBe(400);
+    expect(JSON.parse(undecided.text).error).toContain('decide on the waiting actions first: run_demo (r1)');
+
+    answers.push({ content: 'OK, no draft.' });
+    const declined = eventsOf((await post('/api/chat', { demo: 'demo-a', messages: history, decisions: { r1: false } })).text);
+    expect(declined.map((e) => e.event)).toEqual(['message', 'message', 'end']);
+    expect(declined[0].data.message.content).toBe('Not run: the user declined this action.');
+    expect(ui.runner.list()).toEqual([]);
+  });
+
+  it('refuses a bad body and says when there is nothing to cancel', async () => {
+    const bad = await post('/api/chat', { demo: 'demo-a', messages: [{ role: 'system', content: 'x' }] });
+    expect(bad.status).toBe(400);
+    expect((await post('/api/chat', { demo: 'nope', messages: [{ role: 'user', content: 'x' }] })).status).toBe(404);
+    expect(JSON.parse((await post('/api/chat/cancel', {})).text)).toEqual({ cancelled: false });
   });
 });
 ```
 
-**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/narrate.test.ts` ends with `Tests  13 passed (13)`. `node bin/pdg.js narrate --help | grep -c "with --regenerate"` prints `2`.
+**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/ui-chat.test.ts` ends with `Tests  5 passed (5)`.
 
 ---
 
-## Prompt 5: the UI job API
+## Prompt 4: documentation
 
-**Context:** `author` accepts `fresh`, `narrate` accepts `instruction` (text) and `caption`. They become `--fresh`, `--instruction=<text>` and `--caption`.
-**Target Files:** `src/ui/commands.ts`, `tests/ui-commands.test.ts`
+**Context:** The two routes in the API table and a Chat section: the body, the events, how a turn runs and what each tool runs.
+**Target Files:** `docs/ui.md`
 
-**Change 1:** `src/ui/commands.ts`
-Identifier: the block that starts near line 41 of the original file
+**Change 1:** `docs/ui.md`
+Identifier: the block that starts near line 56 of the original file
 Instruction: find this block (it occurs exactly once) and replace it with the new block.
 Find:
-```ts
-      regenerate: z.array(Name).optional(),
-      rewrite: z.boolean().optional(),
-    })
-    .strict(),
+```markdown
+| `POST /api/jobs/<id>/cancel` | `{}` | `{ cancelled }`; the command and every program it started are stopped |
+| `GET /api/watch` | | server-sent events: `change` `{ kind: "spec" \| "config", demo }` when a file changes on disk, `job` when a job starts or ends |
+
+A job is `{ id, command, demo, argv, state, startedAt, endedAt, exitCode, result, error }`; `state` is `running`, `done`, `failed` or `cancelled`; `result` is what the command wrote to `PDG_RESULT` (see `docs/runbook.md`).
 ```
 Replace with:
-```ts
-      regenerate: z.array(Name).optional(),
-      rewrite: z.boolean().optional(),
-      instruction: Text.optional(),
-      caption: z.boolean().optional(),
-    })
-    .strict(),
+```markdown
+| `POST /api/jobs/<id>/cancel` | `{}` | `{ cancelled }`; the command and every program it started are stopped |
+| `GET /api/watch` | | server-sent events: `change` `{ kind: "spec" \| "config", demo }` when a file changes on disk, `job` when a job starts or ends |
+| `POST /api/chat` | `{ demo, messages, decisions?, thinking?, headed?, role? }` | server-sent events in the answer (see "Chat" below); 400 for a bad body, 409 while another chat answer runs |
+| `POST /api/chat/cancel` | `{}` | `{ cancelled }`; stops the running chat answer and the job it started |
+
+A job is `{ id, command, demo, argv, state, startedAt, endedAt, exitCode, result, error }`; `state` is `running`, `done`, `failed` or `cancelled`; `result` is what the command wrote to `PDG_RESULT` (see `docs/runbook.md`).
 ```
 
-**Change 2:** `src/ui/commands.ts`
-Identifier: the block that starts near line 65 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-      loadStorage: Text.optional(),
-      placement: Placement.optional(),
-      dryRun: z.boolean().optional(),
-      narrate: z.boolean().optional(),
-```
-Replace with:
-```ts
-      loadStorage: Text.optional(),
-      placement: Placement.optional(),
-      fresh: z.boolean().optional(),
-      dryRun: z.boolean().optional(),
-      narrate: z.boolean().optional(),
-```
-
-**Change 3:** `src/ui/commands.ts`
-Identifier: the block that starts near line 123 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-      break;
-    case 'narrate':
-      argv = ['narrate', demo, ...value(o.level, '--level'), ...flag(o.dryRun, '--dry-run'), ...value(o.samples, '--samples'), ...(o.regenerate !== undefined && o.regenerate.length > 0 ? value(o.regenerate.join(','), '--regenerate') : []), ...flag(o.rewrite, '--rewrite')];
-      break;
-    case 'stitch':
-```
-Replace with:
-```ts
-      break;
-    case 'narrate':
-      argv = ['narrate', demo, ...value(o.level, '--level'), ...flag(o.dryRun, '--dry-run'), ...value(o.samples, '--samples'), ...(o.regenerate !== undefined && o.regenerate.length > 0 ? value(o.regenerate.join(','), '--regenerate') : []), ...flag(o.rewrite, '--rewrite'), ...value(o.instruction, '--instruction'), ...flag(o.caption, '--caption')];
-      break;
-    case 'stitch':
-```
-
-**Change 4:** `src/ui/commands.ts`
-Identifier: the block that starts near line 132 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-      break;
-    case 'author':
-      argv = ['author', demo, ...value(o.url, '--url'), ...(o.goals as string[]).flatMap((g) => value(g, '--goal')), ...value(o.steps, '--steps'), ...value(o.vision, '--vision'), ...flag(o.headed, '--headed'), ...value(o.loadStorage, '--load-storage'), ...placementFlags(o.placement), ...flag(o.dryRun, '--dry-run'), ...flag(o.narrate, '--narrate')];
-      break;
-  }
-```
-Replace with:
-```ts
-      break;
-    case 'author':
-      argv = ['author', demo, ...value(o.url, '--url'), ...(o.goals as string[]).flatMap((g) => value(g, '--goal')), ...value(o.steps, '--steps'), ...value(o.vision, '--vision'), ...flag(o.headed, '--headed'), ...value(o.loadStorage, '--load-storage'), ...placementFlags(o.placement), ...flag(o.fresh, '--fresh'), ...flag(o.dryRun, '--dry-run'), ...flag(o.narrate, '--narrate')];
-      break;
-  }
-```
-
-**Change 5:** `tests/ui-commands.test.ts`
-Identifier: the block that starts near line 17 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```ts
-    ]);
-    expect(jobRequest('lint', { demo: 'd' })).toEqual({ command: 'lint', demo: 'd', argv: ['lint', 'd'] });
-  });
-
-```
-Replace with:
-```ts
-    ]);
-    expect(jobRequest('lint', { demo: 'd' })).toEqual({ command: 'lint', demo: 'd', argv: ['lint', 'd'] });
-  });
-
-  it('passes the scene-level options of author and narrate', () => {
-    expect(
-      jobRequest('author', { demo: 'd', goals: ['pick a date'], placement: { kind: 'replace', scene: 'dates' }, fresh: true }).argv,
-    ).toEqual(['author', 'd', '--goal=pick a date', '--replace=dates', '--fresh']);
-    expect(jobRequest('narrate', { demo: 'd', regenerate: ['a'], instruction: '-shorter', caption: true }).argv).toEqual([
-      'narrate',
-      'd',
-      '--regenerate=a',
-      '--instruction=-shorter',
-      '--caption',
-    ]);
-  });
-
-```
-
-**Verify:** `npx tsc --noEmit` prints nothing. `npx vitest run tests/ui-commands.test.ts` ends with `Tests  5 passed (5)`.
-
----
-
-## Prompt 6: documentation
-
-**Context:** The new options in the AI guide, the quickstart and the UI API table.
-**Target Files:** `docs/ai.md`, `docs/ai-quickstart.md`, `docs/ui.md`
-
-**Change 1:** `docs/ai.md`
-Identifier: the block that starts near line 136 of the original file
+**Change 2:** `docs/ui.md`
+Identifier: the block that starts near line 85 of the original file
 Instruction: find this block (it occurs exactly once) and replace it with the new block.
 Find:
 ````markdown
-node bin/pdg.js narrate <demo> --regenerate a,b      # also (re)write these scenes
-node bin/pdg.js narrate <demo> --level hint          # evidence level (default: ai.level)
+curl -sN http://127.0.0.1:4321/api/jobs/<id>/events
 ```
-
 ````
 Replace with:
 ````markdown
-node bin/pdg.js narrate <demo> --regenerate a,b      # also (re)write these scenes
-node bin/pdg.js narrate <demo> --level hint          # evidence level (default: ai.level)
-node bin/pdg.js narrate <demo> --regenerate a --instruction "shorter, mention the export button"
-node bin/pdg.js narrate <demo> --regenerate a --caption   # write the caption only
+curl -sN http://127.0.0.1:4321/api/jobs/<id>/events
 ```
 
+## Chat
+
+The chat (phase 2) lets the model change one demo through the tools in `src/ai/chat-tools.ts`. The server keeps no conversation: the client sends the whole history with every request and stores the new messages it gets back.
+
+Body of `POST /api/chat`:
+
+- `demo`: the demo the chat works on.
+- `messages`: the conversation, oldest first. A message is `{ role: "user", content }`, `{ role: "assistant", content, tool_calls?, reasoning? }` or `{ role: "tool", content, tool_call_id }`, as the events delivered them. The last message is a user message, or the assistant message whose actions wait for a decision.
+- `decisions`: `{ "<tool call id>": true | false }` for the actions that wait for approval.
+- `thinking`: `off` (default), `on` or `config` (as set in `chat_template_kwargs` of the settings).
+- `headed`: `true` shows the browser window when a tool records steps or renders the video.
+- `role`: `narration` (default) or `implementer`: which model settings (`ai.narration` or `ai.implementer`) the chat uses.
+
+The answer is a stream of server-sent events:
+
+| event | data |
+|---|---|
+| `message` | `{ message }`: a new assistant or tool message; append it to the history |
+| `tool` | `{ id, name }`: a tool call starts |
+| `log` | `{ id, line }`: an output line of the job a tool call started |
+| `end` | `{ state, pending, error }`: `state` is `done`, `needs-approval`, `cancelled` or `failed`; `pending` lists the calls `[{ id, name, arguments }]` that wait for approval |
+
+How a turn runs: the server sends the history to the model, with a system prompt that names the product and lists the current scenes. When the model calls tools, the server runs them and sends the results back to the model, until the model answers in text (at most 8 rounds). Reads (`list_scenes`, `show_scene`) run in the server; `set_narration`, `set_caption`, `set_pause` and `remove_scene` run `pdg scene`; `rewrite_narration` and `write_caption` run `pdg narrate --regenerate <scene> --instruction ...` (with `--caption` for the caption) as a job.
+
+`reauthor_scene` (`pdg author --replace <scene>`), `add_scene` (`pdg author --after <scene>` or `--append`) and `run_demo` (`pdg run`, with `--draft` when asked) take minutes and open a browser, so the turn ends with `needs-approval` instead. The client shows the pending calls and sends the same history again with `decisions`. Approved calls run as jobs, refused ones get the answer "Not run: the user declined this action.", and the model continues. A user message sent instead of a decision counts as a refusal. Jobs started by the chat show in `GET /api/jobs` like any other job; while another job runs, a tool that needs a job answers with an error that the model reads.
+
+A tool that fails (unknown scene, bad arguments, a failed job) does not end the turn: the model gets the error as the tool result and can try again or ask. One chat answer runs at a time. `POST /api/chat/cancel`, or closing the connection, stops it; a tool call that was running gets the answer "Stopped: the user cancelled the chat.".
 ````
 
-**Change 2:** `docs/ai.md`
-Identifier: the block that starts near line 141 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-
-More options: `--rewrite` also rewrites scenes that already have a narration, using it as the hint (scenes with an `ai` option keep their hint), so short manual narrations can be upgraded without annotating every scene. `pdg run <demo> --narrate` runs `narrate` first and then the whole pipeline.
-
-## pdg propose
-```
-Replace with:
-```markdown
-
-More options: `--rewrite` also rewrites scenes that already have a narration, using it as the hint (scenes with an `ai` option keep their hint), so short manual narrations can be upgraded without annotating every scene. `pdg run <demo> --narrate` runs `narrate` first and then the whole pipeline.
-
-`--instruction <text>` (with `--regenerate`) says what to change. Only the scenes in `--regenerate` are written; the model gets the instruction and the current narration as extra instructions, after the scene's own `ai.instructions`. It needs a level above `steps`, because the prompt has no extra instructions at that level.
-
-`--caption` (with `--regenerate`) writes a short on-screen caption into the marker's `caption` option instead of the narration, so the text on screen can differ from the audio. The narration, `tts` and the audio stay as they are. The caption uses the `caption` style (`ai.styles.caption`, or the built-in "One short sentence of at most 12 words ..."), at least 10 and at most `captions.maxCharsPerLine` x `captions.maxLines` characters (84 by default), and the model gets the spoken narration. `--instruction` can be added.
-
-## pdg propose
-```
-
-**Change 3:** `docs/ai.md`
-Identifier: the block that starts near line 163 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-
-The model operates the page for each goal (the same engine as `pdg author-probe`, see below), the goals run one after the other in one browser session, and every goal becomes a scene: `await demo.scene('<id>', null, { ai: '<the goal>' });` followed by the statements that had an effect. The recording is written to `.build/<demo>/codegen.ts` and stitched into the spec like `pdg codegen` does (a missing demo is created as a bare demo and needs `--url`; for a spec that already has statements give `--append`, `--after <scene>` or `--replace <scene>`, or the terminal asks; `--dry-run` records without changing the spec; the old spec is saved to `.build/<demo>/spec.before-stitch.ts`). The first goal that is not reached stops the run (the page is then in an unknown state); what it did before is kept, with a comment `// goal not reached (...)` in the recorded file. Steps that changed nothing are left out of the spec and shown as comments in the recorded file. The goals are the hints of the scenes, so `pdg narrate <demo>` (or `--narrate`) writes the narrations next. Details are in `.build/<demo>/author.json`. The model decides when a goal is done: say in the goal what the end state is (for example "from September 1 to September 30"), and look at the result before you make the video.
-
-## pdg author-probe (experiment)
-```
-Replace with:
-````markdown
-
-The model operates the page for each goal (the same engine as `pdg author-probe`, see below), the goals run one after the other in one browser session, and every goal becomes a scene: `await demo.scene('<id>', null, { ai: '<the goal>' });` followed by the statements that had an effect. The recording is written to `.build/<demo>/codegen.ts` and stitched into the spec like `pdg codegen` does (a missing demo is created as a bare demo and needs `--url`; for a spec that already has statements give `--append`, `--after <scene>` or `--replace <scene>`, or the terminal asks; `--dry-run` records without changing the spec; the old spec is saved to `.build/<demo>/spec.before-stitch.ts`). The first goal that is not reached stops the run (the page is then in an unknown state); what it did before is kept, with a comment `// goal not reached (...)` in the recorded file. Steps that changed nothing are left out of the spec and shown as comments in the recorded file. The goals are the hints of the scenes, so `pdg narrate <demo>` (or `--narrate`) writes the narrations next. Details are in `.build/<demo>/author.json`. The model decides when a goal is done: say in the goal what the end state is (for example "from September 1 to September 30"), and look at the result before you make the video.
-
-### Changing one scene in place
-
-```
-node bin/pdg.js author <demo> --replace <scene> --goal "pick September 2026 in the date menu"
-node bin/pdg.js author <demo> --after <scene> --goal "open the export menu"
-```
-
-With `--append`, `--after <scene>` or `--replace <scene>` the browser is first brought to that point: the spec statements before it are run in the new browser (the first `page.goto` is left out, because the browser already opens the start URL; `demo.scene`, `demo.wait` and `demo.end` do nothing there). `--replace` runs up to the scene's marker, `--after` up to the end of the scene, `--append` up to `demo.end()`. Then the goals run from there. The output says how many statements were replayed. `--fresh` skips the replay and starts from the URL, as before.
-
-`--replace <scene>` takes exactly one goal. The scene keeps its marker, id, narration and caption; its statements are replaced by the new ones and its `ai` hint becomes the goal. Rewrite the narration afterwards with `pdg narrate <demo> --regenerate <scene>`.
-
-The replay runs the statements as plain JavaScript in one function, with `page`, `expect` and `demo` defined (TypeScript types are taken out on Node 22.13 or newer). A statement that uses a variable defined outside the test (for example a URL built at the top of the file) cannot run there; the error says "could not bring the browser to ..." and names the failure. Use `--fresh` then, or move the value into the test.
-
-## pdg author-probe (experiment)
-````
-
-**Change 4:** `docs/ai-quickstart.md`
-Identifier: the block that starts near line 41 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-
-- A demo that does not exist is created as a bare demo (`--url` needed); a spec that already has statements needs `--append`, `--after <scene>` or `--replace <scene>` (or the terminal asks). The old spec is saved to `.build/<demo>/spec.before-stitch.ts`. `--dry-run` records without changing the spec.
-- The goals run in one browser session, in order. The first goal that is not reached stops the run; what it did is kept with a comment in `.build/<demo>/codegen.ts`.
-- **Write the end state into the goal** ("from September 1 to September 30"). The model decides itself when a goal is done, and it can be wrong.
-```
-Replace with:
-```markdown
-
-- A demo that does not exist is created as a bare demo (`--url` needed); a spec that already has statements needs `--append`, `--after <scene>` or `--replace <scene>` (or the terminal asks). The old spec is saved to `.build/<demo>/spec.before-stitch.ts`. `--dry-run` records without changing the spec.
-- With `--append`, `--after` or `--replace` the spec is first replayed up to that point, so the goals start where the new steps go. `--replace <scene> --goal "..."` re-records one scene in place (one goal). `--fresh` starts from the URL instead.
-- The goals run in one browser session, in order. The first goal that is not reached stops the run; what it did is kept with a comment in `.build/<demo>/codegen.ts`.
-- **Write the end state into the goal** ("from September 1 to September 30"). The model decides itself when a goal is done, and it can be wrong.
-```
-
-**Change 5:** `docs/ai-quickstart.md`
-Identifier: the block that starts near line 63 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-
-- `pdg narrate <demo> --rewrite` rewrites scenes that already have a narration, using the old text as the hint.
-- `pdg run <demo> --narrate` narrates first, then runs the pipeline.
-- To change the narration of one scene, edit it in the spec; `pdg run` then re-runs only what depends on it.
-```
-Replace with:
-```markdown
-
-- `pdg narrate <demo> --rewrite` rewrites scenes that already have a narration, using the old text as the hint.
-- `pdg narrate <demo> --regenerate <scene> --instruction "shorter"` rewrites one scene with an instruction; add `--caption` to write only the on-screen caption.
-- `pdg run <demo> --narrate` narrates first, then runs the pipeline.
-- To change the narration of one scene, edit it in the spec; `pdg run` then re-runs only what depends on it.
-```
-
-**Change 6:** `docs/ui.md`
-Identifier: the block that starts near line 71 of the original file
-Instruction: find this block (it occurs exactly once) and replace it with the new block.
-Find:
-```markdown
-| `lint`, `preview` | |
-| `propose` | `apply`, `dryRun` |
-| `narrate` | `level`, `dryRun`, `samples`, `regenerate` (list of scene ids), `rewrite` |
-| `stitch` | `placement`, `dryRun` |
-| `codegen` | `url`, `placement`, `noStitch`, `dryRun`, `loadStorage`, `saveStorage` |
-| `author` | `url`, `goals` (list, at least one), `steps`, `vision`, `headed`, `loadStorage`, `placement`, `dryRun`, `narrate` |
-
-`codegen` and `author --headed` open a browser window on your desktop, as from the terminal. A command never asks a question: when the spec already has statements, `stitch`, `codegen` and `author` need a `placement`.
-```
-Replace with:
-```markdown
-| `lint`, `preview` | |
-| `propose` | `apply`, `dryRun` |
-| `narrate` | `level`, `dryRun`, `samples`, `regenerate` (list of scene ids), `rewrite`, `instruction`, `caption` |
-| `stitch` | `placement`, `dryRun` |
-| `codegen` | `url`, `placement`, `noStitch`, `dryRun`, `loadStorage`, `saveStorage` |
-| `author` | `url`, `goals` (list, at least one), `steps`, `vision`, `headed`, `loadStorage`, `placement`, `fresh`, `dryRun`, `narrate` |
-
-`codegen` and `author --headed` open a browser window on your desktop, as from the terminal. A command never asks a question: when the spec already has statements, `stitch`, `codegen` and `author` need a `placement`.
-```
-
-**Verify:** `grep -c "Changing one scene in place" docs/ai.md` prints `1`. `grep -c "fresh" docs/ui.md` prints `1`. `npm run check` shows no failed test and ends with `Tests  648 passed (648)`.
+**Verify:** `grep -c "^## Chat$" docs/ui.md` prints `1`. `npm run check` shows no failed test and ends with `Tests  660 passed (660)`.
 
 ---
 
 ## Review gate (human)
 
-Try it on a demo that already has scenes, with your llama.cpp model:
+The chat panel comes in P2-4, so try the API with `curl` against your llama.cpp server (started with `--jinja`). Start `pdg ui`, then in another terminal:
 
 ```
-node bin/pdg.js author <demo> --replace <scene> --goal "<what the scene should do now>" --headed
-node bin/pdg.js narrate <demo> --regenerate <scene> --instruction "shorter, mention <something>" --dry-run
-node bin/pdg.js narrate <demo> --regenerate <scene> --caption --dry-run
+curl -sN -X POST -H 'content-type: application/json' \
+  -d '{"demo":"<demo>","messages":[{"role":"user","content":"What does the first scene say?"}]}' \
+  http://127.0.0.1:4321/api/chat
+curl -sN -X POST -H 'content-type: application/json' \
+  -d '{"demo":"<demo>","messages":[{"role":"user","content":"Make the caption of <scene> shorter, keep the audio."}]}' \
+  http://127.0.0.1:4321/api/chat
+curl -sN -X POST -H 'content-type: application/json' \
+  -d '{"demo":"<demo>","messages":[{"role":"user","content":"Render a quick draft."}]}' \
+  http://127.0.0.1:4321/api/chat
 ```
 
-Check three things and report back:
+Check and report back:
 
-1. The browser reaches the start of the scene before the goal runs (watch with `--headed`). If the replay fails, paste the error: it shows which statements cannot be replayed in your specs.
-2. After `--replace`, `git diff` shows only that scene's statements and its `ai` hint changed.
-3. The instruction and caption outputs follow what you asked. If the caption is too long or reads like narration, the `caption` style in `ai.styles` is the place to tune it.
+1. The first answers in text after a `show_scene` or `list_scenes` call (or straight from the scene list in the prompt).
+2. The second runs `write_caption`: you see `tool`, `log` lines of the narrate job, and `git diff` shows only the caption of that scene changed.
+3. The third ends with `"state":"needs-approval"` and a `run_demo` call in `pending`, and nothing is rendered.
+4. How long each answer took. Thinking is off by default; with `"thinking":"on"` in the body expect about twice the time, as in the tool check.
 
-After this, P2-3 (the chat loop on the server) uses these commands as the tools `reauthor_scene`, `rewrite_narration` and `write_caption`.
+After this, P2-4 adds the chat panel: the conversation per demo in IndexedDB, import and export, the approval buttons, and the thinking and show-browser switches.

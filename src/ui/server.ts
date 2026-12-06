@@ -2,8 +2,13 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
+import { ChatBodySchema, runChat, type ChatEvent } from '../ai/chat';
+import { OpenAiChatClient } from '../ai/llm';
 import { renderConfigSchema } from '../config-docs';
+import { loadConfig } from '../config-loader';
 import { buildDir } from '../io';
+import { settingsWithThinking } from '../stages/tool-check';
+import { chatSystemPrompt, createChatTools } from './chat-runner';
 import { jobRequest, sceneArgv } from './commands';
 import { configData, demoDetail, listDemos, previewOf, saveConfig, saveSpec, assertDemo } from './data';
 import { HttpError, insideDir, openEvents, readJsonBody, sendJson, serveFile } from './http';
@@ -69,6 +74,7 @@ export function createUiServer(opts: UiServerOptions): UiServer {
   const watchClients = new Set<(event: string, data: unknown) => void>();
   const openStreams = new Set<http.ServerResponse>();
   let stopWatching: (() => void) | null = null;
+  let activeChat: AbortController | null = null;
 
   const busyFor = (demo: string): void => {
     const job = runner.current();
@@ -208,6 +214,69 @@ export function createUiServer(opts: UiServerOptions): UiServer {
       },
     ],
     [
+      'POST',
+      /^\/api\/chat$/,
+      async (req, res) => {
+        const parsed = ChatBodySchema.safeParse(await readJsonBody(req));
+        if (!parsed.success) {
+          throw new HttpError(400, parsed.error.issues.map((i) => `${i.path.map(String).join('.') || '(body)'}: ${i.message}`).join('; '));
+        }
+        const body = parsed.data;
+        assertDemo(opts.root, body.demo);
+        if (activeChat !== null) throw new HttpError(409, 'the chat is answering already; wait for it or cancel it');
+        let config;
+        try {
+          config = loadConfig(opts.root, body.demo);
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        const settings = settingsWithThinking(config.ai[body.role ?? 'narration'], body.thinking ?? 'off');
+        const controller = new AbortController();
+        activeChat = controller;
+        let send: ((event: string, data: unknown) => void) | null = null;
+        let finished = false;
+        const emit = (e: ChatEvent): void => {
+          if (send === null) {
+            send = openEvents(res);
+            openStreams.add(res);
+          }
+          send(e.event, e.data);
+        };
+        res.on('close', () => {
+          if (!finished) controller.abort();
+        });
+        try {
+          await runChat({
+            messages: body.messages,
+            decisions: body.decisions,
+            client: new OpenAiChatClient(settings),
+            tools: createChatTools({ root: opts.root, cli, runner, demo: body.demo, headed: body.headed === true }),
+            system: () => chatSystemPrompt(opts.root, body.demo, config),
+            emit,
+            signal: controller.signal,
+          });
+        } catch (e) {
+          if (send === null) throw new HttpError(400, (e as Error).message);
+          emit({ event: 'end', data: { state: 'failed', pending: [], error: (e as Error).message } });
+        } finally {
+          finished = true;
+          activeChat = null;
+          openStreams.delete(res);
+          if (send !== null) res.end();
+        }
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/chat\/cancel$/,
+      async (req, res) => {
+        await readJsonBody(req);
+        const chat = activeChat;
+        if (chat !== null) chat.abort();
+        sendJson(res, 200, { cancelled: chat !== null });
+      },
+    ],
+    [
       'GET',
       /^\/api\/watch$/,
       (req, res) => {
@@ -290,6 +359,7 @@ export function createUiServer(opts: UiServerOptions): UiServer {
     },
     close(): Promise<void> {
       stopWatching?.();
+      activeChat?.abort();
       const job = runner.current();
       if (job !== null) runner.cancel(job.id);
       for (const res of openStreams) res.end();
