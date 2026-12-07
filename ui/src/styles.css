@@ -107,3 +107,5 @@ button.demo.active { background: #e7edfb; font-weight: 600; }
 .preview table { border-collapse: collapse; width: 100%; background: var(--panel); }
 .preview td, .preview th { border: 1px solid var(--line); padding: 6px; vertical-align: top; text-align: left; }
 .warnings { color: #a04000; }
+.scene-actions { border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 4px; }
+.scene-actions audio { height: 30px; }

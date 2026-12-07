@@ -1,13 +1,14 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api, type SceneEntry } from '../api';
 import { sceneChange } from '../lib/format';
-import { setDetail, setTab, showError, showInfo, useApp } from '../store';
+import { setDetail, setTab, showError, showInfo, startJob, useApp } from '../store';
 
 interface Draft {
   id: string;
   narration: string;
   caption: string;
   tts: string;
+  voice: string;
   padMs: string;
   offsetMs: string;
   ai: string;
@@ -20,13 +21,67 @@ function draftOf(scene: SceneEntry): Draft {
     narration: f?.narration ?? '',
     caption: f?.caption ?? '',
     tts: f?.tts ?? '',
+    voice: f?.voice ?? '',
     padMs: f?.padMs === undefined ? '' : String(f.padMs),
     offsetMs: f?.offsetMs === undefined ? '' : String(f.offsetMs),
     ai: f?.ai ?? '',
   };
 }
 
-function SceneCard({ demo, scene, locked }: { demo: string; scene: SceneEntry; locked: boolean }) {
+// Work on the audio and the text of one narrated scene; each button starts a job, and nothing is rendered.
+function SceneActions({ demo, id, clip, disabled, why }: { demo: string; id: string; clip: string | null; disabled: boolean; why: string | undefined }) {
+  const version = useApp((s) => s.previewVersion);
+  const [mode, setMode] = useState<'narration' | 'caption' | null>(null);
+  const [instruction, setInstruction] = useState('');
+  const run = (): void => {
+    const text = instruction.trim();
+    void startJob('narrate', { demo, regenerate: [id], ...(text !== '' ? { instruction: text } : {}), ...(mode === 'caption' ? { caption: true } : {}) });
+    setMode(null);
+    setInstruction('');
+  };
+  return (
+    <div class="scene-actions">
+      <div class="row wrap">
+        {clip !== null ? (
+          <audio controls preload="none" aria-label={`Audio of ${id}`} src={`${api.fileUrl(demo, clip)}?v=${version}`} />
+        ) : (
+          <span class="muted">no audio yet</span>
+        )}
+        <button type="button" class="small" disabled={disabled} title={why} onClick={() => void startJob('run', { demo, to: 'synthesize', redoAudio: [id] })}>
+          Redo audio
+        </button>
+        <button type="button" class="small" disabled={disabled} title={why} onClick={() => setMode('narration')}>
+          Rewrite narration…
+        </button>
+        <button type="button" class="small" disabled={disabled} title={why} onClick={() => setMode('caption')}>
+          Write caption…
+        </button>
+      </div>
+      {mode !== null && (
+        <div class="row">
+          <input
+            class="grow"
+            aria-label="Instruction"
+            placeholder={mode === 'caption' ? 'What the caption should be like (optional)' : 'What to change, e.g. "shorter, mention the export" (optional)'}
+            value={instruction}
+            onInput={(e) => setInstruction(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') run();
+            }}
+          />
+          <button type="button" class="small" disabled={disabled} onClick={run}>
+            {mode === 'caption' ? 'Write caption' : 'Rewrite'}
+          </button>
+          <button type="button" class="link" onClick={() => setMode(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SceneCard({ demo, scene, locked, clip }: { demo: string; scene: SceneEntry; locked: boolean; clip: string | null }) {
   const [draft, setDraft] = useState<Draft>(draftOf(scene));
   const [saving, setSaving] = useState(false);
   const original = draftOf(scene);
@@ -74,6 +129,7 @@ function SceneCard({ demo, scene, locked }: { demo: string; scene: SceneEntry; l
       <div class="scene-head">
         <input class="scene-id" aria-label="Scene id" {...field('id')} />
         <span class="muted">line {scene.line}</span>
+        {scene.fields.voice !== undefined && <span class="badge">voice {scene.fields.voice}</span>}
       </div>
       <label>
         Narration <span class="muted">(empty: silent scene)</span>
@@ -88,6 +144,10 @@ function SceneCard({ demo, scene, locked }: { demo: string; scene: SceneEntry; l
           Spoken text <span class="muted">(tts)</span>
           <input {...field('tts')} />
         </label>
+      <label>
+        Voice <span class="muted">(when it differs)</span>
+        <input list="pdg-voices" {...field('voice')} />
+      </label>
         <label>
           Pause after, ms
           <input inputMode="numeric" {...field('padMs')} />
@@ -101,6 +161,15 @@ function SceneCard({ demo, scene, locked }: { demo: string; scene: SceneEntry; l
         Hint for the AI
         <input {...field('ai')} />
       </label>
+      {scene.fields.narration !== null && (
+        <SceneActions
+          demo={demo}
+          id={scene.id}
+          clip={clip}
+          disabled={locked || saving || dirty}
+          why={dirty ? 'Save or undo your changes first' : locked ? 'A job is running for this demo' : undefined}
+        />
+      )}
       <div class="row">
         <button type="button" disabled={!dirty || locked || saving} onClick={save}>
           Save
@@ -129,6 +198,16 @@ function SceneCard({ demo, scene, locked }: { demo: string; scene: SceneEntry; l
 export function ScenesTab() {
   const detail = useApp((s) => s.detail);
   const current = useApp((s) => s.current);
+  const version = useApp((s) => s.previewVersion);
+  const name = detail?.name;
+  const [clips, setClips] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (name === undefined) return;
+    api.preview(name).then(
+      (p) => setClips(Object.fromEntries(Object.entries(p.preview?.durations?.scenes ?? {}).map(([id, d]) => [id, d.file]))),
+      () => setClips({}),
+    );
+  }, [name, version]);
   if (detail === null) return <p class="muted">Loading…</p>;
   if (detail.parseError !== null) {
     return (
@@ -153,7 +232,15 @@ export function ScenesTab() {
       {detail.items.map((item) => {
         const scene = item.markerId === null ? undefined : scenes.get(item.markerId);
         if (scene !== undefined) {
-          return <SceneCard key={`${scene.id}:${JSON.stringify(scene.fields)}`} demo={detail.name} scene={scene} locked={locked} />;
+          return (
+            <SceneCard
+              key={`${scene.id}:${JSON.stringify(scene.fields)}`}
+              demo={detail.name}
+              scene={scene}
+              locked={locked}
+              clip={clips[scene.id] ?? null}
+            />
+          );
         }
         return (
           <div class="step" title={item.text}>

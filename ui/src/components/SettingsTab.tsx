@@ -67,7 +67,15 @@ function FieldInput({
       <textarea id={id} class="code" rows={Math.min(8, Math.max(2, placeholder.split('\n').length))} value={text} placeholder={placeholder} onInput={(e) => commit(e.currentTarget.value)} />
     );
   } else {
-    input = <input id={id} value={text} placeholder={placeholder} onInput={(e) => commit(e.currentTarget.value)} />;
+    input = (
+      <input
+        id={id}
+        value={text}
+        placeholder={placeholder}
+        list={field.path === 'tts.voice' ? 'pdg-voices' : undefined}
+        onInput={(e) => commit(e.currentTarget.value)}
+      />
+    );
   }
 
   return (

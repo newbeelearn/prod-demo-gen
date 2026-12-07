@@ -36,6 +36,11 @@ const llamaBodies: any[] = [];
 
 async function startLlama(): Promise<string> {
   llama = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/v1/audio/voices') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ voices: ['am_michael', 'bf_emma'] }));
+      return;
+    }
     let text = '';
     req.on('data', (c) => (text += c));
     req.on('end', () => {
@@ -55,7 +60,8 @@ describe.skipIf(!built)('the web interface', () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-ui-browser-'));
     fs.mkdirSync(path.join(root, 'demos', 'demo-a'), { recursive: true });
     fs.writeFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), SPEC);
-    fs.writeFileSync(path.join(root, 'pdg.config.json'), JSON.stringify({ ai: { narration: { baseURL: await startLlama() } } }));
+    const fake = await startLlama();
+    fs.writeFileSync(path.join(root, 'pdg.config.json'), JSON.stringify({ ai: { narration: { baseURL: fake } }, tts: { baseURL: fake } }));
     ui = createUiServer({ root, cliPath: path.join(process.cwd(), 'bin', 'pdg.js'), staticDir: dist });
     const port = await ui.listen(0);
     browser = await chromium.launch();
@@ -145,5 +151,25 @@ describe.skipIf(!built)('the web interface', () => {
     page.once('dialog', (dialog) => void dialog.accept());
     await page.getByLabel('Import a chat file').setInputFiles(other);
     await expect.poll(() => page.locator('.chat-msg.user').allTextContents(), { timeout: 10000 }).toEqual(['from another machine']);
+  });
+
+  it('suggests voices, shows the voice of a scene and remakes its audio from the scene card', async () => {
+    await page.getByRole('tab', { name: 'Scenes' }).click();
+    const voices = await page.$$eval('#pdg-voices > option', (o) => o.map((x) => (x as HTMLOptionElement).value));
+    console.log('voices:', JSON.stringify(voices));
+    expect(voices).toEqual([
+      'am_michael',
+      'bf_emma',
+    ]);
+    const card = page.locator('article#scene-intro');
+    await card.getByLabel('Voice').fill('bf_emma');
+    expect(await card.getByRole('button', { name: 'Redo audio' }).isDisabled()).toBe(true);
+    await card.getByRole('button', { name: 'Save' }).click();
+    await expect.poll(() => page.locator('article#scene-intro .badge').textContent(), { timeout: 10000 }).toBe('voice bf_emma');
+    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8')).toContain("voice: 'bf_emma'");
+    await page.locator('article#scene-intro').getByRole('button', { name: 'Redo audio' }).click();
+    await expect
+      .poll(() => ui.runner.list().find((j) => j.command === 'run')?.argv, { timeout: 10000 })
+      .toEqual(['run', 'demo-a', '--to=synthesize', '--redo-audio=intro']);
   });
 });

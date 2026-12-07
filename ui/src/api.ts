@@ -24,6 +24,7 @@ export interface SceneFields {
   narration: string | null;
   caption?: string;
   tts?: string;
+  voice?: string;
   padMs?: number;
   offsetMs?: number;
   ai?: string;
@@ -85,6 +86,12 @@ export interface PreviewData {
   issues: { code: string; scene: string; message: string }[];
   video: string | null;
   syncOffsetMs: number;
+}
+
+export interface StageStatus {
+  stage: string;
+  state: 'done' | 'stale' | 'not-run';
+  reason: string;
 }
 
 export type Placement = { kind: 'append' } | { kind: 'after'; scene: string } | { kind: 'replace'; scene: string };
@@ -151,8 +158,10 @@ export const api = {
   editScene: (demo: string, id: string, change: Record<string, unknown>) =>
     call<{ result: unknown; detail: DemoDetail }>('POST', `/api/demos/${enc(demo)}/scenes/${enc(id)}`, change),
   preview: (demo: string) => call<{ preview: PreviewData | null }>('GET', `/api/demos/${enc(demo)}/preview`),
+  status: (demo: string) => call<{ stages: StageStatus[] }>('GET', `/api/demos/${enc(demo)}/status`),
   fileUrl: (demo: string, file: string) => `/api/demos/${enc(demo)}/files/${file.split('/').map(enc).join('/')}`,
   schema: () => call<Record<string, unknown>>('GET', '/api/schema'),
+  voices: (demo: string | null) => call<{ voices: string[]; error: string | null }>('GET', demo === null ? '/api/voices' : `/api/voices?demo=${enc(demo)}`),
   config: (demo: string | null) => call<ConfigData>('GET', demo === null ? '/api/config' : `/api/config?demo=${enc(demo)}`),
   saveConfig: (scope: 'global' | 'demo', demo: string | null, settings: Record<string, unknown>) =>
     call<ConfigData>('PUT', '/api/config', { scope, demo: demo ?? undefined, settings }),

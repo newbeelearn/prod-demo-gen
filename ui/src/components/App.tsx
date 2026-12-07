@@ -8,6 +8,7 @@ import { ScenesTab } from './ScenesTab';
 import { SettingsTab } from './SettingsTab';
 import { Sidebar } from './Sidebar';
 import { SpecTab } from './SpecTab';
+import { VoiceList } from './VoiceList';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'scenes', label: 'Scenes' },
@@ -76,6 +77,7 @@ export function App() {
       <Main />
       <ChatPanel />
       <JobLog />
+      <VoiceList />
     </div>
   );
 }

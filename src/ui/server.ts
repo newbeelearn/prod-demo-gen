@@ -8,6 +8,7 @@ import { renderConfigSchema } from '../config-docs';
 import { loadConfig } from '../config-loader';
 import { buildDir } from '../io';
 import { settingsWithThinking } from '../stages/tool-check';
+import { listVoices } from '../tts/voices';
 import { chatSystemPrompt, createChatTools } from './chat-runner';
 import { jobRequest, sceneArgv } from './commands';
 import { configData, demoDetail, listDemos, previewOf, saveConfig, saveSpec, statusOf, assertDemo } from './data';
@@ -141,6 +142,21 @@ export function createUiServer(opts: UiServerOptions): UiServer {
       async (req, res) => {
         const body = (await readJsonBody(req)) as { scope?: unknown; demo?: unknown; settings?: unknown };
         sendJson(res, 200, saveConfig(opts.root, body.scope, body.demo, body.settings));
+      },
+    ],
+    [
+      'GET',
+      /^\/api\/voices$/,
+      async (_q, res, _p, url) => {
+        const demo = url.searchParams.get('demo');
+        if (demo !== null) assertDemo(opts.root, demo);
+        let tts;
+        try {
+          tts = loadConfig(opts.root, demo ?? undefined).tts;
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+        sendJson(res, 200, await listVoices(tts.baseURL, tts.apiKey));
       },
     ],
     ['GET', /^\/api\/jobs$/, (_q, res) => sendJson(res, 200, { current: runner.current(), jobs: runner.list() })],

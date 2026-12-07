@@ -164,3 +164,12 @@ describe('GET /api/demos/<demo>/status', () => {
     expect((await request('GET', '/api/demos/nope/status')).status).toBe(404);
   });
 });
+
+describe('GET /api/voices', () => {
+  it('answers an empty list with a reason when the speech server has none', async () => {
+    const res = await request('GET', '/api/voices?demo=demo-a');
+    expect(res.status).toBe(200);
+    expect(res.json().voices).toEqual([]);
+    expect(res.json().error).toContain('type the voice name yourself');
+  });
+});
