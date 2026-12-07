@@ -58,6 +58,7 @@ export interface SceneFlags {
   silent?: boolean;
   caption?: string;
   tts?: string;
+  voice?: string;
   padMs?: string;
   offsetMs?: string;
   ai?: string;
@@ -65,7 +66,7 @@ export interface SceneFlags {
   rename?: string;
 }
 
-const CLEARABLE = ['caption', 'tts', 'padMs', 'offsetMs', 'ai'] as const;
+const CLEARABLE = ['caption', 'tts', 'voice', 'padMs', 'offsetMs', 'ai'] as const;
 
 function wholeNumber(value: string | undefined, flag: string): number | undefined {
   if (value === undefined) return undefined;
@@ -81,6 +82,7 @@ export function sceneChangeFromFlags(flags: SceneFlags): SceneChange {
     narration: flags.silent === true ? null : flags.narration,
     caption: flags.caption,
     tts: flags.tts,
+    voice: flags.voice,
     padMs: wholeNumber(flags.padMs, '--pad-ms'),
     offsetMs: wholeNumber(flags.offsetMs, '--offset-ms'),
     ai: flags.ai,

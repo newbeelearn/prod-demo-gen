@@ -96,6 +96,7 @@ describe('chat tools on the server', () => {
     expect(system).toContain('Product: Shop');
     expect(system).toContain('- intro: "Open the app.", pause 400 ms');
     expect(system).toContain('- details: (silent), ai hint "show the details"');
+    expect(system).not.toContain('voice');
     const shown = await tools().run({ id: 'c', name: 'show_scene', arguments: '{"scene":"intro"}' }, () => undefined);
     expect(shown.split('\n').slice(1)).toEqual(['Recorded steps:', '  1. click button "Go"', '  2. click link "Pages"']);
     const last = await tools().run({ id: 'c', name: 'show_scene', arguments: '{"scene":"details"}' }, () => undefined);

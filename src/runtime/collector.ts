@@ -37,7 +37,7 @@ export class SceneCollector {
     if (narration !== undefined && narration !== null && narration.trim() === '') {
       throw new Error(`demo.scene "${id}": narration must be non-empty text, or omitted/null for a silent scene`);
     }
-    for (const key of ['caption', 'tts'] as const) {
+    for (const key of ['caption', 'tts', 'voice'] as const) {
       const value = opts[key];
       if (value !== undefined && value.trim() === '') {
         throw new Error(`demo.scene "${id}": ${key} must be non-empty text when given`);
@@ -58,6 +58,7 @@ export class SceneCollector {
       tts: opts.tts ?? null,
       padMs: opts.padMs ?? null,
       offsetMs: opts.offsetMs ?? 0,
+      ...(opts.voice !== undefined ? { voice: opts.voice } : {}),
     });
   }
 

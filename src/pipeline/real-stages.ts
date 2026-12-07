@@ -19,6 +19,7 @@ export interface PipelineOptions {
   mock?: boolean;
   draft?: boolean;
   headed?: boolean;
+  redoAudio?: string[];
   log?: (line: string) => void;
 }
 
@@ -50,6 +51,7 @@ export function buildStages(demo: string, o: PipelineOptions): StageDef[] {
         hashJson({ tts, pronunciations: c.pronunciations, audio: c.audio, mock: o.mock === true }),
       ],
       outputs: () => [file('durations.json')],
+      alwaysRun: (o.redoAudio ?? []).length > 0,
       before: () => {
         log(formatLint(lintDemo(demo, { root: o.root, config: c, textOnly: true })));
       },
@@ -58,6 +60,7 @@ export function buildStages(demo: string, o: PipelineOptions): StageDef[] {
           root: o.root,
           config: c,
           provider: o.mock ? new MockProvider() : undefined,
+          redo: o.redoAudio,
         });
         log(formatSynthesizeTable(rows));
       },

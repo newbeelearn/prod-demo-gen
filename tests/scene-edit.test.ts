@@ -99,7 +99,7 @@ describe('sceneChangeFromFlags', () => {
   it('refuses contradictions, bad numbers, unknown names and empty changes', () => {
     expect(() => sceneChangeFromFlags({ narration: 'x', silent: true })).toThrow(/only one of --narration and --silent/);
     expect(() => sceneChangeFromFlags({ padMs: '1.5' })).toThrow(/--pad-ms must be a whole number/);
-    expect(() => sceneChangeFromFlags({ clear: 'voice' })).toThrow(/unknown option "voice"/);
+    expect(() => sceneChangeFromFlags({ clear: 'speed' })).toThrow(/unknown option "speed"/);
     expect(() => sceneChangeFromFlags({ caption: 'x', clear: 'caption' })).toThrow(/do not also set it/);
     expect(() => sceneChangeFromFlags({})).toThrow(/nothing to change/);
   });

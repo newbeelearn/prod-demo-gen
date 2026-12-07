@@ -55,7 +55,7 @@ describe('sceneArgv', () => {
   });
 
   it('refuses unknown fields', () => {
-    expect(() => sceneArgv('d', 'intro', { voice: 'x' })).toThrow(/scene: .*Unrecognized key/);
-    expect(() => sceneArgv('d', 'intro', { clear: ['voice'] })).toThrow(/clear\.0/);
+    expect(() => sceneArgv('d', 'intro', { speed: 'x' })).toThrow(/scene: .*Unrecognized key/);
+    expect(() => sceneArgv('d', 'intro', { clear: ['speed'] })).toThrow(/clear\.0/);
   });
 });

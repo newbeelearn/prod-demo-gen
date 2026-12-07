@@ -148,3 +148,19 @@ describe('pdg ui server', () => {
     expect(page.text).toContain('the user interface is not built yet');
   });
 });
+
+describe('GET /api/demos/<demo>/status', () => {
+  it('says which stages would run, without running anything', async () => {
+    const res = await request('GET', '/api/demos/demo-a/status');
+    expect(res.status).toBe(200);
+    expect(res.json().stages.map((s: { stage: string; state: string }) => `${s.stage}:${s.state}`)).toEqual([
+      'collect:not-run',
+      'synthesize:not-run',
+      'record:not-run',
+      'captions:not-run',
+      'audio:not-run',
+      'render:not-run',
+    ]);
+    expect((await request('GET', '/api/demos/nope/status')).status).toBe(404);
+  });
+});

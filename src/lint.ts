@@ -60,7 +60,7 @@ export function lintAudio(narration: NarrationFile, durations: DurationsFile | n
       issues.push({ code: 'missing-audio', scene: scene.id, message: 'no synthesized audio; run "pdg synthesize"' });
       continue;
     }
-    const expected = sceneHash(speechText(scene.tts ?? scene.narration, config), config);
+    const expected = sceneHash(speechText(scene.tts ?? scene.narration, config), config, scene.voice ?? config.tts.voice);
     if (entry.hash !== expected) {
       issues.push({
         code: 'stale-audio',

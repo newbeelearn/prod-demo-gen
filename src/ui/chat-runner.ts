@@ -3,8 +3,11 @@ import { z } from 'zod';
 import type { ChatToolRunner, PendingCall } from '../ai/chat';
 import { outlineSource } from '../ast/outline';
 import { sceneListOf, type SceneEntry } from '../ast/scene-edit';
+import { demoConfigFile, loadConfig, readConfigFile, writeConfigFile } from '../config-loader';
+import { STAGE_NAMES } from '../pipeline/orchestrator';
 import { specFile } from '../project';
 import type { Config } from '../schemas/index';
+import { formatStatus, statusStage } from '../stages/status';
 import { jobRequest, sceneArgv } from './commands';
 import { BusyError, runCli, type CliOptions, type JobInfo, type JobRunner } from './jobs';
 
@@ -34,7 +37,14 @@ const ARGS: Record<string, z.ZodType> = {
   reauthor_scene: z.object({ scene: Scene, goal: Text }),
   add_scene: z.object({ goal: Text, after: Scene.optional() }),
   remove_scene: z.object({ scene: Scene }),
-  run_demo: z.object({ draft: z.boolean() }),
+  run_demo: z.object({
+    draft: z.boolean(),
+    from: z.enum(STAGE_NAMES).optional(),
+    to: z.enum(STAGE_NAMES).optional(),
+  }),
+  pipeline_status: z.object({}),
+  set_voice: z.object({ voice: Text, scene: Scene.optional() }),
+  regenerate_audio: z.object({ scene: Scene.optional() }),
 };
 
 const TAIL_LINES = 20;
@@ -59,6 +69,7 @@ export function describeScene(s: SceneEntry): string {
   if (s.fields === null) return `- ${s.id}: (written as code, change it in the spec: ${s.reason ?? 'not a plain marker'})`;
   const f = s.fields;
   const parts = [f.narration === null ? '(silent)' : JSON.stringify(f.narration)];
+  if (f.voice !== undefined) parts.push(`voice ${JSON.stringify(f.voice)}`);
   if (f.caption !== undefined) parts.push(`caption ${JSON.stringify(f.caption)}`);
   if (f.tts !== undefined) parts.push(`spoken as ${JSON.stringify(f.tts)}`);
   if (f.padMs !== undefined) parts.push(`pause ${f.padMs} ms`);
@@ -187,7 +198,36 @@ export function createChatTools(opts: ChatRunnerOptions): ChatToolRunner {
             log,
           );
         case 'run_demo':
-          return job('run', { draft: a.draft, headed: opts.headed }, log);
+          return job('run', { draft: a.draft, from: a.from, to: a.to, headed: opts.headed }, log);
+        case 'pipeline_status':
+          return formatStatus(opts.demo, statusStage(opts.demo));
+        case 'set_voice': {
+          if (a.scene !== undefined) {
+            sceneOf(a.scene);
+            return edit(a.scene, { voice: a.voice === 'default' ? null : a.voice });
+          }
+          const cfgFile = demoConfigFile(opts.demo, opts.root);
+          if (!fs.existsSync(cfgFile)) throw new Error(`no config for demo ${opts.demo}`);
+          const cfg = readConfigFile(cfgFile);
+          const tts = typeof cfg.tts === 'object' && cfg.tts !== null ? (cfg.tts as Record<string, unknown>) : {};
+          if (a.voice === 'default') {
+            tts.voice = undefined;
+          } else {
+            tts.voice = a.voice;
+          }
+          writeConfigFile(cfgFile, 'demo', { ...cfg, tts });
+          return a.voice === 'default'
+            ? `Done. The demo now uses the default voice for all scenes; run "regenerate_audio" to make the new audio.`
+            : `Done. The demo now uses ${a.voice} for all scenes; run "regenerate_audio" to make the new audio.`;
+        }
+        case 'regenerate_audio': {
+          const runOpts: { redo?: string[] } = {};
+          if (a.scene !== undefined) {
+            sceneOf(a.scene);
+            runOpts.redo = [a.scene];
+          }
+          return job('run', { draft: false, ...runOpts, headed: opts.headed }, log);
+        }
         default:
           throw new Error(`unknown tool "${call.name}"`);
       }

@@ -3,11 +3,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  CHANGE_REASONS,
   STAGE_NAMES,
   formatRunReport,
+  pipelineStatus,
   runPipeline,
   type RunRow,
   type StageDef,
+  type StageStatus,
 } from '../src/pipeline/orchestrator';
 import { readManifest } from '../src/pipeline/manifest';
 
@@ -88,6 +91,14 @@ describe('runPipeline', () => {
     expect(statuses(rows)).toEqual(['collect:ran', 'synthesize:ran']);
   });
 
+  it('a stage marked alwaysRun runs even when nothing changed', async () => {
+    const t = setup();
+    await runPipeline(t.stages, t.dir);
+    const stages = t.stages.map((s) => (s.name === 'synthesize' ? { ...s, alwaysRun: true } : s));
+    const rows = await runPipeline(stages, t.dir, { to: 'synthesize' });
+    expect(rows.map((r) => `${r.stage}:${r.status}:${r.reason}`)).toEqual(['collect:skipped:inputs unchanged', 'synthesize:ran:forced']);
+  });
+
   it('--force re-runs every selected stage', async () => {
     const t = setup();
     await runPipeline(t.stages, t.dir);
@@ -135,5 +146,46 @@ describe('formatRunReport', () => {
     ]).split('\n');
     expect(lines[0]).toMatch(/^collect\s+ran\s+first run$/);
     expect(lines[1]).toMatch(/^synthesize\s+skipped\s+inputs unchanged$/);
+  });
+});
+
+describe('pipelineStatus', () => {
+  const states = (rows: StageStatus[]): string[] => rows.map((r) => `${r.stage}:${r.state}`);
+
+  it('says never run, then up to date, without running anything', async () => {
+    const t = setup();
+    expect(pipelineStatus([{ note: null, stages: t.stages }], t.dir).map((r) => r.state)).toEqual(STAGE_NAMES.map(() => 'not-run'));
+    await runPipeline(t.stages, t.dir);
+    t.log.length = 0;
+    const rows = pipelineStatus([{ note: null, stages: t.stages }], t.dir);
+    expect(rows.every((r) => r.state === 'done' && r.reason === 'up to date')).toBe(true);
+    expect(t.log).toEqual([]);
+  });
+
+  it('marks a changed stage and every stage after it as out of date', async () => {
+    const t = setup();
+    await runPipeline(t.stages, t.dir);
+    t.inputs.synthesize = ['other voice'];
+    const rows = pipelineStatus([{ note: null, stages: t.stages }], t.dir);
+    expect(states(rows)).toEqual(['collect:done', 'synthesize:stale', 'record:stale', 'captions:stale', 'audio:stale', 'render:stale']);
+    expect(rows[1].reason).toBe(CHANGE_REASONS.synthesize);
+    expect(rows[2].reason).toBe('waits for synthesize');
+  });
+
+  it('accepts a stage that matches another variant, and names it', async () => {
+    const t = setup();
+    await runPipeline(t.stages, t.dir);
+    const other = t.stages.map((s) => (s.name === 'render' ? { ...s, inputs: () => ['final'] } : s));
+    const rows = pipelineStatus([{ note: null, stages: other }, { note: 'quick draft', stages: t.stages }], t.dir);
+    expect(rows[5]).toEqual({ stage: 'render', state: 'done', reason: 'up to date (quick draft)' });
+  });
+
+  it('a missing output or input file makes the stage out of date', async () => {
+    const t = setup();
+    await runPipeline(t.stages, t.dir);
+    fs.rmSync(path.join(t.dir, 'audio.out'));
+    expect(pipelineStatus([{ note: null, stages: t.stages }], t.dir)[4].reason).toBe('its output is missing');
+    const broken = t.stages.map((s) => (s.name === 'record' ? { ...s, inputs: (): string[] => { throw new Error('gone'); } } : s));
+    expect(pipelineStatus([{ note: null, stages: broken }], t.dir)[2]).toEqual({ stage: 'record', state: 'stale', reason: 'an input file is missing' });
   });
 });

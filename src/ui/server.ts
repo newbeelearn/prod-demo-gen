@@ -10,7 +10,7 @@ import { buildDir } from '../io';
 import { settingsWithThinking } from '../stages/tool-check';
 import { chatSystemPrompt, createChatTools } from './chat-runner';
 import { jobRequest, sceneArgv } from './commands';
-import { configData, demoDetail, listDemos, previewOf, saveConfig, saveSpec, assertDemo } from './data';
+import { configData, demoDetail, listDemos, previewOf, saveConfig, saveSpec, statusOf, assertDemo } from './data';
 import { HttpError, insideDir, openEvents, readJsonBody, sendJson, serveFile } from './http';
 import { BusyError, JobRunner, runCli, type CliOptions, type JobInfo } from './jobs';
 import { watchProject, type ProjectChange } from './watch';
@@ -119,6 +119,7 @@ export function createUiServer(opts: UiServerOptions): UiServer {
       },
     ],
     ['GET', /^\/api\/demos\/([^/]+)\/preview$/, (_q, res, p) => sendJson(res, 200, { preview: previewOf(opts.root, p[0]) })],
+    ['GET', /^\/api\/demos\/([^/]+)\/status$/, (_q, res, p) => sendJson(res, 200, { stages: statusOf(opts.root, p[0]) })],
     [
       'GET',
       /^\/api\/demos\/([^/]+)\/files\/(.+)$/,

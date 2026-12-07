@@ -21,6 +21,7 @@ import { previewStage } from './stages/preview';
 import { findOverruns, formatRecordSummary, recordStage } from './stages/record';
 import { renderStage } from './stages/render';
 import { formatSynthesizeTable, synthesizeStage } from './stages/synthesize';
+import { formatStatus, statusStage } from './stages/status';
 import { formatOutline } from './ast/outline';
 import {
   applyDemoEdits,
@@ -74,6 +75,7 @@ program
   .option('--mock', 'use the offline mock TTS')
   .option('--draft', 'render a quick low-resolution preview')
   .option('--headed', 'show the browser while recording')
+  .option('--redo-audio <ids>', 'synthesize the audio of these scenes again even if nothing changed, comma separated')
   .option('--narrate', 'write narration for scenes with an ai option first (pdg narrate), then run the pipeline')
   .action(
     async (
@@ -85,6 +87,7 @@ program
         mock?: boolean;
         draft?: boolean;
         headed?: boolean;
+        redoAudio?: string;
         narrate?: boolean;
       },
     ) => {
@@ -114,6 +117,7 @@ program
         mock: options.mock,
         draft: options.draft,
         headed: options.headed,
+        redoAudio: options.redoAudio === undefined ? undefined : options.redoAudio.split(',').map((s) => s.trim()).filter((s) => s !== ''),
         log,
       });
       const rows = await runPipeline(stages, dir, { from, to, force: options.force });
@@ -121,6 +125,15 @@ program
       log(formatRunReport(rows));
     },
   );
+
+program
+  .command('status <demo>')
+  .description('show which pipeline stages are up to date and which would run again, without running anything')
+  .action((demo: string) => {
+    const rows = statusStage(demo);
+    setResult({ stages: rows });
+    console.log(formatStatus(demo, rows));
+  });
 
 program
   .command('lint <demo>')
@@ -600,15 +613,16 @@ program
 
 program
   .command('scene <demo> <id>')
-  .description('change or remove one scene marker in the spec (narration, caption, spoken text, pauses, ai hint, id)')
+  .description('change or remove one scene marker in the spec (narration, caption, spoken text, voice, pauses, ai hint, id)')
   .option('--narration <text>', 'new narration (also the caption unless --caption is set)')
   .option('--silent', 'remove the narration (a silent scene)')
   .option('--caption <text>', 'on-screen text when it should differ from the narration')
   .option('--tts <text>', 'text sent to the speech engine')
+  .option('--voice <name>', 'a voice for this scene only (default: tts.voice)')
   .option('--pad-ms <n>', 'pause after the narration ends, in ms')
   .option('--offset-ms <n>', 'delay before the narration starts, in ms')
   .option('--ai <text>', 'hint for the AI steps')
-  .option('--clear <options>', 'remove these options, comma separated: caption, tts, padMs, offsetMs, ai')
+  .option('--clear <options>', 'remove these options, comma separated: caption, tts, voice, padMs, offsetMs, ai')
   .option('--rename <id>', 'new scene id')
   .option('--remove', 'remove the marker (its statements join the scene before it)')
   .option('--dry-run', 'print the resulting spec and write nothing')
@@ -621,6 +635,7 @@ program
         silent?: boolean;
         caption?: string;
         tts?: string;
+        voice?: string;
         padMs?: string;
         offsetMs?: string;
         ai?: string;

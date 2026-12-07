@@ -26,6 +26,7 @@ const Jobs = {
       mock: z.boolean().optional(),
       draft: z.boolean().optional(),
       headed: z.boolean().optional(),
+      redoAudio: z.array(Name).optional(),
       narrate: z.boolean().optional(),
     })
     .strict(),
@@ -115,7 +116,7 @@ export function jobRequest(command: string, options: unknown): JobRequest {
       argv = ['new', demo, ...value(o.url, '--url')];
       break;
     case 'run':
-      argv = ['run', demo, ...value(o.from, '--from'), ...value(o.to, '--to'), ...flag(o.force, '--force'), ...flag(o.mock, '--mock'), ...flag(o.draft, '--draft'), ...flag(o.headed, '--headed'), ...flag(o.narrate, '--narrate')];
+      argv = ['run', demo, ...value(o.from, '--from'), ...value(o.to, '--to'), ...flag(o.force, '--force'), ...flag(o.mock, '--mock'), ...flag(o.draft, '--draft'), ...flag(o.headed, '--headed'), ...(o.redoAudio !== undefined && o.redoAudio.length > 0 ? value(o.redoAudio.join(','), '--redo-audio') : []), ...flag(o.narrate, '--narrate')];
       break;
     case 'lint':
     case 'preview':
@@ -146,10 +147,11 @@ const SceneEdit = z
     silent: z.boolean().optional(),
     caption: Text.optional(),
     tts: Text.optional(),
+    voice: Text.optional(),
     padMs: z.number().int().min(0).optional(),
     offsetMs: z.number().int().min(0).optional(),
     ai: Text.optional(),
-    clear: z.array(z.enum(['caption', 'tts', 'padMs', 'offsetMs', 'ai'])).optional(),
+    clear: z.array(z.enum(['caption', 'tts', 'voice', 'padMs', 'offsetMs', 'ai'])).optional(),
     rename: Name.optional(),
     remove: z.boolean().optional(),
   })
@@ -168,6 +170,7 @@ export function sceneArgv(demo: string, id: string, options: unknown): string[] 
     ...flag(o.silent, '--silent'),
     ...value(o.caption, '--caption'),
     ...value(o.tts, '--tts'),
+    ...value(o.voice, '--voice'),
     ...value(o.padMs, '--pad-ms'),
     ...value(o.offsetMs, '--offset-ms'),
     ...value(o.ai, '--ai'),

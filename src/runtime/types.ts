@@ -7,6 +7,7 @@ export interface AiSceneOptions {
 export interface SceneOptions {
   caption?: string;
   tts?: string;
+  voice?: string;
   padMs?: number;
   offsetMs?: number;
   ai?: string | AiSceneOptions;

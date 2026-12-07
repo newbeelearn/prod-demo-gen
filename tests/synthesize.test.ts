@@ -121,6 +121,18 @@ describe('synthesizeStage', () => {
     expect(rows.map((r) => r.status)).toEqual(['new', 'new']);
   });
 
+  it('redo synthesizes the given scenes again and keeps the cache for the others', async () => {
+    const root = makeRoot(standard());
+    const provider = new CountingProvider();
+    await synthesizeStage('demo-a', { root, config, provider });
+    const rows = await synthesizeStage('demo-a', { root, config, provider, redo: ['two'] });
+    expect(rows.map((r) => [r.id, r.status])).toEqual([['one', 'cached'], ['two', 'new']]);
+    expect(provider.calls).toEqual(['Hello there.', 'Spoken text.', 'Spoken text.']);
+    await expect(synthesizeStage('demo-a', { root, config, provider, redo: ['three'] })).rejects.toThrow(
+      '--redo-audio: "three" is not a narrated scene (narrated: one, two)',
+    );
+  });
+
   it('fails clearly when narration.json is missing or --only is unknown', async () => {
     const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-synth-'));
     await expect(synthesizeStage('demo-a', { root: empty, config })).rejects.toThrow(/pdg collect/);

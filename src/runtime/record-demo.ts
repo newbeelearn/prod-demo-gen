@@ -84,7 +84,7 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
         if (entry === undefined) {
           throw new Error(`record: no audio for scene "${id}"; run "pdg synthesize ${run.demo}" first`);
         }
-        if (entry.hash !== sceneHash(text, run.config)) {
+        if (entry.hash !== sceneHash(text, run.config, opts?.voice ?? run.config.tts.voice)) {
           throw new Error(
             `record: audio for scene "${id}" is out of date (text or settings changed); run "pdg synthesize ${run.demo}"`,
           );

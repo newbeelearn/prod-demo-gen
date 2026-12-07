@@ -6,11 +6,11 @@ export function speechText(source: string, config: Config): string {
   return normalizeSpeech(source, config.pronunciations);
 }
 
-export function sceneHash(text: string, config: Config): string {
+export function sceneHash(text: string, config: Config, voice: string = config.tts.voice): string {
   return `sha256:${cacheKey({
     text,
     model: config.tts.model,
-    voice: config.tts.voice,
+    voice,
     speed: config.tts.speed,
     format: config.tts.format,
     extra: config.tts.extra,

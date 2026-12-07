@@ -11,6 +11,8 @@ export interface StageDef {
   outputs(): string[];
   before?(): void;
   run(): Promise<void> | void;
+  // runs even when its inputs did not change (for example when audio of some scenes is to be made again)
+  alwaysRun?: boolean;
 }
 
 export interface RunOptions {
@@ -39,7 +41,7 @@ export async function runPipeline(stages: StageDef[], dir: string, opts: RunOpti
     if (index < fromIndex || index > toIndex) continue;
 
     const key = combineHashes(stage.inputs());
-    const forced = opts.force === true || (opts.from !== undefined && stage.name === opts.from);
+    const forced = opts.force === true || stage.alwaysRun === true || (opts.from !== undefined && stage.name === opts.from);
     const outputsExist = stage.outputs().every((file) => fs.existsSync(file));
 
     if (!forced && manifest[stage.name] === key && outputsExist) {
@@ -62,6 +64,73 @@ export async function runPipeline(stages: StageDef[], dir: string, opts: RunOpti
     rows.push({ stage: stage.name, status: 'ran', reason });
   }
   return rows;
+}
+
+export type StageState = 'done' | 'stale' | 'not-run';
+
+export interface StageStatus {
+  stage: StageName;
+  state: StageState;
+  reason: string;
+}
+
+// What makes a stage out of date, in words; the inputs themselves are hashes.
+export const CHANGE_REASONS: Record<StageName, string> = {
+  collect: 'the spec changed',
+  synthesize: 'the narration, the spoken text or the speech settings changed',
+  record: 'the spec, the audio lengths or the video settings changed',
+  captions: 'the timing or the caption settings changed',
+  audio: 'the timing or the audio changed',
+  render: 'the video, the audio or the captions changed',
+};
+
+// Whether each stage is up to date, without running anything. A stage is done when its inputs match
+// what it last ran with (for one of the variants: draft or not, mock speech or not) and its outputs exist.
+// Every stage after one that is not done is out of date too, because it waits for that stage.
+export function pipelineStatus(variants: { note: string | null; stages: StageDef[] }[], dir: string): StageStatus[] {
+  const manifest = readManifest(dir);
+  const out: StageStatus[] = [];
+  let blocker: StageName | null = null;
+  for (const name of STAGE_NAMES) {
+    if (manifest[name] === undefined) {
+      out.push({ stage: name, state: 'not-run', reason: 'never run' });
+      blocker ??= name;
+      continue;
+    }
+    if (blocker !== null) {
+      out.push({ stage: name, state: 'stale', reason: `waits for ${blocker}` });
+      continue;
+    }
+    let done: string | null = null;
+    let inputMissing = false;
+    let outputMissing = false;
+    for (const variant of variants) {
+      const stage = variant.stages.find((s) => s.name === name);
+      if (stage === undefined) continue;
+      let key: string;
+      try {
+        key = combineHashes(stage.inputs());
+      } catch {
+        inputMissing = true;
+        continue;
+      }
+      if (key !== manifest[name]) continue;
+      if (!stage.outputs().every((file) => fs.existsSync(file))) {
+        outputMissing = true;
+        continue;
+      }
+      done = variant.note === null ? 'up to date' : `up to date (${variant.note})`;
+      break;
+    }
+    if (done !== null) {
+      out.push({ stage: name, state: 'done', reason: done });
+      continue;
+    }
+    const reason = outputMissing ? 'its output is missing' : inputMissing ? 'an input file is missing' : CHANGE_REASONS[name];
+    out.push({ stage: name, state: 'stale', reason });
+    blocker = name;
+  }
+  return out;
 }
 
 export function formatRunReport(rows: RunRow[]): string {

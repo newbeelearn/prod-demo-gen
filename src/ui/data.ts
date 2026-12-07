@@ -15,6 +15,8 @@ import type { PreviewData } from '../preview';
 import { SCENE_ID_PATTERN } from '../schemas/index';
 import { maskSecrets } from '../stages/config-show';
 import { previewData } from '../stages/preview';
+import { statusStage } from '../stages/status';
+import type { StageStatus } from '../pipeline/orchestrator';
 import { specFile } from '../project';
 import { HttpError } from './http';
 
@@ -129,6 +131,16 @@ export function saveConfig(root: string, scope: unknown, demo: unknown, settings
     throw new HttpError(400, (e as Error).message);
   }
   throw new HttpError(400, 'scope must be "global", or "demo" with a demo name');
+}
+
+export function statusOf(root: string, demo: string): StageStatus[] {
+  const file = assertDemo(root, demo);
+  if (!fs.existsSync(file)) throw new HttpError(404, `demos/${demo}/${demo}.spec.ts not found`);
+  try {
+    return statusStage(demo, { root });
+  } catch (e) {
+    throw new HttpError(400, (e as Error).message);
+  }
 }
 
 export function previewOf(root: string, demo: string): PreviewData | null {

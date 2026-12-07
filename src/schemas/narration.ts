@@ -10,6 +10,8 @@ export const NarrationSceneSchema = z.object({
   tts: z.string().min(1).nullable(),
   padMs: z.number().int().min(0).nullable(),
   offsetMs: z.number().int().min(0),
+  // a voice for this scene only; without it the scene uses tts.voice
+  voice: z.string().min(1).optional(),
 });
 
 export const NarrationFileSchema = z

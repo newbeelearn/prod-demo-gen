@@ -21,6 +21,8 @@ export interface SynthesizeOptions {
   provider?: TtsProvider;
   force?: boolean;
   only?: string;
+  // scenes to synthesize again even when their text and voice did not change (the others use the cache)
+  redo?: string[];
 }
 
 export interface SynthRow {
@@ -46,6 +48,11 @@ export async function synthesizeStage(demo: string, opts: SynthesizeOptions = {}
   if (opts.only !== undefined && !narrated.some((s) => s.id === opts.only)) {
     throw new Error(`--only: "${opts.only}" is not a narrated scene`);
   }
+  for (const id of opts.redo ?? []) {
+    if (!narrated.some((s) => s.id === id)) {
+      throw new Error(`--redo-audio: "${id}" is not a narrated scene (narrated: ${narrated.map((s) => s.id).join(', ') || 'none'})`);
+    }
+  }
 
   const durationsFile = path.join(dir, 'durations.json');
   const previous = fs.existsSync(durationsFile) ? readJson(durationsFile, DurationsFileSchema) : null;
@@ -58,7 +65,8 @@ export async function synthesizeStage(demo: string, opts: SynthesizeOptions = {}
 
   for (const scene of narrated) {
     const text = speechText(scene.tts ?? (scene.narration as string), config);
-    const hash = sceneHash(text, config);
+    const voice = scene.voice ?? config.tts.voice;
+    const hash = sceneHash(text, config, voice);
     const relFile = `audio/${scene.id}.wav`;
     const absFile = path.join(dir, relFile);
     const old = previous?.scenes[scene.id];
@@ -72,7 +80,7 @@ export async function synthesizeStage(demo: string, opts: SynthesizeOptions = {}
       continue;
     }
 
-    if (old !== undefined && haveOld && !opts.force && old.hash === hash) {
+    if (old !== undefined && haveOld && !opts.force && !(opts.redo ?? []).includes(scene.id) && old.hash === hash) {
       scenes[scene.id] = old;
       rows.push({ id: scene.id, chars: text.length, durationMs: old.durationMs, status: 'cached' });
       continue;
@@ -80,7 +88,7 @@ export async function synthesizeStage(demo: string, opts: SynthesizeOptions = {}
 
     const audio = await provider.synthesize({
       text,
-      voice: config.tts.voice,
+      voice,
       model: config.tts.model,
       format: config.tts.format,
       speed: config.tts.speed,

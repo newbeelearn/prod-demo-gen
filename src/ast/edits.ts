@@ -12,6 +12,7 @@ export const EditSchema = z
     narration: z.string().nullable().optional(),
     caption: z.string().optional(),
     tts: z.string().optional(),
+    voice: z.string().optional(),
     padMs: z.number().int().min(0).optional(),
     offsetMs: z.number().int().min(0).optional(),
     ai: z.string().optional(),
@@ -100,7 +101,7 @@ export function validateEdits(edits: ResolvedEdit[], statementCount: number, exi
     if (edit.narration !== undefined && edit.narration !== null && oneLine(edit.narration) === '') {
       errors.push(`${label}: narration is empty`);
     }
-    for (const key of ['caption', 'tts', 'ai'] as const) {
+    for (const key of ['caption', 'tts', 'voice', 'ai'] as const) {
       const value = edit[key];
       if (value !== undefined && oneLine(value) === '') errors.push(`${label}: ${key} is empty`);
     }
@@ -113,6 +114,7 @@ export function markerStatement(edit: Edit): string {
   const options: string[] = [];
   if (edit.caption !== undefined) options.push(`caption: ${tsString(oneLine(edit.caption))}`);
   if (edit.tts !== undefined) options.push(`tts: ${tsString(oneLine(edit.tts))}`);
+  if (edit.voice !== undefined) options.push(`voice: ${tsString(oneLine(edit.voice))}`);
   if (edit.padMs !== undefined) options.push(`padMs: ${edit.padMs}`);
   if (edit.offsetMs !== undefined) options.push(`offsetMs: ${edit.offsetMs}`);
   if (edit.ai !== undefined) options.push(`ai: ${tsString(oneLine(edit.ai))}`);

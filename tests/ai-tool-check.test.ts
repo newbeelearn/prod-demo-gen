@@ -21,6 +21,10 @@ const GOOD: Record<string, { name: string; args: Record<string, unknown> }> = {
   add: { name: 'add_scene', args: { goal: 'open the export menu', after: 'countries' } },
   look: { name: 'show_scene', args: { scene: 'export' } },
   remove: { name: 'remove_scene', args: { scene: 'wrap-up' } },
+  status: { name: 'pipeline_status', args: {} },
+  voice: { name: 'set_voice', args: { scene: 'intro', voice: 'af_heart' } },
+  regen: { name: 'regenerate_audio', args: { scene: 'intro' } },
+  'from-to': { name: 'run_demo', args: { draft: false, from: 'synthesize', to: 'record' } },
 };
 
 function caseOf(req: { messages: { content: unknown }[] }): string {
@@ -74,13 +78,13 @@ describe('toolCheck', () => {
       id === 'remove' ? { content: 'I removed it.' } : { content: '', toolCalls: call(GOOD[id].name, GOOD[id].args) },
     );
     const result = await toolCheck({ root, config: resolveConfig({}), client, runs: 2 });
-    expect(result.total).toBe(20);
-    expect(result.passed).toBe(18);
+    expect(result.total).toBe(28);
+    expect(result.passed).toBe(26);
     expect(client.requests[0].tools).toBe(CHAT_TOOLS);
     expect(client.requests[0].messages[0].content).toContain('- countries: (silent)');
-    expect(JSON.parse(fs.readFileSync(result.reportFile!, 'utf8')).passed).toBe(18);
+    expect(JSON.parse(fs.readFileSync(result.reportFile!, 'utf8')).passed).toBe(26);
     const text = formatToolCheck(result);
-    expect(text).toContain('passed:   18 of 20 (2 runs of 10 requests)');
+    expect(text).toContain('passed:   26 of 28 (2 runs of 14 requests)');
     expect(text).toContain('remove (run 1): no-tool: the model answered without calling a tool: "I removed it."');
   });
 
@@ -143,7 +147,7 @@ describe('tool calls over HTTP', () => {
       child.on('close', (status: number | null) => resolve({ status, stdout }));
     });
     expect(run.status).toBe(0);
-    expect(run.stdout).toContain('passed:   10 of 10');
+    expect(run.stdout).toContain('passed:   14 of 14');
     expect(bodies[0].chat_template_kwargs).toEqual({ enable_thinking: false });
     expect(fs.existsSync(path.join(root, '.build', 'tool-check-narration-off.json'))).toBe(true);
   });

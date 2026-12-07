@@ -8,6 +8,7 @@ export interface SceneFields {
   narration: string | null;
   caption?: string;
   tts?: string;
+  voice?: string;
   padMs?: number;
   offsetMs?: number;
   ai?: string;
@@ -18,6 +19,7 @@ export interface SceneChange {
   narration?: string | null;
   caption?: string | null;
   tts?: string | null;
+  voice?: string | null;
   padMs?: number | null;
   offsetMs?: number | null;
   ai?: string | null;
@@ -28,7 +30,7 @@ export interface SceneEditResult {
   statement: string | null;
 }
 
-const STRING_OPTIONS = ['caption', 'tts', 'ai'] as const;
+const STRING_OPTIONS = ['caption', 'tts', 'voice', 'ai'] as const;
 const NUMBER_OPTIONS = ['padMs', 'offsetMs'] as const;
 
 function plainString(node: AstNode): string | null {
