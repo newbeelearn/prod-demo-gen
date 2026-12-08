@@ -35,6 +35,7 @@ node bin/pdg.js run my-demo
 - `docs/kokoro-setup.md`, `docs/sync.md`, `docs/captions.md`, `docs/render.md`
 - `docs/runbook.md`: commands, files, troubleshooting, pre-publish checklist
 - `docs/security.md`: secrets and personal data
+- `docs/ui.md`: the local web interface (`pdg ui`) and its API
 - `docs/acceptance.md`: Phase 1 acceptance and sign-off
 
 ## Development

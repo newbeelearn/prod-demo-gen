@@ -17,6 +17,9 @@ node bin/pdg.js doctor         # all required lines must show a check mark
 | Try without the TTS server | `node bin/pdg.js run <demo> --mock --draft` |
 | App under test changed | `node bin/pdg.js run <demo> --from record` |
 | Re-run one stage range | `node bin/pdg.js run <demo> --from captions --to render` |
+| What would run again, and why | `node bin/pdg.js status <demo>` |
+| Audio only, then listen | `node bin/pdg.js run <demo> --to synthesize` (add `--redo-audio <ids>` to make given scenes again) |
+| A voice for one scene | `node bin/pdg.js scene <demo> <id> --voice <name>` (`--clear voice` removes it) |
 | Look for problems | `node bin/pdg.js lint <demo>` |
 | Review page | `node bin/pdg.js preview <demo>`, open `.build/<demo>/preview.html` |
 | Re-measure video/timeline offset | `node bin/pdg.js calibrate --runs 5` (then set `syncOffsetMs`) |

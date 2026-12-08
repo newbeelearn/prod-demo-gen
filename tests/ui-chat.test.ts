@@ -96,7 +96,6 @@ describe('chat tools on the server', () => {
     expect(system).toContain('Product: Shop');
     expect(system).toContain('- intro: "Open the app.", pause 400 ms');
     expect(system).toContain('- details: (silent), ai hint "show the details"');
-    expect(system).not.toContain('voice');
     const shown = await tools().run({ id: 'c', name: 'show_scene', arguments: '{"scene":"intro"}' }, () => undefined);
     expect(shown.split('\n').slice(1)).toEqual(['Recorded steps:', '  1. click button "Go"', '  2. click link "Pages"']);
     const last = await tools().run({ id: 'c', name: 'show_scene', arguments: '{"scene":"details"}' }, () => undefined);
@@ -106,10 +105,27 @@ describe('chat tools on the server', () => {
     );
   });
 
+  it('sets a voice for one scene or for the demo, and shows the pipeline status', async () => {
+    const run = (name: string, args: unknown) => tools().run({ id: 'c', name, arguments: JSON.stringify(args) }, () => undefined);
+    expect(await run('set_voice', { scene: 'intro', voice: 'bf_emma' })).toContain('voice bf_emma');
+    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8')).toContain("voice: 'bf_emma'");
+    expect(await run('set_voice', { voice: 'am_adam' })).toContain('The voice of the demo is now am_adam');
+    const configFile = path.join(root, 'demos', 'demo-a', 'demo.config.json');
+    expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).tts).toEqual({ voice: 'am_adam' });
+    await run('set_voice', { voice: 'default' });
+    expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).tts).toBeUndefined();
+    await run('set_voice', { scene: 'intro', voice: 'default' });
+    expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8')).not.toContain('voice:');
+    expect((await run('pipeline_status', {})).split('\n')[0]).toBe('collect    not run  never run');
+    expect(chatSystemPrompt(root, 'demo-a', resolveConfig({}))).toContain('Pipeline: collect not run, synthesize not run');
+  });
+
   it('checks the arguments of a call', () => {
     expect(parseToolArguments({ id: 'c', name: 'set_pause', arguments: '{"scene":"intro","padMs":"800"}' })).toEqual({ scene: 'intro', padMs: 800 });
     expect(() => parseToolArguments({ id: 'c', name: 'set_pause', arguments: '{"scene":"intro"}' })).toThrow('set_pause: padMs:');
     expect(() => parseToolArguments({ id: 'c', name: 'fly', arguments: '{}' })).toThrow('unknown tool "fly"');
+    expect(parseToolArguments({ id: 'c', name: 'run_demo', arguments: '{"draft":false,"to":"synthesize"}' })).toEqual({ draft: false, to: 'synthesize' });
+    expect(() => parseToolArguments({ id: 'c', name: 'run_demo', arguments: '{"draft":false,"to":"voice"}' })).toThrow('run_demo: to:');
     expect(() => parseToolArguments({ id: 'c', name: 'run_demo', arguments: '{draft' })).toThrow('are not JSON');
   });
 });

@@ -22,7 +22,7 @@ const is = (expected: unknown): Check => (value) => value === expected;
 const has = (...words: string[]): Check => (value) => words.some((w) => text(value).includes(w));
 
 export const TOOL_CHECK_SCENES = [
-  { id: 'intro', narration: 'Welcome to GSC Insight, a tool that turns Search Console exports into answers.', voice: 'af_heart' },
+  { id: 'intro', narration: 'Welcome to GSC Insight, a tool that turns Search Console exports into answers.' },
   { id: 'date-filter', narration: 'First, we pick the date range for September.' },
   { id: 'countries', narration: null },
   { id: 'export', narration: 'Finally, we export the filtered pages as a CSV file.', caption: 'Export as CSV' },
@@ -40,15 +40,15 @@ export const TOOL_CASES: ToolCase[] = [
   { id: 'add', request: 'Add a scene after countries that opens the export menu.', tool: 'add_scene', checks: { after: is('countries'), goal: has('export') } },
   { id: 'look', request: 'What does the export scene say right now?', tool: 'show_scene', checks: { scene: is('export') } },
   { id: 'remove', request: 'Remove the wrap-up scene.', tool: 'remove_scene', checks: { scene: is('wrap-up') } },
-  { id: 'status', request: 'Which stages would run again?', tool: 'pipeline_status', checks: {} },
-  { id: 'voice', request: 'Change the voice of the intro to af_heart.', tool: 'set_voice', checks: { scene: is('intro'), voice: is('af_heart') } },
-  { id: 'regen', request: 'Make the audio of the intro again, even though nothing changed.', tool: 'regenerate_audio', checks: { scene: is('intro') } },
-  { id: 'from-to', request: 'Run the pipeline from synthesize to record.', tool: 'run_demo', checks: { draft: is(false), from: is('synthesize'), to: is('record') } },
+  { id: 'status', request: 'Which parts of the video are out of date right now?', tool: 'pipeline_status', checks: {} },
+  { id: 'voice-scene', request: 'Use the voice bf_emma for the intro scene only.', tool: 'set_voice', checks: { scene: is('intro'), voice: is('bf_emma') } },
+  { id: 'voice-all', request: 'Switch the whole demo to the voice am_adam.', tool: 'set_voice', checks: { voice: is('am_adam'), scene: is(undefined) } },
+  { id: 'audio', request: "Make the audio of the export scene again, but don't render the video yet.", tool: 'regenerate_audio', checks: { scene: is('export') } },
 ];
 
 export function toolCheckSystemPrompt(): string {
   const scenes = TOOL_CHECK_SCENES.map(
-    (s) => `- ${s.id}: ${s.narration === null ? '(silent)' : JSON.stringify(s.narration)}${s.voice !== undefined ? `, voice ${JSON.stringify(s.voice)}` : ''}${s.caption !== undefined ? `, caption ${JSON.stringify(s.caption)}` : ''}`,
+    (s) => `- ${s.id}: ${s.narration === null ? '(silent)' : JSON.stringify(s.narration)}${s.caption !== undefined ? `, caption ${JSON.stringify(s.caption)}` : ''}`,
   );
   return [
     'You help the user improve a narrated product demo video, scene by scene.',

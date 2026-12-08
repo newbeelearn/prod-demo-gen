@@ -71,7 +71,7 @@ describe('format helpers', () => {
 
   it('sceneChange sends only what changed', () => {
     const before = { id: 'intro', narration: 'Hi.', caption: 'Hello', padMs: 300 };
-    const same = { id: 'intro', narration: 'Hi.', caption: 'Hello', tts: '', padMs: '300', offsetMs: '', ai: '' };
+    const same = { id: 'intro', narration: 'Hi.', caption: 'Hello', tts: '', voice: '', padMs: '300', offsetMs: '', ai: '' };
     expect(sceneChange(before, same)).toEqual({ change: {}, error: null });
     expect(sceneChange(before, { ...same, narration: 'Hello there.', caption: '', padMs: '', ai: 'greet' })).toEqual({
       change: { narration: 'Hello there.', ai: 'greet', clear: ['caption', 'padMs'] },
@@ -80,6 +80,7 @@ describe('format helpers', () => {
     expect(sceneChange(before, { ...same, narration: '  ', id: 'start' }).change).toEqual({ rename: 'start', silent: true });
     expect(sceneChange(before, { ...same, id: 'Bad Id' }).error).toMatch(/kebab-case/);
     expect(sceneChange(before, { ...same, offsetMs: '1.5' }).error).toMatch(/offsetMs must be a whole number/);
+    expect(sceneChange(before, { ...same, voice: 'bf_emma' }).change).toEqual({ voice: 'bf_emma' });
   });
 });
 
@@ -96,6 +97,9 @@ describe('chat helpers', () => {
     expect(describeCall({ name: 'add_scene', arguments: '{"goal":"open export"}' })).toBe('Record a new scene at the end: open export');
     expect(describeCall({ name: 'reauthor_scene', arguments: '{"scene":"dates","goal":"pick May"}' })).toBe('Record scene dates again in the browser: pick May');
     expect(describeCall({ name: 'set_pause', arguments: 'not json' })).toBe('Set the pause after ? to ? ms');
+    expect(describeCall({ name: 'run_demo', arguments: '{"draft":false,"to":"synthesize"}' })).toBe('Run the pipeline up to synthesize');
+    expect(describeCall({ name: 'set_voice', arguments: '{"voice":"bf_emma","scene":"intro"}' })).toBe('Use the voice bf_emma for scene intro');
+    expect(describeCall({ name: 'regenerate_audio', arguments: '{}' })).toBe('Make the audio of the changed scenes again');
   });
 
   it('exports and reads a chat file, and refuses other files', () => {

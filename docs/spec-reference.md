@@ -24,6 +24,7 @@ Starts a scene. A scene lasts until the next `demo.scene()` or `demo.end()`. Eve
 | `narration` | The spoken text. Omit it (or pass `null`) for a silent scene. It is also the on-screen caption unless `options.caption` is given. |
 | `options.caption` | On-screen text when it should differ from the narration. |
 | `options.tts` | Text sent to the speech engine when the pronunciation differs, for example narration `Open GSC.` with `tts: 'Open G S C.'`. For all scenes use `pronunciations` in the config instead. |
+| `options.voice` | A speech voice for this scene only, for example `'bf_emma'`. Without it the scene uses `tts.voice` from the config. Changing it makes only this scene's audio again. |
 | `options.padMs` | Pause after the narration ends (default: `padMs` from the config). |
 | `options.offsetMs` | Delay before the narration starts, inside the scene (default 0). |
 | `options.ai` | Input for the AI steps, ignored when recording: a string (the hint) or `{ hint, context, instructions }`. A scene that has `ai` and no narration is filled in by `pdg narrate`. |
@@ -35,6 +36,7 @@ await demo.scene('silent-step');                                          // no 
 await demo.scene('plain', 'Spoken and shown.');
 await demo.scene('caption', 'Spoken text.', { caption: 'Shown text' });
 await demo.scene('say', 'Open GSC.', { tts: 'Open G S C.' });
+await demo.scene('guest', 'And now a second voice.', { voice: 'bf_emma' });
 await demo.scene('slow', 'Take your time.', { padMs: 1000, offsetMs: 500 });
 await demo.scene('options-only', null, { padMs: 300 });                  // silent scene with options
 ```

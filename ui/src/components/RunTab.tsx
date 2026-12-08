@@ -1,8 +1,45 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, type PreviewData } from '../api';
+import { api, type PreviewData, type StageStatus } from '../api';
 import { showError, startJob, useApp } from '../store';
 
 const STAGES = ['collect', 'synthesize', 'record', 'captions', 'audio', 'render'];
+
+const STATE_LABEL = { done: 'up to date', stale: 'out of date', 'not-run': 'not run' } as const;
+
+// Which stages would run again; refreshed after every job and every change of the spec or the settings.
+function Status({ demo, busy }: { demo: string; busy: boolean }) {
+  const version = useApp((s) => s.previewVersion);
+  const specHash = useApp((s) => s.detail?.fileHash);
+  const configVersion = useApp((s) => s.configVersion);
+  const [stages, setStages] = useState<StageStatus[] | null>(null);
+  useEffect(() => {
+    api.status(demo).then((r) => setStages(r.stages), showError);
+  }, [demo, version, specHash, configVersion]);
+  if (stages === null) return null;
+  return (
+    <section class="card">
+      <h3>Pipeline</h3>
+      <table class="status">
+        <tbody>
+          {stages.map((s) => (
+            <tr key={s.stage} class={s.state}>
+              <td>{s.stage}</td>
+              <td>{STATE_LABEL[s.state]}</td>
+              <td class="muted">{s.reason}</td>
+              <td>
+                {s.state !== 'done' && (
+                  <button type="button" class="small" disabled={busy} onClick={() => void startJob('run', { demo, to: s.stage })}>
+                    Run up to {s.stage}
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
 
 function Preview({ demo }: { demo: string }) {
   const version = useApp((s) => s.previewVersion);
@@ -149,6 +186,7 @@ export function RunTab() {
           </button>
         </div>
       </section>
+      <Status demo={demo} busy={busy} />
       <Preview demo={demo} />
     </div>
   );

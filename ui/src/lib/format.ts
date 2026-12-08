@@ -26,8 +26,8 @@ export function isKebab(text: string): boolean {
 
 // The scene fields that differ between the original and the edited version, in the shape POST /scenes expects.
 export function sceneChange(
-  before: { id: string; narration: string | null; caption?: string; tts?: string; padMs?: number; offsetMs?: number; ai?: string },
-  after: { id: string; narration: string; caption: string; tts: string; padMs: string; offsetMs: string; ai: string },
+  before: { id: string; narration: string | null; caption?: string; tts?: string; voice?: string; padMs?: number; offsetMs?: number; ai?: string },
+  after: { id: string; narration: string; caption: string; tts: string; voice: string; padMs: string; offsetMs: string; ai: string },
 ): { change: Record<string, unknown>; error: string | null } {
   const change: Record<string, unknown> = {};
   const clear: string[] = [];
@@ -38,7 +38,7 @@ export function sceneChange(
   const narration = after.narration.trim();
   if (narration === '' && before.narration !== null) change.silent = true;
   if (narration !== '' && narration !== before.narration) change.narration = narration;
-  for (const key of ['caption', 'tts', 'ai'] as const) {
+  for (const key of ['caption', 'tts', 'voice', 'ai'] as const) {
     const value = after[key].trim();
     if (value === '' && before[key] !== undefined) clear.push(key);
     if (value !== '' && value !== before[key]) change[key] = value;

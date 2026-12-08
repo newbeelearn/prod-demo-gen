@@ -85,7 +85,17 @@ export function describeCall(call: { name: string; arguments: string }): string 
     case 'remove_scene':
       return `Remove the marker of scene ${str(a.scene)}`;
     case 'run_demo':
+      if (a.from !== undefined || a.to !== undefined) {
+        return `Run the pipeline${a.from !== undefined ? ` from ${str(a.from)}` : ''}${a.to !== undefined ? ` up to ${str(a.to)}` : ''}${a.draft === true ? ' (quick draft)' : ''}`;
+      }
       return a.draft === true ? 'Render a quick draft video' : 'Render the final video';
+    case 'pipeline_status':
+      return 'Check which stages are out of date';
+    case 'set_voice':
+      if (a.scene !== undefined) return a.voice === 'default' ? `Use the demo's voice again for scene ${str(a.scene)}` : `Use the voice ${str(a.voice)} for scene ${str(a.scene)}`;
+      return a.voice === 'default' ? 'Use the default voice for the whole demo' : `Use the voice ${str(a.voice)} for the whole demo`;
+    case 'regenerate_audio':
+      return a.scene !== undefined ? `Make the audio again: scene ${str(a.scene)} and every changed scene` : 'Make the audio of the changed scenes again';
     default:
       return `${call.name} ${call.arguments}`;
   }

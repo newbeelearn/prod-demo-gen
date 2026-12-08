@@ -14,7 +14,7 @@ import { BusyError, runCli, type CliOptions, type JobInfo, type JobRunner } from
 // The chat tools on the server: reads in process, scene edits through `pdg scene`,
 // and the slow tools (narrate, author, run) as jobs, so they show in the Run tab and can be cancelled.
 
-export const APPROVAL_TOOLS = new Set(['reauthor_scene', 'add_scene', 'run_demo']);
+export const APPROVAL_TOOLS = new Set(['reauthor_scene', 'add_scene', 'run_demo', 'regenerate_audio']);
 
 export interface ChatRunnerOptions {
   root: string;
@@ -26,6 +26,7 @@ export interface ChatRunnerOptions {
 
 const Scene = z.string().min(1);
 const Text = z.string().trim().min(1);
+const Stage = z.enum(STAGE_NAMES);
 const ARGS: Record<string, z.ZodType> = {
   list_scenes: z.object({}),
   show_scene: z.object({ scene: Scene }),
@@ -37,11 +38,7 @@ const ARGS: Record<string, z.ZodType> = {
   reauthor_scene: z.object({ scene: Scene, goal: Text }),
   add_scene: z.object({ goal: Text, after: Scene.optional() }),
   remove_scene: z.object({ scene: Scene }),
-  run_demo: z.object({
-    draft: z.boolean(),
-    from: z.enum(STAGE_NAMES).optional(),
-    to: z.enum(STAGE_NAMES).optional(),
-  }),
+  run_demo: z.object({ draft: z.boolean(), from: Stage.optional(), to: Stage.optional() }),
   pipeline_status: z.object({}),
   set_voice: z.object({ voice: Text, scene: Scene.optional() }),
   regenerate_audio: z.object({ scene: Scene.optional() }),
@@ -69,9 +66,9 @@ export function describeScene(s: SceneEntry): string {
   if (s.fields === null) return `- ${s.id}: (written as code, change it in the spec: ${s.reason ?? 'not a plain marker'})`;
   const f = s.fields;
   const parts = [f.narration === null ? '(silent)' : JSON.stringify(f.narration)];
-  if (f.voice !== undefined) parts.push(`voice ${JSON.stringify(f.voice)}`);
   if (f.caption !== undefined) parts.push(`caption ${JSON.stringify(f.caption)}`);
   if (f.tts !== undefined) parts.push(`spoken as ${JSON.stringify(f.tts)}`);
+  if (f.voice !== undefined) parts.push(`voice ${f.voice}`);
   if (f.padMs !== undefined) parts.push(`pause ${f.padMs} ms`);
   if (f.offsetMs !== undefined) parts.push(`starts ${f.offsetMs} ms late`);
   if (f.ai !== undefined) parts.push(`ai hint ${JSON.stringify(f.ai)}`);
@@ -90,8 +87,9 @@ export function chatSystemPrompt(root: string, demo: string, config: Config): st
   if (config.ai.description) lines.push(`About: ${config.ai.description}`);
   lines.push(
     'Use the tools to look at the demo and to change it. Use the scene ids exactly as listed.',
-    'reauthor_scene, add_scene and run_demo take minutes; the user approves them before they run.',
-    'After a change, tell the user in one or two sentences what changed. When a request is unclear, ask instead of guessing.',
+    'reauthor_scene, add_scene, run_demo and regenerate_audio take minutes; the user approves them before they run.',
+    'After a change, tell the user in one or two sentences what changed and which stages are now out of date. Do not run the pipeline unless the user asks for it. When a request is unclear, ask instead of guessing.',
+    `The voice of the demo is ${config.tts.voice}; a scene can have its own voice.`,
   );
   let scenes: string[];
   try {
@@ -101,6 +99,12 @@ export function chatSystemPrompt(root: string, demo: string, config: Config): st
     scenes = [`(the spec cannot be read: ${(e as Error).message})`];
   }
   lines.push('The demo has these scenes, in order:', ...scenes);
+  try {
+    const stages = statusStage(demo, { root, config });
+    lines.push(`Pipeline: ${stages.map((s) => `${s.stage} ${s.state === 'done' ? 'up to date' : s.state === 'stale' ? 'out of date' : 'not run'}`).join(', ')}.`);
+  } catch {
+    // no status line when the build files cannot be read
+  }
   return lines.join('\n');
 }
 
@@ -200,34 +204,24 @@ export function createChatTools(opts: ChatRunnerOptions): ChatToolRunner {
         case 'run_demo':
           return job('run', { draft: a.draft, from: a.from, to: a.to, headed: opts.headed }, log);
         case 'pipeline_status':
-          return formatStatus(opts.demo, statusStage(opts.demo));
+          return formatStatus(opts.demo, statusStage(opts.demo, { root: opts.root }));
         case 'set_voice': {
           if (a.scene !== undefined) {
-            sceneOf(a.scene);
-            return edit(a.scene, { voice: a.voice === 'default' ? null : a.voice });
+            return edit(a.scene, a.voice === 'default' ? { clear: ['voice'] } : { voice: a.voice });
           }
-          const cfgFile = demoConfigFile(opts.demo, opts.root);
-          if (!fs.existsSync(cfgFile)) throw new Error(`no config for demo ${opts.demo}`);
-          const cfg = readConfigFile(cfgFile);
-          const tts = typeof cfg.tts === 'object' && cfg.tts !== null ? (cfg.tts as Record<string, unknown>) : {};
-          if (a.voice === 'default') {
-            tts.voice = undefined;
-          } else {
-            tts.voice = a.voice;
-          }
-          writeConfigFile(cfgFile, 'demo', { ...cfg, tts });
-          return a.voice === 'default'
-            ? `Done. The demo now uses the default voice for all scenes; run "regenerate_audio" to make the new audio.`
-            : `Done. The demo now uses ${a.voice} for all scenes; run "regenerate_audio" to make the new audio.`;
+          const file = demoConfigFile(opts.demo, opts.root);
+          const settings = readConfigFile(file);
+          const tts = typeof settings.tts === 'object' && settings.tts !== null ? (settings.tts as Record<string, unknown>) : {};
+          const { voice: _old, ...rest } = tts;
+          const nextTts = a.voice === 'default' ? rest : { ...rest, voice: a.voice };
+          const next: Record<string, unknown> = { ...settings, tts: nextTts };
+          if (Object.keys(nextTts).length === 0) delete next.tts;
+          writeConfigFile(file, 'demo', next);
+          return `Done. The voice of the demo is now ${loadConfig(opts.root, opts.demo).tts.voice} (demos/${opts.demo}/demo.config.json). Scenes with their own voice keep it. The audio is made again by regenerate_audio or run_demo.`;
         }
-        case 'regenerate_audio': {
-          const runOpts: { redo?: string[] } = {};
-          if (a.scene !== undefined) {
-            sceneOf(a.scene);
-            runOpts.redo = [a.scene];
-          }
-          return job('run', { draft: false, ...runOpts, headed: opts.headed }, log);
-        }
+        case 'regenerate_audio':
+          if (a.scene !== undefined) sceneOf(a.scene);
+          return job('run', { to: 'synthesize', redoAudio: a.scene === undefined ? undefined : [a.scene] }, log);
         default:
           throw new Error(`unknown tool "${call.name}"`);
       }

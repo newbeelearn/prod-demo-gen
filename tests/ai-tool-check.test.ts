@@ -22,9 +22,9 @@ const GOOD: Record<string, { name: string; args: Record<string, unknown> }> = {
   look: { name: 'show_scene', args: { scene: 'export' } },
   remove: { name: 'remove_scene', args: { scene: 'wrap-up' } },
   status: { name: 'pipeline_status', args: {} },
-  voice: { name: 'set_voice', args: { scene: 'intro', voice: 'af_heart' } },
-  regen: { name: 'regenerate_audio', args: { scene: 'intro' } },
-  'from-to': { name: 'run_demo', args: { draft: false, from: 'synthesize', to: 'record' } },
+  'voice-scene': { name: 'set_voice', args: { scene: 'intro', voice: 'bf_emma' } },
+  'voice-all': { name: 'set_voice', args: { voice: 'am_adam' } },
+  audio: { name: 'regenerate_audio', args: { scene: 'export' } },
 };
 
 function caseOf(req: { messages: { content: unknown }[] }): string {
