@@ -167,9 +167,20 @@ describe('GET /api/demos/<demo>/status', () => {
 
 describe('GET /api/voices', () => {
   it('answers an empty list with a reason when the speech server has none', async () => {
-    const res = await request('GET', '/api/voices?demo=demo-a');
-    expect(res.status).toBe(200);
-    expect(res.json().voices).toEqual([]);
-    expect(res.json().error).toContain('type the voice name yourself');
+    // A port that was free a moment ago: no speech server answers there, whatever runs on this machine.
+    const closed = http.createServer();
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+    const freePort = (closed.address() as { port: number }).port;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    const config = path.join(root, 'demos', 'demo-a', 'demo.config.json');
+    fs.writeFileSync(config, JSON.stringify({ tts: { baseURL: `http://127.0.0.1:${freePort}/v1` } }));
+    try {
+      const res = await request('GET', '/api/voices?demo=demo-a');
+      expect(res.status).toBe(200);
+      expect(res.json().voices).toEqual([]);
+      expect(res.json().error).toContain('type the voice name yourself');
+    } finally {
+      fs.rmSync(config);
+    }
   });
 });

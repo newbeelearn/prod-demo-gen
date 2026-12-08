@@ -29,7 +29,18 @@ function draftOf(scene: SceneEntry): Draft {
 }
 
 // Work on the audio and the text of one narrated scene; each button starts a job, and nothing is rendered.
-function SceneActions({ demo, id, clip, disabled, why }: { demo: string; id: string; clip: string | null; disabled: boolean; why: string | undefined }) {
+// With unsaved edits (a new voice, say) Redo audio saves them first; the text actions wait for Save or Undo.
+function SceneActions(props: {
+  demo: string;
+  id: string;
+  clip: string | null;
+  busy: boolean;
+  dirty: boolean;
+  saveFirst: () => Promise<string | null>;
+}) {
+  const { demo, id, clip, busy, dirty, saveFirst } = props;
+  const disabled = busy || dirty;
+  const why = dirty ? 'Save or undo your changes first' : busy ? 'A job is running for this demo' : undefined;
   const version = useApp((s) => s.previewVersion);
   const [mode, setMode] = useState<'narration' | 'caption' | null>(null);
   const [instruction, setInstruction] = useState('');
@@ -47,8 +58,17 @@ function SceneActions({ demo, id, clip, disabled, why }: { demo: string; id: str
         ) : (
           <span class="muted">no audio yet</span>
         )}
-        <button type="button" class="small" disabled={disabled} title={why} onClick={() => void startJob('run', { demo, to: 'synthesize', redoAudio: [id] })}>
-          Redo audio
+        <button
+          type="button"
+          class="small"
+          disabled={busy}
+          title={busy ? why : undefined}
+          onClick={async () => {
+            const target = dirty ? await saveFirst() : id;
+            if (target !== null) void startJob('run', { demo, to: 'synthesize', redoAudio: [target] });
+          }}
+        >
+          {dirty ? 'Save and redo audio' : 'Redo audio'}
         </button>
         <button type="button" class="small" disabled={disabled} title={why} onClick={() => setMode('narration')}>
           Rewrite narration…
@@ -57,6 +77,7 @@ function SceneActions({ demo, id, clip, disabled, why }: { demo: string; id: str
           Write caption…
         </button>
       </div>
+      {dirty && <p class="muted">Unsaved changes: Save them below (or use Save and redo audio), or Undo changes.</p>}
       {mode !== null && (
         <div class="row">
           <input
@@ -104,24 +125,34 @@ function SceneCard({ demo, scene, locked, clip }: { demo: string; scene: SceneEn
     );
   }
 
-  const send = async (change: Record<string, unknown>, message: string): Promise<void> => {
+  const send = async (change: Record<string, unknown>, message: string): Promise<boolean> => {
     setSaving(true);
     try {
       const { detail } = await api.editScene(demo, scene.id, change);
       setDetail(detail);
       showInfo(message);
+      return true;
     } catch (e) {
       showError(e);
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
-  const save = (): void => {
+  // Saves the draft; answers the scene id after saving, or null when nothing was saved.
+  const saveDraft = async (): Promise<string | null> => {
     const { change, error } = sceneChange(scene.fields!, draft);
-    if (error !== null) return showError(error);
-    if (Object.keys(change).length === 0) return;
-    void send(change, `scene ${scene.id} saved`);
+    if (error !== null) {
+      showError(error);
+      return null;
+    }
+    if (Object.keys(change).length === 0) return scene.id;
+    return (await send(change, `scene ${scene.id} saved`)) ? draft.id.trim() || scene.id : null;
+  };
+
+  const save = (): void => {
+    void saveDraft();
   };
 
   return (
@@ -144,10 +175,10 @@ function SceneCard({ demo, scene, locked, clip }: { demo: string; scene: SceneEn
           Spoken text <span class="muted">(tts)</span>
           <input {...field('tts')} />
         </label>
-      <label>
-        Voice <span class="muted">(when it differs)</span>
-        <input list="pdg-voices" {...field('voice')} />
-      </label>
+        <label>
+          Voice <span class="muted">(when it differs)</span>
+          <input list="pdg-voices" {...field('voice')} />
+        </label>
         <label>
           Pause after, ms
           <input inputMode="numeric" {...field('padMs')} />
@@ -166,8 +197,9 @@ function SceneCard({ demo, scene, locked, clip }: { demo: string; scene: SceneEn
           demo={demo}
           id={scene.id}
           clip={clip}
-          disabled={locked || saving || dirty}
-          why={dirty ? 'Save or undo your changes first' : locked ? 'A job is running for this demo' : undefined}
+          busy={locked || saving}
+          dirty={dirty}
+          saveFirst={saveDraft}
         />
       )}
       <div class="row">

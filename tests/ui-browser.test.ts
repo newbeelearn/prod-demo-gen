@@ -84,7 +84,7 @@ describe.skipIf(!built)('the web interface', () => {
     const card = page.locator('article#scene-intro');
     await card.locator('textarea').fill('Start the app.');
     await card.getByLabel('Pause after, ms').fill('500');
-    await card.getByRole('button', { name: 'Save' }).click();
+    await card.getByRole('button', { name: 'Save', exact: true }).click();
     await expect
       .poll(() => fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8'), { timeout: 10000 })
       .toContain("await demo.scene('intro', 'Start the app.', { padMs: 500 });");
@@ -103,6 +103,12 @@ describe.skipIf(!built)('the web interface', () => {
     await page.getByRole('button', { name: 'Lint' }).click();
     await expect.poll(() => page.locator('.joblog-body pre').first().textContent(), { timeout: 30000 }).toContain('narration.json not found');
     await expect.poll(() => page.locator('.notice.error').textContent(), { timeout: 10000 }).toContain('lint failed');
+  });
+
+  it('shows which pipeline stages are out of date', async () => {
+    await expect.poll(() => page.locator('table.status tr').count(), { timeout: 10000 }).toBe(6);
+    expect(await page.locator('table.status tr').first().textContent()).toContain('collectnot runnever run');
+    expect(await page.getByRole('button', { name: 'Run up to synthesize' }).count()).toBe(1);
   });
 
   it('follows changes made outside the interface', async () => {
@@ -155,19 +161,17 @@ describe.skipIf(!built)('the web interface', () => {
 
   it('suggests voices, shows the voice of a scene and remakes its audio from the scene card', async () => {
     await page.getByRole('tab', { name: 'Scenes' }).click();
-    const voices = await page.$$eval('#pdg-voices > option', (o) => o.map((x) => (x as HTMLOptionElement).value));
-    console.log('voices:', JSON.stringify(voices));
-    expect(voices).toEqual([
+    await expect.poll(() => page.locator('#pdg-voices option').evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value)), { timeout: 10000 }).toEqual([
       'am_michael',
       'bf_emma',
     ]);
     const card = page.locator('article#scene-intro');
     await card.getByLabel('Voice').fill('bf_emma');
-    expect(await card.getByRole('button', { name: 'Redo audio' }).isDisabled()).toBe(true);
-    await card.getByRole('button', { name: 'Save' }).click();
+    expect(await card.getByRole('button', { name: 'Rewrite narration…' }).isDisabled()).toBe(true);
+    expect(await card.getByRole('button', { name: 'Save', exact: true }).isEnabled()).toBe(true);
+    await card.getByRole('button', { name: 'Save and redo audio' }).click();
     await expect.poll(() => page.locator('article#scene-intro .badge').textContent(), { timeout: 10000 }).toBe('voice bf_emma');
     expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8')).toContain("voice: 'bf_emma'");
-    await page.locator('article#scene-intro').getByRole('button', { name: 'Redo audio' }).click();
     await expect
       .poll(() => ui.runner.list().find((j) => j.command === 'run')?.argv, { timeout: 10000 })
       .toEqual(['run', 'demo-a', '--to=synthesize', '--redo-audio=intro']);
