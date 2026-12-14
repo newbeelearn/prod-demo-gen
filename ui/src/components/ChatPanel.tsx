@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { cancelChat, clearChat, decide, exportChat, importChat, loadChat, loadChatOptions, sendChat, setChatOption } from '../chat';
 import { describeCall, toolResults, type ChatMessage } from '../lib/chat';
 import { useApp } from '../store';
+import { ChatIcon, MoreIcon, PanelRightIcon } from './Icons';
+import { useDismiss } from './useDismiss';
 
 // The chat with the model about the open demo (phase 2). The history is kept per demo in the browser.
 
@@ -45,18 +47,16 @@ function Approval() {
   if (pending.length === 0) return null;
   return (
     <div class="chat-approval" role="group" aria-label="Waiting for your approval">
-      <div>
-        <strong>Run this?</strong> <span class="muted">It takes minutes{headed ? ' and opens a browser window' : ''}.</span>
-      </div>
+      <span class="eyebrow">Needs your OK · takes minutes{headed ? ' and opens a browser window' : ''}</span>
       {pending.map((p) => (
         <div class="chat-pending" key={p.id}>
           <span>{describeCall(p)}</span>
           {decisions[p.id] === undefined ? (
             <span class="row">
-              <button type="button" class="small" disabled={busy} onClick={() => void decide(p.id, true)}>
+              <button type="button" class="btn primary small" disabled={busy} onClick={() => void decide(p.id, true)}>
                 Run it
               </button>
-              <button type="button" class="small danger" disabled={busy} onClick={() => void decide(p.id, false)}>
+              <button type="button" class="btn small" disabled={busy} onClick={() => void decide(p.id, false)}>
                 Don't
               </button>
             </span>
@@ -76,9 +76,9 @@ function Working() {
   if (!busy) return null;
   return (
     <div class="chat-working" role="status">
-      <span class="running">
-        {tool === null ? 'The model is answering…' : `${tool}…`}
-        <button type="button" class="danger small" onClick={() => void cancelChat()}>
+      <span class="row">
+        <span style={{ flex: 1 }}>{tool === null ? 'The model is answering…' : `${tool}…`}</span>
+        <button type="button" class="btn danger small" onClick={() => void cancelChat()}>
           Stop
         </button>
       </span>
@@ -96,9 +96,13 @@ export function ChatPanel() {
   const busy = useApp((s) => s.chat.busy);
   const error = useApp((s) => s.chat.error);
   const pending = useApp((s) => s.chat.pending);
+  const decisions = useApp((s) => s.chat.decisions);
   const [text, setText] = useState('');
+  const [menu, setMenu] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const file = useRef<HTMLInputElement>(null);
+  const menuBox = useRef<HTMLDivElement>(null);
+  useDismiss(menuBox, menu, () => setMenu(false));
 
   useEffect(() => loadChatOptions(), []);
   useEffect(() => {
@@ -109,13 +113,42 @@ export function ChatPanel() {
     if (el !== null) el.scrollTop = el.scrollHeight;
   }, [messages.length, busy, open, pending.length]);
 
+  const waiting = pending.filter((p) => decisions[p.id] === undefined).length;
+  const importInput = (
+    <input
+      ref={file}
+      type="file"
+      accept="application/json,.json"
+      hidden
+      aria-label="Import a chat file"
+      onChange={(e) => {
+        const f = e.currentTarget.files?.[0];
+        e.currentTarget.value = '';
+        if (f !== undefined && (messages.length === 0 || window.confirm('Replace the chat of this demo with the imported one?'))) void importChat(f);
+      }}
+    />
+  );
+
   if (!open) {
     return (
-      <aside class="chat" aria-label="Chat">
-        <button type="button" class="link" onClick={() => setChatOption({ chatOpen: true })}>
-          « Chat
+      <nav class="rail right" aria-label="Assistant">
+        <button type="button" class="btn icon ghost" aria-label="Show the assistant" title="Show the assistant" onClick={() => setChatOption({ chatOpen: true })}>
+          <PanelRightIcon />
         </button>
-      </aside>
+        <button
+          type="button"
+          class="btn icon on"
+          style={{ position: 'relative' }}
+          aria-label={waiting > 0 ? `Assistant: ${waiting} waiting for your OK` : 'Assistant'}
+          title={waiting > 0 ? `${waiting} waiting for your OK` : 'Assistant'}
+          onClick={() => setChatOption({ chatOpen: true })}
+        >
+          <ChatIcon />
+          {waiting > 0 && <span class="badge-count">{waiting}</span>}
+        </button>
+        <span class="rail-label">Assistant</span>
+        {importInput}
+      </nav>
     );
   }
 
@@ -128,98 +161,104 @@ export function ChatPanel() {
   };
 
   return (
-    <aside class="chat open" aria-label="Chat">
-      <div class="chat-head">
-        <strong>Chat{selected !== null ? `: ${selected}` : ''}</strong>
-        <button type="button" class="link" onClick={() => setChatOption({ chatOpen: false })}>
-          Hide »
+    <aside class="chat" aria-label="Assistant">
+      <div class="panel-head">
+        <h2 style={{ fontSize: 14 }}>Assistant</h2>
+        <label class="check" style={{ fontSize: 12 }}>
+          <input type="checkbox" checked={thinking} onChange={(e) => setChatOption({ chatThinking: e.currentTarget.checked })} /> Thinking
+        </label>
+        <label class="check" style={{ fontSize: 12 }}>
+          <input type="checkbox" checked={headed} onChange={(e) => setChatOption({ chatHeaded: e.currentTarget.checked })} /> Show browser
+        </label>
+        <div class="chat-menu" ref={menuBox}>
+          <button type="button" class="btn icon small" aria-label="Chat menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+            <MoreIcon />
+          </button>
+          {menu && (
+            <div class="popover menu" role="menu" aria-label="Chat menu" style={{ minWidth: 180 }}>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={messages.length === 0}
+                onClick={() => {
+                  setMenu(false);
+                  exportChat();
+                }}
+              >
+                Export
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy}
+                onClick={() => {
+                  setMenu(false);
+                  file.current?.click();
+                }}
+              >
+                Import
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy || messages.length === 0}
+                onClick={() => {
+                  setMenu(false);
+                  if (window.confirm('Delete the chat of this demo? The spec stays as it is.')) void clearChat();
+                }}
+              >
+                Clear
+              </button>
+            </div>
+          )}
+        </div>
+        <button type="button" class="btn icon small ghost" aria-label="Collapse the assistant" title="Collapse the assistant" onClick={() => setChatOption({ chatOpen: false })}>
+          <PanelRightIcon />
         </button>
+        {importInput}
       </div>
-      {selected === null ? (
-        <p class="muted">Choose a demo to chat about it.</p>
-      ) : (
-        <>
-          <div class="chat-options">
-            <label>
-              <input type="checkbox" checked={thinking} onChange={(e) => setChatOption({ chatThinking: e.currentTarget.checked })} /> Thinking
-            </label>
-            <label>
-              <input type="checkbox" checked={headed} onChange={(e) => setChatOption({ chatHeaded: e.currentTarget.checked })} /> Show browser
-            </label>
-            <span class="spacer" />
-            <button type="button" class="link" disabled={messages.length === 0} onClick={() => exportChat()}>
-              Export
-            </button>
-            <button type="button" class="link" disabled={busy} onClick={() => file.current?.click()}>
-              Import
-            </button>
-            <button
-              type="button"
-              class="link"
-              disabled={busy || messages.length === 0}
-              onClick={() => {
-                if (window.confirm('Delete the chat of this demo? The spec stays as it is.')) void clearChat();
-              }}
-            >
-              Clear
-            </button>
-            <input
-              ref={file}
-              type="file"
-              accept="application/json,.json"
-              hidden
-              aria-label="Import a chat file"
-              onChange={(e) => {
-                const f = e.currentTarget.files?.[0];
-                e.currentTarget.value = '';
-                if (f !== undefined && (messages.length === 0 || window.confirm('Replace the chat of this demo with the imported one?'))) void importChat(f);
-              }}
-            />
+      <div class="chat-list" ref={list}>
+        {messages.length === 0 && (
+          <p class="muted">
+            Ask about the demo or ask for a change, for example "make the caption of the second scene shorter" or "record the export scene again so it
+            ends on the download dialog". Recording and rendering wait for your OK.
+          </p>
+        )}
+        {messages.map((m, i) => (
+          <Message key={i} message={m} results={results} />
+        ))}
+        <Approval />
+        <Working />
+        {error !== null && (
+          <div class="chat-error" role="alert">
+            {error}
           </div>
-          <div class="chat-list" ref={list}>
-            {messages.length === 0 && (
-              <p class="muted">
-                Ask about the demo or ask for a change, for example "make the caption of the second scene shorter" or "record the export scene again so
-                it ends on the download dialog". Recording and rendering wait for your approval.
-              </p>
-            )}
-            {messages.map((m, i) => (
-              <Message key={i} message={m} results={results} />
-            ))}
-            <Approval />
-            <Working />
-            {error !== null && (
-              <div class="chat-error" role="alert">
-                {error}
-              </div>
-            )}
-          </div>
-          <form
-            class="chat-input"
-            onSubmit={(e) => {
+        )}
+      </div>
+      <form
+        class="chat-input"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send();
+        }}
+      >
+        <textarea
+          aria-label="Message"
+          rows={2}
+          value={text}
+          placeholder={pending.length > 0 ? 'Or write instead (declines the waiting action)' : 'Ask about this demo, or describe a change'}
+          onInput={(e) => setText(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               send();
-            }}
-          >
-            <textarea
-              aria-label="Message"
-              rows={3}
-              value={text}
-              placeholder={pending.length > 0 ? 'Or write instead (declines the waiting action)' : 'Message (Enter sends, Shift+Enter for a new line)'}
-              onInput={(e) => setText(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-            />
-            <button type="submit" disabled={busy || text.trim() === ''}>
-              Send
-            </button>
-          </form>
-        </>
-      )}
+            }
+          }}
+        />
+        <button type="submit" class="btn primary" disabled={busy || text.trim() === ''}>
+          Send
+        </button>
+      </form>
     </aside>
   );
 }

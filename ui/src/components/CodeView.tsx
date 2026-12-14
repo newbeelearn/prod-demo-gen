@@ -2,7 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, ApiError } from '../api';
 import { reloadDetail, setSpecDirty, showError, showInfo, store, useApp } from '../store';
 
-export function SpecTab() {
+// The whole spec file as text. Save is refused when the file changed on disk since it was opened.
+export function CodeView() {
   const detail = useApp((s) => s.detail);
   const changedOnDisk = useApp((s) => s.specChangedOnDisk);
   const current = useApp((s) => s.current);
@@ -19,7 +20,13 @@ export function SpecTab() {
     return () => setSpecDirty(false);
   }, [dirty]);
 
-  if (detail === null) return <p class="muted">Loading…</p>;
+  if (detail === null) {
+    return (
+      <main class="code-view">
+        <p class="muted">Loading…</p>
+      </main>
+    );
+  }
   const locked = current !== null && current.demo === detail.name;
 
   const save = async (): Promise<void> => {
@@ -38,14 +45,15 @@ export function SpecTab() {
   };
 
   return (
-    <div class="spec">
-      <p class="muted">{detail.file}</p>
-      {detail.parseError !== null && <p class="error-text">{detail.parseError}</p>}
+    <main class="code-view" aria-label="Code">
       {changedOnDisk && (
-        <div class="notice error">
-          <span>The spec changed on disk while you were editing it.</span>
+        <div class="banner warn" role="alert">
+          <span style={{ flex: 1 }}>
+            <strong>The file changed on disk</strong> while you were editing it. Saving now would overwrite that change.
+          </span>
           <button
             type="button"
+            class="btn"
             onClick={() => {
               store.setState({ specDirty: false });
               void reloadDetail();
@@ -55,15 +63,20 @@ export function SpecTab() {
           </button>
         </div>
       )}
-      <textarea class="code" spellcheck={false} value={text} disabled={locked} onInput={(e) => setText(e.currentTarget.value)} />
-      <div class="row">
-        <button type="button" disabled={!dirty || saving || locked || changedOnDisk} onClick={() => void save()}>
-          Save
-        </button>
-        <button type="button" class="link" disabled={!dirty || saving} onClick={() => setText(detail.text)}>
+      {detail.parseError !== null && <div class="banner error">{detail.parseError}</div>}
+      <div class="row wrap">
+        <code class="muted" style={{ flex: 1 }}>
+          {detail.file}
+        </code>
+        {locked && <span class="muted">A job is running for this demo.</span>}
+        <button type="button" class="btn" disabled={!dirty || saving} onClick={() => setText(detail.text)}>
           Undo changes
         </button>
+        <button type="button" class="btn primary" disabled={!dirty || saving || locked || changedOnDisk} onClick={() => void save()}>
+          Save
+        </button>
       </div>
-    </div>
+      <textarea class="code" aria-label="Spec" spellcheck={false} value={text} disabled={locked} onInput={(e) => setText(e.currentTarget.value)} />
+    </main>
   );
 }

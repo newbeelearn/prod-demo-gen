@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { renderConfigSchema } from '../src/config-docs';
 import { chatExport, describeCall, exportFileName, parseChatExport, parseSse, toolResults, type ChatMessage } from '../ui/src/lib/chat';
-import { duration, goalsFromText, isKebab, sceneChange } from '../ui/src/lib/format';
+import { duration, goalsFromText, isKebab, pickScene, sceneChange, stepKind, stepsByScene } from '../ui/src/lib/format';
 import {
   formatValue,
   getPath,
@@ -81,6 +81,30 @@ describe('format helpers', () => {
     expect(sceneChange(before, { ...same, id: 'Bad Id' }).error).toMatch(/kebab-case/);
     expect(sceneChange(before, { ...same, offsetMs: '1.5' }).error).toMatch(/offsetMs must be a whole number/);
     expect(sceneChange(before, { ...same, voice: 'bf_emma' }).change).toEqual({ voice: 'bf_emma' });
+  });
+
+  it('stepKind names what a recorded step does', () => {
+    expect(stepKind('open "http://app.test/"', "await page.goto('http://app.test/');")).toBe('open');
+    expect(stepKind('click button "Go"', "await page.getByRole('button', { name: 'Go' }).click();")).toBe('click');
+    expect(stepKind('hover over link "Docs"', "await page.getByRole('link').hover();")).toBe('click');
+    expect(stepKind('fill textbox "Name" with "Ada"', "await page.getByRole('textbox').fill('Ada');")).toBe('type');
+    expect(stepKind("await expect(page.locator('#count')).toHaveText('1');", "await expect(page.locator('#count')).toHaveText('1');")).toBe('check');
+    expect(stepKind('await demo.wait(500);', 'await demo.wait(500);')).toBe('wait');
+    expect(stepKind('const widget = page.frameLocator(...)', "const widget = page.frameLocator('iframe');")).toBe('code');
+  });
+
+  it('stepsByScene groups the statements under their scene marker', () => {
+    const items = [{ markerId: null, n: 1 }, { markerId: 'a', n: 2 }, { markerId: null, n: 3 }, { markerId: null, n: 4 }, { markerId: 'b', n: 5 }];
+    const { before, scenes } = stepsByScene(items);
+    expect(before.map((i) => i.n)).toEqual([1]);
+    expect(scenes.get('a')?.map((i) => i.n)).toEqual([3, 4]);
+    expect(scenes.get('b')).toEqual([]);
+  });
+
+  it('pickScene keeps the chosen scene while it exists', () => {
+    expect(pickScene(['a', 'b'], 'b')).toBe('b');
+    expect(pickScene(['a', 'b'], 'gone')).toBe('a');
+    expect(pickScene([], null)).toBe(null);
   });
 });
 

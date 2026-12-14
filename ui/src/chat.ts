@@ -32,7 +32,7 @@ async function save(demo: string, messages: ChatMessage[], pending: PendingCall[
 export function loadChatOptions(): void {
   try {
     const o = JSON.parse(localStorage.getItem(OPTIONS_KEY) ?? '{}') as { open?: boolean; thinking?: boolean; headed?: boolean };
-    store.setState({ chatOpen: o.open === true, chatThinking: o.thinking === true, chatHeaded: o.headed === true });
+    store.setState({ chatOpen: o.open !== false, chatThinking: o.thinking === true, chatHeaded: o.headed === true });
   } catch {
     // keep the defaults
   }

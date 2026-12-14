@@ -17,7 +17,7 @@ When something changes that the pipeline cannot see:
 
 Work on the audio without making the video every time:
 - `node bin/pdg.js status my-demo` shows which stages are up to date and which would run again, and why, without running anything.
-- `node bin/pdg.js run my-demo --to synthesize` makes the audio of the changed scenes and stops; listen to it in the Run & preview tab of `pdg ui`. Change the voice (`tts.voice` in the config, or `voice` of one scene: `node bin/pdg.js scene my-demo intro --voice bf_emma`) and run it again: only the audio of the affected scenes is made.
+- `node bin/pdg.js run my-demo --to synthesize` makes the audio of the changed scenes and stops; listen to it in the scene editor of `pdg ui`. Change the voice (`tts.voice` in the config, or `voice` of one scene: `node bin/pdg.js scene my-demo intro --voice bf_emma`) and run it again: only the audio of the affected scenes is made.
 - `--redo-audio intro,outro` makes the audio of those scenes again even when nothing changed (the speech server may say it differently each time).
 - When the audio is right, `node bin/pdg.js run my-demo` records and renders from there; the stages before are skipped.
 
