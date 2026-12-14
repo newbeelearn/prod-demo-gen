@@ -56,3 +56,35 @@ export function sceneChange(
   if (clear.length > 0) change.clear = clear;
   return { change, error: null };
 }
+
+export type StepKind = 'open' | 'click' | 'type' | 'check' | 'wait' | 'code';
+
+// What a recorded step does, from its outline summary and its source text, for the label in the scene editor.
+export function stepKind(summary: string, text: string): StepKind {
+  if (/^open\b/.test(summary)) return 'open';
+  if (/^(fill|press|type)\b/.test(summary)) return 'type';
+  if (/^(click|double-click|hover|check|uncheck|select|upload)\b/.test(summary)) return 'click';
+  if (/\bexpect\s*\(/.test(text)) return 'check';
+  if (/\.wait(ForTimeout|ForSelector|ForURL|ForLoadState)?\s*\(/.test(text)) return 'wait';
+  return 'code';
+}
+
+// The recorded steps of each scene: the statements after its marker, up to the next marker.
+// Statements before the first marker are `before`.
+export function stepsByScene<T extends { markerId: string | null }>(items: T[]): { before: T[]; scenes: Map<string, T[]> } {
+  const before: T[] = [];
+  const scenes = new Map<string, T[]>();
+  let current: T[] = before;
+  for (const item of items) {
+    if (item.markerId !== null) {
+      current = [];
+      scenes.set(item.markerId, current);
+    } else current.push(item);
+  }
+  return { before, scenes };
+}
+
+// The scene the editor shows: the chosen one while it exists, else the first.
+export function pickScene(ids: string[], chosen: string | null): string | null {
+  return chosen !== null && ids.includes(chosen) ? chosen : (ids[0] ?? null);
+}

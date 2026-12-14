@@ -1,28 +1,28 @@
 import { useEffect } from 'preact/hooks';
-import { connectWatch, startApp, store, useApp, setTab, type Tab } from '../store';
-import { AiTab } from './AiTab';
+import { connectWatch, loadPreview, loadUiOptions, startApp, store, useApp } from '../store';
+import { AddScenesDialog } from './AddScenesDialog';
 import { ChatPanel } from './ChatPanel';
-import { JobLog } from './JobLog';
-import { RunTab } from './RunTab';
-import { ScenesTab } from './ScenesTab';
-import { SettingsTab } from './SettingsTab';
-import { Sidebar } from './Sidebar';
-import { SpecTab } from './SpecTab';
+import { CodeView } from './CodeView';
+import { Home } from './Home';
+import { JobDrawer } from './JobDrawer';
+import { NarrateDialog } from './NarrateDialog';
+import { SceneEditor } from './SceneEditor';
+import { SceneList } from './SceneList';
+import { SettingsView } from './SettingsView';
+import { TopBar } from './TopBar';
 import { VoiceList } from './VoiceList';
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'scenes', label: 'Scenes' },
-  { id: 'spec', label: 'Spec' },
-  { id: 'ai', label: 'Record & AI' },
-  { id: 'run', label: 'Run & preview' },
-  { id: 'settings', label: 'Settings' },
-];
-
-function NoticeBar() {
+// The result of the last job, bottom right; errors stay until closed.
+function Toast() {
   const notice = useApp((s) => s.notice);
+  useEffect(() => {
+    if (notice === null || notice.kind === 'error') return;
+    const timer = setTimeout(() => store.setState({ notice: null }), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   if (notice === null) return null;
   return (
-    <div class={`notice ${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
+    <div class={`toast ${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
       <span>{notice.text}</span>
       <button type="button" class="link" onClick={() => store.setState({ notice: null })} aria-label="Close">
         ×
@@ -31,52 +31,46 @@ function NoticeBar() {
   );
 }
 
-function Main() {
+// Loads the preview of the last run when the demo changes or a job ends.
+function PreviewLoader() {
   const selected = useApp((s) => s.selected);
-  const tab = useApp((s) => s.tab);
-  if (selected === null) {
-    return (
-      <main class="main empty">
-        <p>Choose a demo on the left, or create a new one.</p>
-        {tab === 'settings' ? <SettingsTab /> : <button type="button" onClick={() => setTab('settings')}>Settings for all demos</button>}
-      </main>
-    );
-  }
+  const version = useApp((s) => s.previewVersion);
+  useEffect(() => {
+    void loadPreview();
+  }, [selected, version]);
+  return null;
+}
+
+function Workspace() {
+  const selected = useApp((s) => s.selected);
+  const view = useApp((s) => s.view);
+  if (view === 'settings') return <SettingsView />;
+  if (selected === null) return <Home />;
   return (
-    <main class="main">
-      <nav class="tabs" role="tablist">
-        {TABS.map((t) => (
-          <button type="button" role="tab" aria-selected={tab === t.id} class={tab === t.id ? 'tab active' : 'tab'} onClick={() => setTab(t.id)}>
-            {t.label}
-          </button>
-        ))}
-      </nav>
-      <section class="tab-body">
-        {tab === 'scenes' && <ScenesTab />}
-        {tab === 'spec' && <SpecTab />}
-        {tab === 'ai' && <AiTab />}
-        {tab === 'run' && <RunTab />}
-        {tab === 'settings' && <SettingsTab />}
-      </section>
-    </main>
+    <div class="workspace">
+      <SceneList />
+      {view === 'code' ? <CodeView /> : <SceneEditor />}
+      <ChatPanel />
+    </div>
   );
 }
 
 export function App() {
+  const logOpen = useApp((s) => s.logOpen);
   useEffect(() => {
+    loadUiOptions();
     void startApp();
     return connectWatch();
   }, []);
   return (
-    <div class="app">
-      <header class="topbar">
-        <strong>pdg</strong>
-        <NoticeBar />
-      </header>
-      <Sidebar />
-      <Main />
-      <ChatPanel />
-      <JobLog />
+    <div class={logOpen ? 'app drawer-open' : 'app'}>
+      <TopBar />
+      <Workspace />
+      <JobDrawer />
+      <AddScenesDialog />
+      <NarrateDialog />
+      <Toast />
+      <PreviewLoader />
       <VoiceList />
     </div>
   );

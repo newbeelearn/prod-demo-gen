@@ -1,9 +1,19 @@
 import { useEffect, useReducer, useRef } from 'preact/hooks';
 import { createStore } from 'zustand/vanilla';
-import { api, type DemoDetail, type DemoSummary, type JobInfo } from './api';
+import { api, type DemoDetail, type DemoSummary, type JobInfo, type Placement, type PreviewData } from './api';
 import type { ChatMessage, PendingCall } from './lib/chat';
 
-export type Tab = 'scenes' | 'spec' | 'settings' | 'ai' | 'run';
+// What the middle of the screen shows: the scene editor, the spec as text, or the settings.
+export type View = 'scenes' | 'code' | 'settings';
+
+export type Theme = 'light' | 'dark';
+
+// The Add scenes dialog: author (the model operates the page) or codegen (record by hand), and where the steps go.
+export interface AddScenesRequest {
+  mode: 'ai' | 'record';
+  placement: Placement;
+  goals: string;
+}
 
 export interface Notice {
   kind: 'error' | 'info';
@@ -28,7 +38,13 @@ export interface AppState {
   demos: DemoSummary[];
   selected: string | null;
   detail: DemoDetail | null;
-  tab: Tab;
+  view: View;
+  selectedScene: string | null;
+  sceneListOpen: boolean;
+  theme: Theme;
+  addScenes: AddScenesRequest | null;
+  narrateOpen: boolean;
+  preview: PreviewData | null | undefined;
   current: JobInfo | null;
   jobs: JobInfo[];
   viewedJob: string | null;
@@ -49,7 +65,13 @@ export const store = createStore<AppState>(() => ({
   demos: [],
   selected: null,
   detail: null,
-  tab: 'scenes',
+  view: 'scenes',
+  selectedScene: null,
+  sceneListOpen: true,
+  theme: 'light',
+  addScenes: null,
+  narrateOpen: false,
+  preview: undefined,
   current: null,
   jobs: [],
   viewedJob: null,
@@ -61,7 +83,7 @@ export const store = createStore<AppState>(() => ({
   previewVersion: 0,
   configVersion: 0,
   chat: EMPTY_CHAT,
-  chatOpen: false,
+  chatOpen: true,
   chatThinking: false,
   chatHeaded: false,
 }));
@@ -114,7 +136,7 @@ export async function reloadDetail(): Promise<void> {
 }
 
 export async function selectDemo(demo: string | null): Promise<void> {
-  set({ selected: demo, detail: null, specChangedOnDisk: false, specDirty: false, notice: null });
+  set({ selected: demo, detail: null, selectedScene: null, preview: undefined, view: 'scenes', specChangedOnDisk: false, specDirty: false, notice: null });
   if (demo !== null) {
     window.location.hash = `#/${demo}`;
     await reloadDetail();
@@ -123,8 +145,60 @@ export async function selectDemo(demo: string | null): Promise<void> {
   }
 }
 
-export function setTab(tab: Tab): void {
-  set({ tab });
+export function setView(view: View): void {
+  set({ view });
+}
+
+export function selectScene(id: string): void {
+  set({ selectedScene: id, view: 'scenes' });
+}
+
+export function openAddScenes(request: Partial<AddScenesRequest> = {}): void {
+  set({ addScenes: { mode: 'ai', placement: { kind: 'append' }, goals: '', ...request } });
+}
+
+export function closeAddScenes(): void {
+  set({ addScenes: null });
+}
+
+export function setNarrateOpen(open: boolean): void {
+  set({ narrateOpen: open });
+}
+
+// The preview of the last run (audio clips, timeline, lint warnings, video), shared by the scene list and the editor.
+export async function loadPreview(): Promise<void> {
+  const demo = get().selected;
+  if (demo === null) return;
+  try {
+    const { preview } = await api.preview(demo);
+    if (get().selected === demo) set({ preview });
+  } catch {
+    if (get().selected === demo) set({ preview: null });
+  }
+}
+
+// Interface options kept in this browser: the theme and whether the scene list is open.
+const UI_OPTIONS_KEY = 'pdg-ui-options';
+
+function applyTheme(theme: Theme): void {
+  document.documentElement.dataset.theme = theme;
+}
+
+export function loadUiOptions(): void {
+  try {
+    const o = JSON.parse(localStorage.getItem(UI_OPTIONS_KEY) ?? '{}') as { theme?: string; sceneListOpen?: boolean };
+    set({ theme: o.theme === 'dark' ? 'dark' : 'light', sceneListOpen: o.sceneListOpen !== false });
+  } catch {
+    // keep the defaults
+  }
+  applyTheme(get().theme);
+}
+
+export function setUiOption(change: { theme?: Theme; sceneListOpen?: boolean }): void {
+  set(change);
+  const s = get();
+  applyTheme(s.theme);
+  localStorage.setItem(UI_OPTIONS_KEY, JSON.stringify({ theme: s.theme, sceneListOpen: s.sceneListOpen }));
 }
 
 export function setDetail(detail: DemoDetail): void {
@@ -148,9 +222,9 @@ async function specChangedOnDisk(demo: string): Promise<void> {
 
 let jobSource: EventSource | null = null;
 
-export function viewJob(id: string): void {
+export function viewJob(id: string, open = true): void {
   jobSource?.close();
-  set({ viewedJob: id, jobLines: [], logOpen: true });
+  set({ viewedJob: id, jobLines: [], ...(open ? { logOpen: true } : {}) });
   const source = new EventSource(`/api/jobs/${encodeURIComponent(id)}/events`);
   jobSource = source;
   source.addEventListener('line', (event) => {
@@ -241,5 +315,5 @@ export async function startApp(): Promise<void> {
   const first = demos.find((d) => d.name === fromHash) ?? null;
   if (first !== null) await selectDemo(first.name);
   const current = get().current;
-  if (current !== null) viewJob(current.id);
+  if (current !== null) viewJob(current.id, false);
 }
