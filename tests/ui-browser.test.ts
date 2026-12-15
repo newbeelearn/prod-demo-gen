@@ -197,12 +197,17 @@ describe.skipIf(!built)('the web interface', () => {
 
   it('redoes the steps of a scene and adds scenes after it from the scene editor', async () => {
     await expect.poll(() => ui.runner.list().every((j) => j.state !== 'running'), { timeout: 20000 }).toBe(true);
-    await page.locator('#scene-intro').getByRole('button', { name: 'Redo steps…' }).click();
+    const card = page.locator('#scene-intro');
+    await card.getByRole('textbox', { name: /Caption/ }).fill('an unsaved caption');
+    expect(await card.getByRole('button', { name: 'Redo steps…' }).isDisabled()).toBe(true);
+    expect(await card.getByRole('button', { name: 'Add scene after…' }).getAttribute('title')).toBe('Save or undo your changes first');
+    await card.getByRole('group', { name: 'Unsaved changes' }).getByRole('button', { name: 'Undo' }).click();
+    await card.getByRole('button', { name: 'Redo steps…' }).click();
     let dialog = page.getByRole('dialog', { name: 'Add scenes' });
     await dialog.getByRole('textbox', { name: /What should happen/ }).fill('click Go and wait for the chart');
     await dialog.getByRole('button', { name: 'More options' }).click();
     await dialog.getByLabel('Show the browser while it works').uncheck();
-    await dialog.getByRole('button', { name: 'Author 1 goal' }).click();
+    await dialog.getByRole('button', { name: 'Redo steps', exact: true }).click();
     await expect
       .poll(() => ui.runner.list().find((j) => j.command === 'author')?.argv, { timeout: 10000 })
       .toEqual(['author', 'demo-a', '--goal=click Go and wait for the chart', '--replace=intro']);
