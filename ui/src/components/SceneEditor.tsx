@@ -182,7 +182,10 @@ function AudioPanel(props: {
   );
 }
 
-function Steps({ id, steps, before, hint }: { id: string; steps: OutlineItem[]; before: OutlineItem[]; hint: string | undefined }) {
+// Redo steps and Add scene after wait, like the audio actions, while the card has unsaved edits or a job runs for the demo.
+function Steps(props: { id: string; steps: OutlineItem[]; before: OutlineItem[]; hint: string | undefined; locked: boolean; dirty: boolean }) {
+  const { id, steps, before, hint, locked, dirty } = props;
+  const why = dirty ? 'Save or undo your changes first' : locked ? 'A job is running for this demo' : undefined;
   const row = (item: OutlineItem) => {
     const kind = stepKind(item.summary, item.text);
     return (
@@ -202,10 +205,16 @@ function Steps({ id, steps, before, hint }: { id: string; steps: OutlineItem[]; 
         <h3 style={{ flex: 1, margin: 0 }}>
           Recorded steps <span class="muted">{steps.length}</span>
         </h3>
-        <button type="button" class="btn small" onClick={() => openAddScenes({ mode: 'ai', placement: { kind: 'replace', scene: id }, goals: hint ?? '' })}>
+        <button
+          type="button"
+          class="btn small"
+          disabled={why !== undefined}
+          title={why}
+          onClick={() => openAddScenes({ mode: 'ai', placement: { kind: 'replace', scene: id }, goals: hint ?? '' })}
+        >
           Redo steps…
         </button>
-        <button type="button" class="btn small" onClick={() => openAddScenes({ mode: 'ai', placement: { kind: 'after', scene: id } })}>
+        <button type="button" class="btn small" disabled={why !== undefined} title={why} onClick={() => openAddScenes({ mode: 'ai', placement: { kind: 'after', scene: id } })}>
           Add scene after…
         </button>
       </div>
@@ -256,7 +265,7 @@ function SceneCard(props: {
         <button type="button" class="btn" style={{ alignSelf: 'flex-start' }} onClick={() => setView('code')}>
           Edit in code
         </button>
-        <Steps id={scene.id} steps={steps} before={before} hint={undefined} />
+        <Steps id={scene.id} steps={steps} before={before} hint={undefined} locked={locked} dirty={false} />
       </section>
     );
   }
@@ -375,7 +384,7 @@ function SceneCard(props: {
         </div>
       )}
 
-      <Steps id={scene.id} steps={steps} before={before} hint={f.ai} />
+      <Steps id={scene.id} steps={steps} before={before} hint={f.ai} locked={locked || saving} dirty={dirty} />
 
       {dirty && (
         <div class="save-bar" role="group" aria-label="Unsaved changes">

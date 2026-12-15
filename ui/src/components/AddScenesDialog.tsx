@@ -37,7 +37,10 @@ function Dialog({ request }: { request: AddScenesRequest }) {
   const demo = detail.name;
   const scenes = detail.scenes.map((s) => s.id);
   const update = (change: Partial<AddScenesRequest>): void => store.setState({ addScenes: { ...request, ...change } });
-  const goals = goalsFromText(request.goals);
+  const replacing = request.placement.kind === 'replace';
+  // Redoing the steps of a scene takes exactly one goal (it becomes the scene's hint); otherwise one goal per line.
+  const oneGoal = request.goals.trim().replace(/\s*\n\s*/g, ' ');
+  const goals = replacing ? (oneGoal === '' ? [] : [oneGoal]) : goalsFromText(request.goals);
   const stepCount = steps.trim() === '' ? undefined : Number(steps);
   const stepsOk = stepCount === undefined || (Number.isInteger(stepCount) && stepCount >= 1);
   const ai = request.mode === 'ai';
@@ -85,7 +88,12 @@ function Dialog({ request }: { request: AddScenesRequest }) {
           {ai ? (
             <label class="field">
               <span>
-                What should happen? <span class="hint">One goal per line; each becomes a scene. Say the end state, e.g. "set the date range from September 1 to September 30".</span>
+                What should happen?{' '}
+                <span class="hint">
+                  {replacing
+                    ? 'One goal for this scene; it becomes its hint for the AI. Say the end state, e.g. "search for united and scroll so the chart is visible".'
+                    : 'One goal per line; each becomes a scene. Say the end state, e.g. "set the date range from September 1 to September 30".'}
+                </span>
               </span>
               <textarea rows={4} value={request.goals} placeholder="open the Countries filter and search for united" onInput={(e) => update({ goals: e.currentTarget.value })} />
             </label>
@@ -144,7 +152,7 @@ function Dialog({ request }: { request: AddScenesRequest }) {
             Cancel
           </button>
           <button type="button" class="btn primary" disabled={busy || (ai && (goals.length === 0 || !stepsOk))} onClick={go}>
-            {ai ? `Author ${goals.length === 1 ? '1 goal' : `${goals.length} goals`}` : 'Open the recorder'}
+            {ai ? (replacing ? 'Redo steps' : `Author ${goals.length === 1 ? '1 goal' : `${goals.length} goals`}`) : 'Open the recorder'}
           </button>
         </div>
       </div>
