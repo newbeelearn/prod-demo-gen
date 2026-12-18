@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { setResult, writeResultFile } from '../src/result-file';
+import { PlaywrightFailure } from '../src/runner';
 
 const tmp = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'pdg-result-'));
 
@@ -39,5 +40,15 @@ describe('PDG_RESULT', () => {
     expect(fs.existsSync(file)).toBe(false);
     writeResultFile(null, { PDG_RESULT: file });
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ok: true, result: { answer: 42 } });
+  });
+
+  it('a failed test also writes its failure report as result.diagnostics', () => {
+    const file = path.join(tmp(), 'result.json');
+    writeResultFile(new PlaywrightFailure('playwright exited with status 1', { scene: 'dates' } as never), { PDG_RESULT: file });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
+      ok: false,
+      error: 'playwright exited with status 1',
+      result: { diagnostics: { scene: 'dates' } },
+    });
   });
 });

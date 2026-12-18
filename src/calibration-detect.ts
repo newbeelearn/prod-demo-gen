@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { ffmpegBin } from './media-tools';
 
 export function parseScenePts(stderr: string): number[] {
   return [...stderr.matchAll(/pts_time:([0-9.]+)/g)].map((m) => Math.round(Number(m[1]) * 1000));
@@ -6,7 +7,7 @@ export function parseScenePts(stderr: string): number[] {
 
 export function detectFlashesMs(video: string): number[] {
   const result = spawnSync(
-    'ffmpeg',
+    ffmpegBin(),
     ['-hide_banner', '-i', video, '-vf', "select='gt(scene,0.3)',showinfo", '-f', 'null', '-'],
     { encoding: 'utf8' },
   );

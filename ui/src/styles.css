@@ -297,6 +297,12 @@ input[type='checkbox'] { width: auto; margin: 0; }
 .state-failed, .state-cancelled { color: #f87171; }
 .state-running { color: #a5b4fc; }
 .drawer-out { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: auto; }
+.failure { margin: 8px 16px 0; padding: 10px 12px; border: 1px solid #7f1d1d; border-radius: 8px; background: rgba(127, 29, 29, 0.25); font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+.drawer-out .failure p { margin: 0; }
+.failure code { color: #fecaca; word-break: break-all; }
+.failure-actions { display: flex; gap: 8px; }
+.failure-actions .btn { background: transparent; color: #e2e8f0; border-color: #334155; text-decoration: none; }
+.failure-shot { max-width: 360px; max-height: 200px; border-radius: 4px; border: 1px solid #334155; }
 .drawer-out pre { flex: 1; margin: 0; padding: 12px 16px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: var(--code-text); }
 .drawer-out p { margin: 8px 16px 0; font-size: 12px; }
 .drawer-out details { margin: 0 16px 12px; font-size: 12px; }

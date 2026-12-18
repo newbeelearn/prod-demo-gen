@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 import { Command } from 'commander';
 import { loadConfig } from './config-loader';
@@ -683,10 +684,33 @@ program
   .command('doctor')
   .description('check the environment')
   .action(async () => {
-    const config = resolveConfig({});
-    const checks = [...runChecks(), await checkTts(config.tts.baseURL)];
+    // the settings of pdg.config.json, so that the checks use your browser and speech server
+    let config;
+    try {
+      config = loadConfig();
+    } catch (e) {
+      console.log(`! pdg.config.json: ${(e as Error).message.split('\n')[0]} (checking with the defaults)`);
+      config = resolveConfig({});
+    }
+    const checks = [...runChecks(config.browser.channel), await checkTts(config.tts.baseURL)];
     console.log(formatChecks(checks));
     process.exitCode = doctorExitCode(checks);
+  });
+
+program
+  .command('setup')
+  .description("install the Chromium that Playwright records with (not needed when Google Chrome or Microsoft Edge is installed)")
+  .option('--with-deps', 'also install the system libraries Chromium needs (Linux, asks for sudo)')
+  .action((opts: { withDeps?: boolean }) => {
+    const args = ['playwright', 'install', ...(opts.withDeps === true ? ['--with-deps'] : []), 'chromium'];
+    console.log(`npx ${args.join(' ')}`);
+    const status = spawnSync('npx', args, { stdio: 'inherit' }).status ?? 1;
+    if (status !== 0) {
+      throw new Error(
+        `installing Chromium failed (exit ${status}); behind a proxy set HTTPS_PROXY, or install Google Chrome or Microsoft Edge instead (browser.channel "auto" finds them)`,
+      );
+    }
+    console.log('done; check with "pdg doctor"');
   });
 
 program

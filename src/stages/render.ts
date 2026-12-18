@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { buildDir, readJson } from '../io';
 import { loadConfig } from '../config-loader';
 import { probeDurationMs } from '../audio/ffprobe';
+import { ffmpegBin } from '../media-tools';
 import { buildRenderArgs, formatCommand, shellQuote } from '../render/args';
 import { TimelineFileSchema, type Config } from '../schemas/index';
 
@@ -50,12 +51,14 @@ export function renderStage(demo: string, opts: RenderStageOptions = {}): Render
 
   const draft = opts.draft ?? false;
   const output = draft ? 'demo.draft.mp4' : 'demo.mp4';
+  // ffmpeg writes a partial file that replaces the video only when it is complete, so a failed render keeps the last good one
+  const partial = draft ? 'demo.draft.partial.mp4' : 'demo.partial.mp4';
   const hasCaptions = fs.statSync(path.join(dir, 'captions.srt')).size > 0;
   const args = buildRenderArgs({
     video: 'video.webm',
     audio: 'narration.wav',
     subtitles: hasCaptions ? 'captions.srt' : null,
-    output,
+    output: partial,
     totalMs,
     fps: config.video.fps,
     width: timeline.size.width,
@@ -67,8 +70,16 @@ export function renderStage(demo: string, opts: RenderStageOptions = {}): Render
   const file = path.join(dir, output);
 
   if (opts.dryRun) return { command, file, totalMs, ran: false, warnings };
-  fs.rmSync(file, { force: true });
-  execFileSync('ffmpeg', args, { cwd: dir, stdio: 'inherit' });
-  if (!fs.existsSync(file)) throw new Error('ffmpeg finished but the output file was not created');
+  const partialFile = path.join(dir, partial);
+  fs.rmSync(partialFile, { force: true });
+  try {
+    execFileSync(ffmpegBin(), args, { cwd: dir, stdio: 'inherit' });
+    if (!fs.existsSync(partialFile)) throw new Error('ffmpeg finished but the output file was not created');
+  } catch (e) {
+    fs.rmSync(partialFile, { force: true });
+    const kept = fs.existsSync(file) ? `; the previous ${output} is kept` : '';
+    throw new Error(`${(e as Error).message}${kept}`);
+  }
+  fs.renameSync(partialFile, file);
   return { command, file, totalMs, ran: true, warnings };
 }

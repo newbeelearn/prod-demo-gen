@@ -1,9 +1,9 @@
-# Kokoro TTS server (CPU, Docker)
+# Speech server
 
-The pipeline talks to any OpenAI-compatible `POST {baseURL}/audio/speech` server.
-Default config: `baseURL = http://localhost:8880/v1`, `model = kokoro`, `voice = af_heart`.
+The pipeline talks to any OpenAI-compatible `POST {baseURL}/audio/speech` server: a hosted API or one you run yourself. Set `tts.baseURL`, `tts.model`, `tts.voice` and, when the server needs one, `tts.apiKey` in `pdg.config.json`; `node bin/pdg.js tts-check` tries them. Docker is not needed when you use a hosted endpoint.
+Default config: `baseURL = http://localhost:8880/v1`, `model = kokoro`, `voice = af_heart`, the settings of the Kokoro server below.
 
-## Start
+## Example: run Kokoro yourself (CPU, Docker)
 
 ```
 docker run -d --name kokoro -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest

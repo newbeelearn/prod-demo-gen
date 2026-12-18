@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { OpenAiChatClient, type LlmClient } from '../ai/llm';
 import type { OpenPageOptions, ProbePage } from '../author/page';
+import { resolveBrowser } from '../browser-channel';
 import {
   blockedReason,
   newElements,
@@ -73,6 +74,7 @@ export async function authorProbe(opts: AuthorProbeOptions): Promise<ProbeResult
     width: config.video.width,
     height: config.video.height,
     headed: opts.headed === true,
+    channel: resolveBrowser(config.browser.channel).channel,
     loadStorage: opts.loadStorage,
     settleMs: author.settleMs,
     imageQuality: author.imageQuality,

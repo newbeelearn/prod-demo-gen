@@ -1,6 +1,53 @@
 import { useEffect, useRef } from 'preact/hooks';
+import { api, type JobInfo } from '../api';
+import { failureOf, type FailureReport } from '../lib/failure';
 import { duration, jobTitle } from '../lib/format';
-import { cancelJob, toggleLog, useApp, viewJob } from '../store';
+import { cancelJob, selectDemo, selectScene, store, toggleLog, useApp, viewJob } from '../store';
+
+// Opens the scene where the test failed, so that its steps can be redone from the scene card.
+async function showScene(demo: string, scene: string): Promise<void> {
+  if (store.getState().selected !== demo) await selectDemo(demo);
+  selectScene(scene);
+  toggleLog(false);
+}
+
+// What the page looked like when the test failed: the scene, the statement, the reason and a screenshot.
+function FailureCard({ job, failure }: { job: JobInfo; failure: FailureReport }) {
+  const demo = job.demo;
+  const file = (f: string) => (demo === null ? '' : `${api.fileUrl(demo, f)}?v=${encodeURIComponent(job.endedAt ?? '')}`);
+  return (
+    <div class="failure" role="group" aria-label="Why it failed">
+      <p>
+        <strong>{failure.scene === null ? 'Before the first scene' : `Scene ${failure.scene}`}</strong>
+        {failure.line !== null && ` · line ${failure.line}`}
+      </p>
+      {failure.statement !== null && <code class="failure-statement">{failure.statement}</code>}
+      <p>{failure.reason}</p>
+      {failure.blockedBy.map((b) => (
+        <p key={b}>
+          Covered by <code>{b}</code>
+        </p>
+      ))}
+      <div class="failure-actions">
+        {demo !== null && failure.scene !== null && (
+          <button type="button" class="btn small" onClick={() => void showScene(demo, failure.scene as string)}>
+            Show scene
+          </button>
+        )}
+        {demo !== null && failure.snapshot !== null && (
+          <a class="btn small" href={file(failure.snapshot)} target="_blank" rel="noreferrer">
+            Page text
+          </a>
+        )}
+      </div>
+      {demo !== null && failure.screenshot !== null && (
+        <a href={file(failure.screenshot)} target="_blank" rel="noreferrer">
+          <img class="failure-shot" src={file(failure.screenshot)} alt="The page when the test failed" />
+        </a>
+      )}
+    </div>
+  );
+}
 
 // The jobs of this session (left) and the output of the one shown (right); opened from the job pill in the top bar.
 export function JobDrawer() {
@@ -50,9 +97,10 @@ export function JobDrawer() {
           {job !== null && job.state !== 'running' && (
             <p class={`state-${job.state}`}>
               {job.state === 'done' ? 'finished' : job.state}
-              {job.error !== null ? `: ${job.error}` : ''}
+              {job.error !== null ? `: ${failureOf(job) === null ? job.error : job.error.split('\n')[0]}` : ''}
             </p>
           )}
+          {job !== null && failureOf(job) !== null && <FailureCard job={job} failure={failureOf(job) as FailureReport} />}
           <pre ref={pre} class="job-output" aria-label="Output">
             {lines.join('\n')}
           </pre>

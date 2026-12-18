@@ -18,6 +18,7 @@ export interface OpenPageOptions {
   width: number;
   height: number;
   headed: boolean;
+  channel?: 'chrome' | 'msedge';
   loadStorage?: string;
   settleMs: number;
   imageQuality: number;

@@ -19,6 +19,7 @@ Editors check and complete both files with `pdg.config.schema.json` (generated b
 | `video.width` | `1280` | video width and browser viewport width, in px |
 | `video.height` | `800` | video height and browser viewport height, in px |
 | `video.fps` | `30` | frames per second of the recording and of the final video |
+| `browser.channel` | `'auto'` | browser for recording, authoring and codegen: auto (Playwright Chromium, else installed Google Chrome, else Microsoft Edge), chromium, chrome or msedge |
 | `syncOffsetMs` | `0` | how far the video lags the timeline, in ms; measure it with "pdg calibrate" |
 | `captions.fontName` | `'Arial'` | font of the burned-in captions |
 | `captions.fontSize` | `24` | caption font size in px at the video size |

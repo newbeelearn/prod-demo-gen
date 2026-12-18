@@ -3,7 +3,8 @@ import * as path from 'node:path';
 import { buildDir, readJson } from '../io';
 import { loadConfig } from '../config-loader';
 import { specFile } from '../project';
-import { runPlaywright, writeRunFile } from '../runner';
+import { playwrightFailure, runPlaywright, writeRunFile } from '../runner';
+import { TAKE_TIMELINE, TAKE_VIDEO } from '../runtime/record-demo';
 import { TimelineFileSchema, type Config, type TimelineFile } from '../schemas/index';
 
 export interface RecordOptions {
@@ -28,20 +29,35 @@ export function runRecording(
   }
 
   const runFile = writeRunFile('record', demo, config, root);
-  const video = path.join(dir, 'video.webm');
-  const timeline = path.join(dir, 'timeline.json');
-  fs.rmSync(video, { force: true });
-  fs.rmSync(timeline, { force: true });
+  // the new take is recorded next to the last good one (video.webm, timeline.json) and replaces it only when it is complete
+  const takeVideo = path.join(dir, TAKE_VIDEO);
+  const takeTimeline = path.join(dir, TAKE_TIMELINE);
+  const discard = (): void => {
+    fs.rmSync(takeVideo, { force: true });
+    fs.rmSync(takeTimeline, { force: true });
+  };
+  discard();
 
   const status = runPlaywright(path.relative(root, spec), runFile, root, headed ? ['--headed'] : []);
-  if (status !== 0) throw new Error(`playwright exited with status ${status}; no timeline written`);
-  if (!fs.existsSync(video)) throw new Error('the test passed but video.webm was not written');
-  if (!fs.existsSync(timeline)) {
-    throw new Error('the test passed but timeline.json was not written (does the test use the "demo" fixture?)');
+  const kept = fs.existsSync(path.join(dir, 'video.webm')) ? '; the previous recording is kept' : '';
+  if (status !== 0) {
+    discard();
+    throw playwrightFailure(status, `no timeline written${kept}`, runFile, root);
   }
-  const file = readJson(timeline, TimelineFileSchema);
-  if (file.scenes.length === 0) throw new Error('no demo.scene() calls found in the test');
-  return file;
+  try {
+    if (!fs.existsSync(takeVideo)) throw new Error(`the test passed but ${TAKE_VIDEO} was not written`);
+    if (!fs.existsSync(takeTimeline)) {
+      throw new Error(`the test passed but ${TAKE_TIMELINE} was not written (does the test use the "demo" fixture?)`);
+    }
+    const file = readJson(takeTimeline, TimelineFileSchema);
+    if (file.scenes.length === 0) throw new Error('no demo.scene() calls found in the test');
+    fs.renameSync(takeVideo, path.join(dir, 'video.webm'));
+    fs.renameSync(takeTimeline, path.join(dir, 'timeline.json'));
+    return file;
+  } catch (e) {
+    discard();
+    throw new Error(`${(e as Error).message}${kept}`);
+  }
 }
 
 export function recordStage(demo: string, opts: RecordOptions = {}): TimelineFile {

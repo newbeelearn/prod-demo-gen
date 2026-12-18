@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import * as fs from 'node:fs';
-import { chromium } from 'playwright-core';
+import { missingBrowserHint, resolveBrowser, type BrowserChoice } from './browser-channel';
+import { ffmpegBin, ffprobeBin } from './media-tools';
 
 export interface Check {
   name: string;
@@ -21,24 +21,26 @@ function attempt(name: string, required: boolean, fn: () => string): Check {
   }
 }
 
-export function runChecks(): Check[] {
+export function runChecks(browser: BrowserChoice = 'auto'): Check[] {
+  const ffmpeg = ffmpegBin();
+  const ffprobe = ffprobeBin();
   return [
     attempt('node >= 20', true, () => {
       const v = process.versions.node;
       if (Number(v.split('.')[0]) < 20) throw new Error(`found ${v}`);
       return v;
     }),
-    attempt('ffmpeg', true, () => run('ffmpeg', ['-version']).split('\n')[0]),
-    attempt('ffprobe', true, () => run('ffprobe', ['-version']).split('\n')[0]),
+    attempt('ffmpeg', true, () => run(ffmpeg, ['-version']).split('\n')[0]),
+    attempt('ffprobe', true, () => run(ffprobe, ['-version']).split('\n')[0]),
     attempt('ffmpeg subtitles filter (libass)', true, () => {
-      const out = run('ffmpeg', ['-hide_banner', '-filters']);
-      if (!/\bsubtitles\b/.test(out)) throw new Error('subtitles filter missing');
+      const out = run(ffmpeg, ['-hide_banner', '-filters']);
+      if (!/\bsubtitles\b/.test(out)) throw new Error('subtitles filter missing (set PDG_FFMPEG to an ffmpeg built with libass)');
       return 'present';
     }),
-    attempt('playwright chromium', true, () => {
-      const p = chromium.executablePath();
-      if (!fs.existsSync(p)) throw new Error(`not installed (run: npx playwright install chromium)`);
-      return p;
+    attempt(`browser (browser.channel: ${browser})`, true, () => {
+      const resolved = resolveBrowser(browser);
+      if (resolved.executable === null) throw new Error(missingBrowserHint(resolved));
+      return `${resolved.name}: ${resolved.executable}`;
     }),
   ];
 }
@@ -46,9 +48,9 @@ export function runChecks(): Check[] {
 export async function checkTts(baseURL: string): Promise<Check> {
   try {
     const res = await fetch(`${baseURL}/models`, { signal: AbortSignal.timeout(2000) });
-    return { name: 'tts endpoint', ok: res.ok, detail: `${baseURL}/models -> HTTP ${res.status}`, required: false };
+    return { name: 'speech server (tts.baseURL)', ok: res.ok, detail: `${baseURL}/models -> HTTP ${res.status}`, required: false };
   } catch {
-    return { name: 'tts endpoint', ok: false, detail: `${baseURL} unreachable`, required: false };
+    return { name: 'speech server (tts.baseURL)', ok: false, detail: `${baseURL} unreachable (only --mock runs work without it)`, required: false };
   }
 }
 

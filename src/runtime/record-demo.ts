@@ -11,6 +11,10 @@ import { computeHoldMs } from './pacing';
 import { TimelineBuilder } from './timeline-builder';
 import type { DemoHandle } from './types';
 
+// A recording is written next to the last good one and replaces it only when the whole test passed (see runRecording).
+export const TAKE_VIDEO = 'video.new.webm';
+export const TAKE_TIMELINE = 'timeline.new.json';
+
 interface CurrentScene {
   startAbs: number;
   offsetMs: number;
@@ -22,7 +26,7 @@ interface CurrentScene {
 export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock): DemoHandle {
   const collector = new SceneCollector(run.demo);
   const builder = new TimelineBuilder();
-  const videoFile = path.join(run.outDir, 'video.webm');
+  const videoFile = path.join(run.outDir, TAKE_VIDEO);
   const size = { width: run.config.video.width, height: run.config.video.height };
   let durations: DurationsFile | null = null;
   let t0 = 0;
@@ -138,7 +142,7 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
             'the video would show gray margins (a Playwright trace in record mode is a known cause: keep trace: false)',
         );
       }
-      writeJson(path.join(run.outDir, 'timeline.json'), TimelineFileSchema, builder.toFile(run.demo, 'video.webm', size));
+      writeJson(path.join(run.outDir, TAKE_TIMELINE), TimelineFileSchema, builder.toFile(run.demo, 'video.webm', size));
     },
   };
 }

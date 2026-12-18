@@ -101,6 +101,23 @@
         }
       }
     },
+    "browser": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "channel": {
+          "default": "auto",
+          "type": "string",
+          "enum": [
+            "auto",
+            "chromium",
+            "chrome",
+            "msedge"
+          ],
+          "description": "browser for recording, authoring and codegen: auto (Playwright Chromium, else installed Google Chrome, else Microsoft Edge), chromium, chrome or msedge"
+        }
+      }
+    },
     "syncOffsetMs": {
       "default": 0,
       "type": "integer",

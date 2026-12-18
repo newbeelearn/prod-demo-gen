@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Page } from '@playwright/test';
+import { ffmpegBin } from '../media-tools';
 import { writeJson } from '../io';
 import {
   NarrationFileSchema,
@@ -21,7 +22,7 @@ export function tidyText(raw: string): string {
 function resizeJpeg(input: string, output: string, width: number, quality: number): void {
   const qscale = Math.round(31 - (quality / 100) * 29);
   execFileSync(
-    'ffmpeg',
+    ffmpegBin(),
     ['-y', '-loglevel', 'error', '-i', input, '-vf', `scale='min(${width},iw)':-2`, '-q:v', String(qscale), output],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );

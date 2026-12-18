@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { ffprobeBin } from '../media-tools';
 
 export interface AudioInfo {
   codec: string;
@@ -9,7 +10,7 @@ export interface AudioInfo {
 
 export function probeAudio(file: string): AudioInfo {
   const out = execFileSync(
-    'ffprobe',
+    ffprobeBin(),
     [
       '-v',
       'error',

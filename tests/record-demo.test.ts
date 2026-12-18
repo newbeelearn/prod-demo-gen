@@ -70,7 +70,7 @@ const fakeJpeg = (width: number, height: number): Buffer =>
     3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
   ]);
 
-const timelineOf = (run: Run) => readJson(path.join(run.outDir, 'timeline.json'), TimelineFileSchema);
+const timelineOf = (run: Run) => readJson(path.join(run.outDir, 'timeline.new.json'), TimelineFileSchema);
 
 describe('record demo', () => {
   it('starts the screencast with the configured path, size and fps', async () => {
@@ -78,7 +78,7 @@ describe('record demo', () => {
     const { page, calls } = fakePage();
     await createRecordDemo(run, page, fakeClock()).start();
     expect(calls.start).toMatchObject({
-      path: path.join(run.outDir, 'video.webm'),
+      path: path.join(run.outDir, 'video.new.webm'),
       size: { width: 1280, height: 800 },
       fps: 30,
     });
@@ -178,7 +178,7 @@ describe('record demo', () => {
     await demo.scene('one');
     await demo.finish(false);
     expect(calls.stopped).toBe(1);
-    expect(fs.existsSync(path.join(run.outDir, 'timeline.json'))).toBe(false);
+    expect(fs.existsSync(path.join(run.outDir, 'timeline.new.json'))).toBe(false);
   });
 
   it('wait() advances time and elapsedMs() is relative to t0', async () => {
@@ -213,7 +213,7 @@ describe('record demo size guards', () => {
     await demo.scene('one');
     await expect(demo.finish(true)).rejects.toThrow(/delivered 800x500 frames/);
     expect(calls.stopped).toBe(1);
-    expect(fs.existsSync(path.join(run.outDir, 'timeline.json'))).toBe(false);
+    expect(fs.existsSync(path.join(run.outDir, 'timeline.new.json'))).toBe(false);
   });
 
   it('accepts frames of the video size and only looks at the first frame', async () => {

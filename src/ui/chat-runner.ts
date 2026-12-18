@@ -88,6 +88,7 @@ export function chatSystemPrompt(root: string, demo: string, config: Config): st
   lines.push(
     'Use the tools to look at the demo and to change it. Use the scene ids exactly as listed.',
     'reauthor_scene, add_scene, run_demo and regenerate_audio take minutes; the user approves them before they run.',
+    'When a run fails in the test, its error names the scene, the statement, the reason and what covered the element; explain that in plain words and, when the page has changed, offer reauthor_scene for that scene.',
     'After a change, tell the user in one or two sentences what changed and which stages are now out of date. Do not run the pipeline unless the user asks for it. When a request is unclear, ask instead of guessing.',
     `The voice of the demo is ${config.tts.voice}; a scene can have its own voice.`,
   );

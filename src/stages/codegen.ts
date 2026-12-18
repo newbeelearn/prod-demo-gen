@@ -2,11 +2,18 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { outlineSpec } from '../ast/outline';
+import { resolveBrowser } from '../browser-channel';
 import { loadConfig } from '../config-loader';
 import { specFile } from '../project';
 import { scaffoldBareDemo } from '../scaffold';
 import type { Config } from '../schemas/index';
 import { formatStitch, recordedFileOf, stitchDemo, type StitchOptions, type StitchStageResult } from './stitch';
+
+// codegen opens Playwright's Chromium unless it is told another channel
+function channelArgs(config: Config): string[] {
+  const channel = resolveBrowser(config.browser.channel).channel;
+  return channel === undefined ? [] : ['--channel', channel];
+}
 
 export interface CodegenOptions {
   root?: string;
@@ -62,6 +69,7 @@ export async function codegenDemo(demo: string, opts: CodegenOptions = {}): Prom
     '--target=playwright-test',
     '--viewport-size',
     `${config.video.width},${config.video.height}`,
+    ...channelArgs(config),
     '-o',
     recordedFile,
     ...(opts.loadStorage !== undefined ? ['--load-storage', opts.loadStorage] : []),

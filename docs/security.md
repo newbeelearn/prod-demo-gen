@@ -3,7 +3,8 @@
 What ends up where:
 - The **video** shows whatever the browser shows. Anything visible on screen is published.
 - The **Playwright trace** (`.build/<demo>/test-results/**/trace.zip`) is off by default (`trace: false`) because it limits the screencast frame size. If you turn it on it contains DOM snapshots, screenshots, network requests with cookies and headers, and typed text. Never share or publish a trace.
-- The **narration text** is sent to the TTS server (a local Docker container by default, nothing leaves your machine).
+- The **narration text** is sent to the speech server of `tts.baseURL`. With a server you run yourself (the default `localhost` address) nothing leaves your machine; with a hosted endpoint the text goes to that service.
+- When a test fails, `.build/<demo>/diagnostics/` keeps a screenshot and the page text and accessibility snapshot of that moment. Password field values are replaced by `••••` and web addresses lose their query, fragment and credentials, but everything else on the page is there: review it before you share it.
 - `.build/` is ignored by git. Keep it that way.
 
 Rules
