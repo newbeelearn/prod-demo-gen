@@ -1,11 +1,13 @@
 ---
 name: pdg-demo
-description: Make or update a narrated, captioned product demo video of a web app with pdg (this repository). Use when asked for a demo video, a walkthrough video, or to re-record a demo after the app changed.
+description: Make or update a narrated, captioned product demo video of a web app with pdg. Use when asked for a demo video, a walkthrough video, or to re-record a demo after the app changed.
 ---
 
 # Narrated demo videos with pdg
 
-pdg turns a Playwright test with `demo.scene()` markers into a narrated, captioned video: collect → synthesize (speech) → record → captions → audio → render → outputs. Run it from the repository root as `node bin/pdg.js <command>` (below: `pdg`).
+pdg turns a Playwright test with `demo.scene()` markers into a narrated, captioned video: collect → synthesize (speech) → record → captions → audio → render → outputs.
+
+pdg is a separate checkout (the prd-demo-gen repository, set up with `npm ci`). Its demos live in its `demos/` folder and its settings in its `pdg.config.json`, so run every command from that checkout as `node bin/pdg.js <command>` (below: `pdg`). If you do not know where the checkout is, ask the person for the path.
 
 ## Rules
 

@@ -1,3 +1,3 @@
-# Demos that `pdg eval demos` (and the Demo evals workflow) records, one per line.
+# Demos that `pdg eval demos` records, one per line.
 # Each one is demos/<name>/<name>.spec.ts; a name without a spec is reported as skipped.
 gsc-insight

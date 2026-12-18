@@ -28,7 +28,7 @@ node bin/pdg.js doctor         # all required lines must show a check mark; the 
 | Change one scene marker | `node bin/pdg.js scene <demo> <id> --narration "..."` (see `docs/spec-tools.md`) |
 | Convert old `.ts` config files | `node bin/pdg.js config-migrate` |
 | Check the machine as JSON, list every command | `node bin/pdg.js doctor --json`, `node bin/pdg.js capabilities --json` |
-| Record the eval demos (as CI does) | `node bin/pdg.js eval demos` (the demos of `evals/demos.txt`; see `docs/agents.md`) |
+| Record the eval demos | `node bin/pdg.js eval demos` (the demos of `evals/demos.txt`; see `docs/agents.md`) |
 | Vertical or square video, GIF, poster, review sheet | `outputs` and `review` in `demos/<demo>/demo.config.json` (or **Choose outputs** in `pdg ui`), then `pdg run <demo>`; `pdg outputs <demo>` makes only them (see `docs/outputs.md`) |
 | Zoom in on the actions, put the page in a browser window | `{ "camera": { "auto": true }, "frame": { "style": "browser" } }` in `demos/<demo>/demo.config.json`, then `pdg run <demo>` (see `docs/render.md`) |
 | Install the browser | `node bin/pdg.js setup` (`--with-deps` on Linux also installs the system libraries); not needed when Google Chrome or Microsoft Edge is installed |

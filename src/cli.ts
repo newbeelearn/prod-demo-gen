@@ -368,7 +368,7 @@ evalCommand
 
 evalCommand
   .command('demos [names...]')
-  .description('record whole demos (default: the ones in evals/demos.txt) with mock speech and report which pass; for CI')
+  .description('record whole demos (default: the ones in evals/demos.txt) with mock speech and report which pass')
   .option('--real-speech', 'use the speech server of tts.baseURL instead of the mock')
   .option('--draft', 'quick draft renders')
   .option('--report <file>', 'also write the report (markdown) to this file')

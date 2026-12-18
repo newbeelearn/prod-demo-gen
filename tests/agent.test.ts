@@ -34,6 +34,7 @@ describe('pdg capabilities and pdg doctor --json', () => {
     const info = JSON.parse(r.stdout);
     expect(info.stages).toEqual(['collect', 'synthesize', 'record', 'captions', 'audio', 'render', 'outputs']);
     expect(Object.keys(info.errorCodes)).toEqual(Object.keys(ERROR_CODES));
+    expect(info.commands.find((c: { name: string }) => c.name === 'eval').subcommands.map((c: { name: string }) => c.name)).toEqual(['narration', 'demos']);
     const run = info.commands.find((c: { name: string }) => c.name === 'run');
     expect(run.arguments).toEqual([{ name: 'demo', required: true, variadic: false }]);
     expect(run.options.map((o: { flags: string }) => o.flags)).toContain('--draft');
@@ -48,7 +49,7 @@ describe('pdg capabilities and pdg doctor --json', () => {
   });
 
   it('ships a skill that names only real commands and error codes', () => {
-    const skill = fs.readFileSync(path.join(process.cwd(), '.claude', 'skills', 'pdg-demo', 'SKILL.md'), 'utf8');
+    const skill = fs.readFileSync(path.join(process.cwd(), 'skills', 'pdg-demo', 'SKILL.md'), 'utf8');
     expect(skill).toMatch(/^---\nname: pdg-demo\ndescription: .+\n---\n/);
     const names = new Set(JSON.parse(pdg(['capabilities', '--json']).stdout).commands.map((c: { name: string }) => c.name));
     // the commands in code: fenced blocks and `inline code`
@@ -57,13 +58,5 @@ describe('pdg capabilities and pdg doctor --json', () => {
     expect(used.length).toBeGreaterThan(10);
     for (const cmd of used) expect(names.has(cmd), `pdg ${cmd}`).toBe(true);
     for (const code of Object.keys(ERROR_CODES)) expect(skill).toContain(`| \`${code}\` |`);
-  });
-
-  it('records the eval demos in CI with a command that exists', () => {
-    const workflow = fs.readFileSync(path.join(process.cwd(), '.github', 'workflows', 'demo-evals.yml'), 'utf8');
-    expect(workflow).toContain('node bin/pdg.js eval demos $DEMOS $DRAFT --report "$RUNNER_TEMP/report.md"');
-    expect(workflow).toContain('node bin/pdg.js setup --with-deps');
-    const evalCmd = JSON.parse(pdg(['capabilities', '--json']).stdout).commands.find((c: { name: string }) => c.name === 'eval');
-    expect(evalCmd.subcommands.map((c: { name: string }) => c.name)).toEqual(['narration', 'demos']);
   });
 });
