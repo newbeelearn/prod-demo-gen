@@ -28,6 +28,10 @@ const VideoSchema = z.object({
   fps: z.number().int().positive().default(30),
 });
 
+const BrowserSchema = z.object({
+  channel: z.enum(['auto', 'chromium', 'chrome', 'msedge']).default('auto'),
+});
+
 const CaptionsSchema = z.object({
   fontName: z.string().default('Arial'),
   fontSize: z.number().int().positive().default(24),
@@ -140,6 +144,7 @@ export const ConfigSchema = z.object({
   trace: z.boolean().default(false),
   slowMo: z.number().int().min(0).default(1000),
   video: VideoSchema.prefault({}),
+  browser: BrowserSchema.prefault({}),
   syncOffsetMs: z.number().int().default(0),
   captions: CaptionsSchema.prefault({}),
   audio: AudioSchema.prefault({}),

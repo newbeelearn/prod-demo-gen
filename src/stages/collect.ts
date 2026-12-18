@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { buildDir, readJson } from '../io';
 import { loadConfig } from '../config-loader';
 import { specFile } from '../project';
-import { runPlaywright, writeRunFile } from '../runner';
+import { playwrightFailure, runPlaywright, writeRunFile } from '../runner';
 import { NarrationFileSchema, type NarrationFile } from '../schemas/index';
 
 export function collectStage(demo: string, root: string = process.cwd()): NarrationFile {
@@ -15,9 +15,7 @@ export function collectStage(demo: string, root: string = process.cwd()): Narrat
   fs.rmSync(out, { force: true });
 
   const status = runPlaywright(path.relative(root, spec), runFile, root);
-  if (status !== 0) {
-    throw new Error(`playwright exited with status ${status}; narration.json not written`);
-  }
+  if (status !== 0) throw playwrightFailure(status, 'narration.json not written', runFile, root);
   if (!fs.existsSync(out)) {
     throw new Error('the test passed but narration.json was not written (does the test use the "demo" fixture?)');
   }

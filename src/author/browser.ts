@@ -6,7 +6,10 @@ const STABLE_POLL_MS = 500;
 const STABLE_MAX_MS = 6000;
 
 export async function openPlaywrightPage(url: string, opts: OpenPageOptions): Promise<ProbePage> {
-  const browser = await chromium.launch({ headless: !opts.headed });
+  const browser = await chromium.launch({
+    headless: !opts.headed,
+    ...(opts.channel !== undefined ? { channel: opts.channel } : {}),
+  });
   const context = await browser.newContext({
     viewport: { width: opts.width, height: opts.height },
     ...(opts.loadStorage !== undefined ? { storageState: opts.loadStorage } : {}),

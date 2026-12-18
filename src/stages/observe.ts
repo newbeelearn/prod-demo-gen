@@ -4,7 +4,7 @@ import { buildDir, readJson, writeJson } from '../io';
 import { loadConfig } from '../config-loader';
 import { specFile } from '../project';
 import { specHashOf } from '../spec-hash';
-import { runPlaywright, writeRunFile } from '../runner';
+import { playwrightFailure, runPlaywright, writeRunFile } from '../runner';
 import { ObserveFileSchema, type Config, type ObserveFile } from '../schemas/index';
 
 export interface ObserveOptions {
@@ -23,7 +23,7 @@ export function observeStage(demo: string, opts: ObserveOptions = {}): ObserveFi
   fs.rmSync(out, { force: true });
 
   const status = runPlaywright(path.relative(root, spec), runFile, root);
-  if (status !== 0) throw new Error(`playwright exited with status ${status}; observe.json not written`);
+  if (status !== 0) throw playwrightFailure(status, 'observe.json not written', runFile, root);
   if (!fs.existsSync(out)) {
     throw new Error('the test passed but observe.json was not written (does the test use the "demo" fixture?)');
   }

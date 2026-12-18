@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef } from 'preact/hooks';
 import { createStore } from 'zustand/vanilla';
 import { api, type DemoDetail, type DemoSummary, type JobInfo, type Placement, type PreviewData } from './api';
+import { failureOf } from './lib/failure';
 import type { ChatMessage, PendingCall } from './lib/chat';
 
 // What the middle of the screen shows: the scene editor, the spec as text, or the settings.
@@ -282,7 +283,12 @@ async function jobEnded(job: JobInfo): Promise<void> {
     set({ previewVersion: get().previewVersion + 1 });
   }
   await loadDemos();
-  if (job.state === 'failed') showError(`${job.command} failed: ${job.error ?? `exit code ${job.exitCode}`}`);
+  if (job.state === 'failed') {
+    // with a failure report the details are in the Jobs drawer; the message keeps the first line
+    const failure = failureOf(job);
+    const error = job.error === null ? `exit code ${job.exitCode}` : failure === null ? job.error : `${job.error.split('\n')[0]} (details in Jobs)`;
+    showError(`${job.command} failed: ${error}`);
+  }
   else if (job.state === 'done') showInfo(`${job.command} finished`);
 }
 

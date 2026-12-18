@@ -118,6 +118,7 @@ describe('chat tools on the server', () => {
     expect(fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8')).not.toContain('voice:');
     expect((await run('pipeline_status', {})).split('\n')[0]).toBe('collect    not run  never run');
     expect(chatSystemPrompt(root, 'demo-a', resolveConfig({}))).toContain('Pipeline: collect not run, synthesize not run');
+    expect(chatSystemPrompt(root, 'demo-a', resolveConfig({}))).toContain('offer reauthor_scene for that scene');
   });
 
   it('checks the arguments of a call', () => {

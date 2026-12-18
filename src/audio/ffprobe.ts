@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
+import { ffprobeBin } from '../media-tools';
 
 export function probeDurationMs(file: string): number {
   const out = execFileSync(
-    'ffprobe',
+    ffprobeBin(),
     ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file],
     { encoding: 'utf8' },
   ).trim();

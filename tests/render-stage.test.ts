@@ -72,4 +72,29 @@ describe('renderStage', () => {
     const result = renderStage('demo-a', { root: makeRoot(6000, ''), config, dryRun: true });
     expect(result.command).not.toContain('subtitles');
   });
+
+  it('keeps the previous video when ffmpeg fails', () => {
+    const root = makeRoot(6000, SRT);
+    const dir = buildDir('demo-a', root);
+    fs.writeFileSync(path.join(dir, 'demo.mp4'), 'the last good video');
+    const saved = process.env.PDG_FFMPEG;
+    process.env.PDG_FFMPEG = 'false';
+    try {
+      expect(() => renderStage('demo-a', { root, config })).toThrow(/the previous demo\.mp4 is kept/);
+    } finally {
+      if (saved === undefined) delete process.env.PDG_FFMPEG;
+      else process.env.PDG_FFMPEG = saved;
+    }
+    expect(fs.readFileSync(path.join(dir, 'demo.mp4'), 'utf8')).toBe('the last good video');
+    expect(fs.existsSync(path.join(dir, 'demo.partial.mp4'))).toBe(false);
+  });
+
+  it('replaces the previous video when the render succeeds', () => {
+    const root = makeRoot(3000, SRT);
+    const dir = buildDir('demo-a', root);
+    fs.writeFileSync(path.join(dir, 'demo.draft.mp4'), 'old');
+    const result = renderStage('demo-a', { root, config, draft: true });
+    expect(probeDurationMs(result.file)).toBeGreaterThan(2700);
+    expect(fs.existsSync(path.join(dir, 'demo.draft.partial.mp4'))).toBe(false);
+  });
 });

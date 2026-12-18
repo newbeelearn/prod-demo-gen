@@ -15,6 +15,8 @@ export const CONFIG_DOCS: Record<string, string> = {
   'video.width': 'video width and browser viewport width, in px',
   'video.height': 'video height and browser viewport height, in px',
   'video.fps': 'frames per second of the recording and of the final video',
+  'browser.channel':
+    'browser for recording, authoring and codegen: auto (Playwright Chromium, else installed Google Chrome, else Microsoft Edge), chromium, chrome or msedge',
   syncOffsetMs: 'how far the video lags the timeline, in ms; measure it with "pdg calibrate"',
   'captions.fontName': 'font of the burned-in captions',
   'captions.fontSize': 'caption font size in px at the video size',

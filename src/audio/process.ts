@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { ffmpegBin } from '../media-tools';
 
 export interface ClipProcessing {
   trimSilence: boolean;
@@ -18,7 +19,7 @@ export function buildClipFilter(p: ClipProcessing): string {
 export function processClip(input: string, output: string, p: ClipProcessing): void {
   try {
     execFileSync(
-      'ffmpeg',
+      ffmpegBin(),
       ['-y', '-loglevel', 'error', '-i', input, '-af', buildClipFilter(p), '-ac', '1', '-c:a', 'pcm_s16le', output],
       { stdio: ['ignore', 'pipe', 'pipe'] },
     );

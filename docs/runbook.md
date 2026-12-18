@@ -3,8 +3,7 @@
 ## Start of a session
 
 ```
-docker start kokoro            # TTS server (see docs/kokoro-setup.md)
-node bin/pdg.js doctor         # all required lines must show a check mark
+node bin/pdg.js doctor         # all required lines must show a check mark; the speech server line shows tts.baseURL
 ```
 
 ## Everyday commands
@@ -28,16 +27,17 @@ node bin/pdg.js doctor         # all required lines must show a check mark
 | Check the language model | `node bin/pdg.js llm-check [--role narration\|implementer]` (latency, tokens per second, JSON mode, thinking) |
 | Change one scene marker | `node bin/pdg.js scene <demo> <id> --narration "..."` (see `docs/spec-tools.md`) |
 | Convert old `.ts` config files | `node bin/pdg.js config-migrate` |
+| Install the browser | `node bin/pdg.js setup` (`--with-deps` on Linux also installs the system libraries); not needed when Google Chrome or Microsoft Edge is installed |
 | Local web interface | `node bin/pdg.js ui`, open `http://127.0.0.1:4321/` (see `docs/ui.md`) |
 
 ## Files in `.build/<demo>/`
 
-`run.json` (what the last stage was told), `narration.json` (collect), `audio/*.wav` + `durations.json` (synthesize), `video.webm` + `timeline.json` (record), `captions.srt`, `narration.wav`, `demo.mp4` / `demo.draft.mp4`, `preview.html`, `manifest.json` (skip hashes), `pipeline.log`, `test-results/` (Playwright traces: never share).
+`run.json` (what the last stage was told), `narration.json` (collect), `audio/*.wav` + `durations.json` (synthesize), `video.webm` + `timeline.json` (record; a new take is written as `video.new.webm` + `timeline.new.json` and replaces them only when it is complete), `captions.srt`, `narration.wav`, `demo.mp4` / `demo.draft.mp4` (written as `*.partial.mp4` first, so a failed render keeps the last good video), `preview.html`, `manifest.json` (skip hashes), `pipeline.log`, `diagnostics/` (the failure report of the last failed test: `failure.json`, `failure.png`, `failure.txt`; removed when the next test starts), `test-results/` (Playwright traces: never share).
 Everything in `.build/` can be deleted; `run` recreates it.
 
 ## Results for other programs
 
-When the environment variable `PDG_RESULT` holds a file path, a command writes its result to that file as JSON when it ends: `{ "ok": true, "result": ... }`, or `{ "ok": false, "error": "<message>" }` when it failed. The text output does not change. The result is the data that the command prints: for example the scene rows of `narrate`, the stage rows of `run` and the issues of `lint`. Commands that do not set a result write `"result": null`.
+When the environment variable `PDG_RESULT` holds a file path, a command writes its result to that file as JSON when it ends: `{ "ok": true, "result": ... }`, or `{ "ok": false, "error": "<message>" }` when it failed. When the test of a demo failed, the failure report comes too: `{ "ok": false, "error": ..., "result": { "diagnostics": { "mode", "scene", "line", "statement", "reason", "locator", "blockedBy", "url", "title", "screenshot", "snapshot" } } }` (the two files are relative to `.build/<demo>/`). The text output does not change. The result is the data that the command prints: for example the scene rows of `narrate`, the stage rows of `run` and the issues of `lint`. Commands that do not set a result write `"result": null`.
 
 ```
 PDG_RESULT=/tmp/result.json node bin/pdg.js lint my-demo
@@ -49,11 +49,14 @@ PDG_RESULT=/tmp/result.json node bin/pdg.js lint my-demo
 |---|---|---|
 | `pdg.config.ts is no longer read` (or `demo.config.ts`) | settings are JSON files now | `node bin/pdg.js config-migrate` once |
 | `... not found; run "pdg <stage> <demo>" first` | an earlier stage has not run | run that stage or `pdg run <demo>` |
-| `TTS request ... failed` | Kokoro is not running | `docker start kokoro`, then `pdg doctor` |
+| `TTS request ... failed` | the speech server of `tts.baseURL` does not answer | start it (your own Kokoro: `docker start kokoro`) or fix `tts.baseURL`, then `pdg doctor` |
+| `playwright exited with status 1; ...` followed by `in scene "x", line N: ...` | a statement of the spec failed while collecting, observing or recording | read the lines under it: the error, the element Playwright waited for and what covered it; open `.build/<demo>/diagnostics/failure.png` and `failure.txt` (the page at that moment). When the app changed, redo the steps of that scene (`pdg author <demo> --replace <scene> --goal ...` or **Redo steps with AI…** in `pdg ui`) |
+| doctor: `browser ... not installed` | no Playwright Chromium and no Chrome or Edge | `node bin/pdg.js setup` (Linux without the libraries: `--with-deps`), or install Google Chrome |
+| doctor: `subtitles filter missing` | the ffmpeg on PATH has no libass | install one with libass and point `PDG_FFMPEG` (and `PDG_FFPROBE`) at it |
 | `record: no audio for scene "x"` | scene added or narration changed after synthesize | `pdg synthesize <demo>` (or `pdg run`) |
 | `record: audio for scene "x" is out of date` | narration text, voice, pronunciations or audio settings changed | `pdg synthesize <demo>` |
 | `audio for scene "x" changed since recording` | audio was re-synthesized after the recording | `pdg run <demo> --from record` |
-| `playwright exited with status 1; no timeline written` | the test itself failed (selector, app not running, date-dependent text) | run `npx playwright test demos/<name>/<name>.spec.ts` and fix the test |
+| `playwright exited with status 1; no timeline written` | the test itself failed (selector, app not running, date-dependent text) | see the failure report under the message (row above); `npx playwright test demos/<name>/<name>.spec.ts` runs the test on its own |
 | `the test passed but timeline.json was not written` | the spec does not use the `demo` fixture | import from `../../src/demo-fixture` and add `demo` to the test arguments |
 | test times out at 60 s during collect | long test | keep `test.setTimeout(120_000)` in the spec (record mode has no timeout) |
 | voice slightly ahead of or behind the picture | `syncOffsetMs` is off for this machine | `pdg calibrate --runs 5`, set the value, `pdg verify-sync` |

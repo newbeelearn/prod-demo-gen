@@ -5,6 +5,7 @@ import { markerStatement } from '../ast/edits';
 import { outlineSpec } from '../ast/outline';
 import { updateScene } from '../ast/scene-edit';
 import type { OpenPageOptions, ProbePage } from '../author/page';
+import { resolveBrowser } from '../browser-channel';
 import { replayPlan, type ReplayPlan } from '../author/replay';
 import { runGoal, shortMessage, type GoalRun, type VisionMode } from '../author/run';
 import { loadConfig } from '../config-loader';
@@ -130,6 +131,7 @@ export async function authorDemo(demo: string, opts: AuthorOptions): Promise<Aut
     width: config.video.width,
     height: config.video.height,
     headed: opts.headed === true,
+    channel: resolveBrowser(config.browser.channel).channel,
     loadStorage: opts.loadStorage,
     settleMs: author.settleMs,
     imageQuality: author.imageQuality,
