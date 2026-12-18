@@ -81,6 +81,9 @@ describe('format helpers', () => {
     expect(sceneChange(before, { ...same, id: 'Bad Id' }).error).toMatch(/kebab-case/);
     expect(sceneChange(before, { ...same, offsetMs: '1.5' }).error).toMatch(/offsetMs must be a whole number/);
     expect(sceneChange(before, { ...same, voice: 'bf_emma' }).change).toEqual({ voice: 'bf_emma' });
+    expect(sceneChange(before, { ...same, zoom: false }).change).toEqual({ zoom: 'off' });
+    expect(sceneChange({ ...before, zoom: false }, { ...same, zoom: true }).change).toEqual({ clear: ['zoom'] });
+    expect(sceneChange({ ...before, zoom: false }, { ...same, zoom: false }).change).toEqual({});
   });
 
   it('stepKind names what a recorded step does', () => {

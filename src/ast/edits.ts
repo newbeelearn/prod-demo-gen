@@ -16,6 +16,7 @@ export const EditSchema = z
     padMs: z.number().int().min(0).optional(),
     offsetMs: z.number().int().min(0).optional(),
     ai: z.string().optional(),
+    zoom: z.boolean().optional(),
   })
   .refine((e) => (e.insertBefore === undefined) !== (e.before === undefined), {
     message: 'give exactly one of insertBefore and before',
@@ -118,6 +119,7 @@ export function markerStatement(edit: Edit): string {
   if (edit.padMs !== undefined) options.push(`padMs: ${edit.padMs}`);
   if (edit.offsetMs !== undefined) options.push(`offsetMs: ${edit.offsetMs}`);
   if (edit.ai !== undefined) options.push(`ai: ${tsString(oneLine(edit.ai))}`);
+  if (edit.zoom !== undefined) options.push(`zoom: ${edit.zoom}`);
 
   const args = [tsString(edit.id)];
   if (narration !== null) args.push(tsString(narration));

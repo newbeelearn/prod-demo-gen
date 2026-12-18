@@ -18,6 +18,10 @@ export interface RenderOptions {
   height: number;
   draft: boolean;
   style: CaptionStyle;
+  // the camera filters (see camera.ts); null or missing: the whole page all the time
+  camera?: string | null;
+  // the frame picture (see frame.ts) and where the page goes inside it; null or missing: no frame
+  frame?: { image: string; content: { x: number; y: number; width: number; height: number } } | null;
 }
 
 export function buildForceStyle(style: CaptionStyle): string {
@@ -34,6 +38,7 @@ export function buildForceStyle(style: CaptionStyle): string {
 
 export function buildVideoFilter(o: RenderOptions): string {
   const parts = [`fps=${o.fps}`];
+  if (o.camera) parts.push(o.camera);
   if (o.subtitles !== null) {
     parts.push(`subtitles=${o.subtitles}:original_size=${o.width}x${o.height}:force_style='${buildForceStyle(o.style)}'`);
   }
@@ -41,7 +46,29 @@ export function buildVideoFilter(o: RenderOptions): string {
   return parts.join(',');
 }
 
+// With a frame: the page (with its camera) is scaled into the hole of the frame picture, on a plain canvas,
+// and the captions are drawn over the whole picture.
+export function buildFrameGraph(o: RenderOptions): string {
+  if (!o.frame) throw new Error('internal: buildFrameGraph without a frame');
+  const c = o.frame.content;
+  const page = [`fps=${o.fps}`, ...(o.camera ? [o.camera] : []), `scale=${c.width}:${c.height}:flags=lanczos`].join(',');
+  const after: string[] = [];
+  if (o.subtitles !== null) {
+    after.push(`subtitles=${o.subtitles}:original_size=${o.width}x${o.height}:force_style='${buildForceStyle(o.style)}'`);
+  }
+  if (o.draft) after.push('scale=640:-2');
+  return [
+    `[0:v]${page}[page]`,
+    `color=c=black:s=${o.width}x${o.height}:r=${o.fps}[canvas]`,
+    `[canvas][page]overlay=x=${c.x}:y=${c.y}:shortest=1[under]`,
+    `[under][2:v]overlay=x=0:y=0:shortest=1${after.length > 0 ? `,${after.join(',')}` : ''}[v]`,
+  ].join(';');
+}
+
 export function buildRenderArgs(o: RenderOptions): string[] {
+  const video = o.frame
+    ? ['-loop', '1', '-framerate', String(o.fps), '-i', o.frame.image, '-filter_complex', buildFrameGraph(o), '-map', '[v]']
+    : ['-vf', buildVideoFilter(o), '-map', '0:v:0'];
   return [
     '-y',
     '-hide_banner',
@@ -51,10 +78,7 @@ export function buildRenderArgs(o: RenderOptions): string[] {
     o.video,
     '-i',
     o.audio,
-    '-vf',
-    buildVideoFilter(o),
-    '-map',
-    '0:v:0',
+    ...video,
     '-map',
     '1:a:0',
     '-t',

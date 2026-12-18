@@ -151,7 +151,8 @@ const SceneEdit = z
     padMs: z.number().int().min(0).optional(),
     offsetMs: z.number().int().min(0).optional(),
     ai: Text.optional(),
-    clear: z.array(z.enum(['caption', 'tts', 'voice', 'padMs', 'offsetMs', 'ai'])).optional(),
+    zoom: z.enum(['on', 'off']).optional(),
+    clear: z.array(z.enum(['caption', 'tts', 'voice', 'padMs', 'offsetMs', 'ai', 'zoom'])).optional(),
     rename: Name.optional(),
     remove: z.boolean().optional(),
   })
@@ -174,6 +175,7 @@ export function sceneArgv(demo: string, id: string, options: unknown): string[] 
     ...value(o.padMs, '--pad-ms'),
     ...value(o.offsetMs, '--offset-ms'),
     ...value(o.ai, '--ai'),
+    ...value(o.zoom, '--zoom'),
     ...(o.clear !== undefined && o.clear.length > 0 ? value(o.clear.join(','), '--clear') : []),
     ...value(o.rename, '--rename'),
   ];

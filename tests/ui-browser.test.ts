@@ -223,4 +223,18 @@ describe.skipIf(!built)('the web interface', () => {
       .poll(() => ui.runner.list().filter((j) => j.command === 'author').map((j) => j.argv).find((a) => a.includes('--after=intro')), { timeout: 10000 })
       .toEqual(['author', 'demo-a', '--goal=open the menu', '--goal=open the settings', '--after=intro', '--narrate']);
   }, 60000);
+
+  it('turns the automatic zoom of a scene off from the scene editor', async () => {
+    await expect.poll(() => ui.runner.list().every((j) => j.state !== 'running'), { timeout: 30000 }).toBe(true);
+    const card = page.locator('#scene-intro');
+    const zoom = card.getByLabel('Zoom in on the actions of this scene');
+    if (!(await zoom.isVisible())) await card.getByRole('button', { name: 'Voice, timing and AI hint' }).click();
+    expect(await zoom.isChecked()).toBe(true);
+    await zoom.uncheck();
+    await card.getByRole('group', { name: 'Unsaved changes' }).getByRole('button', { name: 'Save', exact: true }).click();
+    await expect
+      .poll(() => fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8'), { timeout: 10000 })
+      .toMatch(/await demo\.scene\('intro', .*zoom: false \}\);/);
+  }, 60000);
 });
+

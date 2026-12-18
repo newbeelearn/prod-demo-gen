@@ -69,7 +69,12 @@ export async function openPlaywrightPage(url: string, opts: OpenPageOptions): Pr
       const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
         ...args: string[]
       ) => (...values: unknown[]) => Promise<void>;
-      const demo = { scene: async (): Promise<void> => undefined, wait: async (): Promise<void> => undefined, end: async (): Promise<void> => undefined };
+      const demo = {
+        scene: async (): Promise<void> => undefined,
+        wait: async (): Promise<void> => undefined,
+        end: async (): Promise<void> => undefined,
+        focus: async (): Promise<void> => undefined,
+      };
       await new AsyncFunction('page', 'expect', 'demo', code)(page, expect, demo);
       await settle(opts.settleMs);
     },

@@ -118,6 +118,119 @@
         }
       }
     },
+    "camera": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "auto": {
+          "default": false,
+          "type": "boolean",
+          "description": "zoom in on every click, typing and select of the recording; off by default, turn it on in demo.config.json (or pdg.config.json); a scene opts out with { zoom: false }; demo.focus() zooms either way"
+        },
+        "zoom": {
+          "default": 1.5,
+          "type": "number",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "how far the automatic zoom goes in (1 = no zoom)"
+        },
+        "focusZoom": {
+          "default": 2.2,
+          "type": "number",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "the largest zoom of a demo.focus() shot; the element always fits on screen"
+        },
+        "transitionMs": {
+          "default": 500,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "how long the camera takes to move, in ms; it starts before the action so that it arrives with it"
+        },
+        "holdMs": {
+          "default": 1500,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "how long the camera stays after the last action before it goes back to the whole page, in ms"
+        },
+        "ripple": {
+          "default": true,
+          "type": "boolean",
+          "description": "draw a ring where each click lands while recording"
+        },
+        "rippleColor": {
+          "default": "#3b82f6",
+          "type": "string",
+          "minLength": 1,
+          "description": "colour of the click ring (CSS colour)"
+        }
+      }
+    },
+    "frame": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "style": {
+          "default": "none",
+          "type": "string",
+          "enum": [
+            "none",
+            "browser",
+            "plain"
+          ],
+          "description": "none (the page fills the video), browser (a window with an address bar) or plain (a window without a bar), on a background"
+        },
+        "preset": {
+          "default": "snow",
+          "type": "string",
+          "enum": [
+            "snow",
+            "ink",
+            "ocean",
+            "sunset"
+          ],
+          "description": "colours of the background and the bar: snow, ink, ocean or sunset"
+        },
+        "background": {
+          "type": "string",
+          "minLength": 1,
+          "description": "background instead of the preset's: one CSS colour, or two separated by a comma for a gradient"
+        },
+        "bar": {
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ],
+          "description": "light or dark address bar instead of the preset's"
+        },
+        "padding": {
+          "default": 48,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "space around the window, in px at the video size"
+        },
+        "radius": {
+          "default": 14,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "corner radius of the window, in px"
+        },
+        "shadow": {
+          "default": true,
+          "type": "boolean",
+          "description": "a soft shadow under the window"
+        },
+        "url": {
+          "type": "string",
+          "description": "address shown in the bar; empty hides it; without it the address of the recorded page is shown"
+        }
+      }
+    },
     "syncOffsetMs": {
       "default": 0,
       "type": "integer",

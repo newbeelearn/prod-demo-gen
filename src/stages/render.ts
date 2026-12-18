@@ -6,6 +6,9 @@ import { loadConfig } from '../config-loader';
 import { probeDurationMs } from '../audio/ffprobe';
 import { ffmpegBin } from '../media-tools';
 import { buildRenderArgs, formatCommand, shellQuote } from '../render/args';
+import { resolveBrowser } from '../browser-channel';
+import { cameraFilter, planCamera } from '../render/camera';
+import { frameImage, frameLayout, frameSvg } from '../render/frame';
 import { TimelineFileSchema, type Config } from '../schemas/index';
 
 export interface RenderStageOptions {
@@ -21,6 +24,8 @@ export interface RenderResult {
   totalMs: number;
   ran: boolean;
   warnings: string[];
+  // how many times the camera moves
+  cameraMoves: number;
 }
 
 const REQUIRED: [string, string][] = [
@@ -54,6 +59,26 @@ export function renderStage(demo: string, opts: RenderStageOptions = {}): Render
   // ffmpeg writes a partial file that replaces the video only when it is complete, so a failed render keeps the last good one
   const partial = draft ? 'demo.draft.partial.mp4' : 'demo.partial.mp4';
   const hasCaptions = fs.statSync(path.join(dir, 'captions.srt')).size > 0;
+  const { width, height } = timeline.size;
+  const moves = planCamera({
+    actions: timeline.actions ?? [],
+    scenes: timeline.scenes,
+    width,
+    height,
+    camera: config.camera,
+    offsetMs: config.syncOffsetMs,
+    totalMs,
+  });
+  if ((timeline.actions ?? []).length === 0 && config.camera.auto) {
+    warnings.push('camera.auto is on but the recording has no actions (recorded before the camera existed?); run "pdg run --from record"');
+  }
+  let frame: { image: string; content: { x: number; y: number; width: number; height: number } } | null = null;
+  if (config.frame.style !== 'none') {
+    const layout = frameLayout(config.frame, width, height);
+    const svg = frameSvg(config.frame, layout, timeline.pageUrl ?? null);
+    const image = opts.dryRun ? 'frame.png' : frameImage(svg, width, height, dir, resolveBrowser(config.browser.channel).channel);
+    frame = { image, content: layout.content };
+  }
   const args = buildRenderArgs({
     video: 'video.webm',
     audio: 'narration.wav',
@@ -65,11 +90,13 @@ export function renderStage(demo: string, opts: RenderStageOptions = {}): Render
     height: timeline.size.height,
     draft,
     style: config.captions,
+    camera: cameraFilter(moves, width, height),
+    frame,
   });
   const command = `cd ${shellQuote(dir)} && ${formatCommand(args)}`;
   const file = path.join(dir, output);
 
-  if (opts.dryRun) return { command, file, totalMs, ran: false, warnings };
+  if (opts.dryRun) return { command, file, totalMs, ran: false, warnings, cameraMoves: moves.length };
   const partialFile = path.join(dir, partial);
   fs.rmSync(partialFile, { force: true });
   try {
@@ -81,5 +108,5 @@ export function renderStage(demo: string, opts: RenderStageOptions = {}): Render
     throw new Error(`${(e as Error).message}${kept}`);
   }
   fs.renameSync(partialFile, file);
-  return { command, file, totalMs, ran: true, warnings };
+  return { command, file, totalMs, ran: true, warnings, cameraMoves: moves.length };
 }

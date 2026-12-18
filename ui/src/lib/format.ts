@@ -26,8 +26,8 @@ export function isKebab(text: string): boolean {
 
 // The scene fields that differ between the original and the edited version, in the shape POST /scenes expects.
 export function sceneChange(
-  before: { id: string; narration: string | null; caption?: string; tts?: string; voice?: string; padMs?: number; offsetMs?: number; ai?: string },
-  after: { id: string; narration: string; caption: string; tts: string; voice: string; padMs: string; offsetMs: string; ai: string },
+  before: { id: string; narration: string | null; caption?: string; tts?: string; voice?: string; padMs?: number; offsetMs?: number; ai?: string; zoom?: boolean },
+  after: { id: string; narration: string; caption: string; tts: string; voice: string; padMs: string; offsetMs: string; ai: string; zoom?: boolean },
 ): { change: Record<string, unknown>; error: string | null } {
   const change: Record<string, unknown> = {};
   const clear: string[] = [];
@@ -53,6 +53,9 @@ export function sceneChange(
     if (!Number.isInteger(n) || n < 0) return { change, error: `${key} must be a whole number of 0 or more` };
     if (n !== before[key]) change[key] = n;
   }
+  // zoom is only written as false (no automatic zoom in this scene); turning it back on removes the option
+  if (after.zoom === false && before.zoom !== false) change.zoom = 'off';
+  if (after.zoom === true && before.zoom === false) clear.push('zoom');
   if (clear.length > 0) change.clear = clear;
   return { change, error: null };
 }

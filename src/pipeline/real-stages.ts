@@ -70,7 +70,13 @@ export function buildStages(demo: string, o: PipelineOptions): StageDef[] {
       inputs: () => [
         hashFile(spec()),
         hashFile(file('durations.json')),
-        hashJson({ video: c.video, slowMo: c.slowMo, padMs: c.padMs, trace: c.trace }),
+        hashJson({
+          video: c.video,
+          slowMo: c.slowMo,
+          padMs: c.padMs,
+          trace: c.trace,
+          ripple: [c.camera.ripple, c.camera.rippleColor],
+        }),
       ],
       outputs: () => [file('video.webm'), file('timeline.json')],
       run: () => {
@@ -111,7 +117,14 @@ export function buildStages(demo: string, o: PipelineOptions): StageDef[] {
         hashFile(file('timeline.json')),
         hashFile(file('narration.wav')),
         hashFile(file('captions.srt')),
-        hashJson({ fps: c.video.fps, captions: c.captions, draft: o.draft === true }),
+        hashJson({
+          fps: c.video.fps,
+          captions: c.captions,
+          draft: o.draft === true,
+          camera: { ...c.camera, ripple: undefined, rippleColor: undefined },
+          frame: c.frame,
+          syncOffsetMs: c.syncOffsetMs,
+        }),
       ],
       outputs: () => [file(o.draft ? 'demo.draft.mp4' : 'demo.mp4')],
       run: () => {

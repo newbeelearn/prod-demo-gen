@@ -13,6 +13,7 @@ function offDemo(): DemoHandle {
     scene: async () => {},
     wait: async () => {},
     end: async () => {},
+    focus: async () => {},
     elapsedMs: () => 0,
     finish: async () => {},
   };
@@ -27,6 +28,7 @@ function collectDemo(run: Run): DemoHandle {
     },
     wait: async () => {},
     end: async () => {},
+    focus: async () => {},
     elapsedMs: () => 0,
     finish: async (passed) => {
       if (!passed) return;

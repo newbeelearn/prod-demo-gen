@@ -13,6 +13,7 @@ interface Draft {
   padMs: string;
   offsetMs: string;
   ai: string;
+  zoom: boolean;
 }
 
 function draftOf(scene: SceneEntry): Draft {
@@ -26,6 +27,7 @@ function draftOf(scene: SceneEntry): Draft {
     padMs: f?.padMs === undefined ? '' : String(f.padMs),
     offsetMs: f?.offsetMs === undefined ? '' : String(f.offsetMs),
     ai: f?.ai ?? '',
+    zoom: f?.zoom !== false,
   };
 }
 
@@ -249,7 +251,7 @@ function SceneCard(props: {
   const [draft, setDraft] = useState<Draft>(draftOf(scene));
   const [saving, setSaving] = useState(false);
   const f = scene.fields;
-  const [more, setMore] = useState(f !== null && (f.tts !== undefined || f.voice !== undefined || f.padMs !== undefined || f.offsetMs !== undefined || f.ai !== undefined));
+  const [more, setMore] = useState(f !== null && (f.tts !== undefined || f.voice !== undefined || f.padMs !== undefined || f.offsetMs !== undefined || f.ai !== undefined || f.zoom === false));
   const original = draftOf(scene);
   const dirty = JSON.stringify(draft) !== JSON.stringify(original);
 
@@ -270,7 +272,7 @@ function SceneCard(props: {
     );
   }
 
-  const field = (key: keyof Draft) => ({
+  const field = (key: Exclude<keyof Draft, 'zoom'>) => ({
     value: draft[key],
     disabled: locked || saving,
     onInput: (e: Event) => setDraft({ ...draft, [key]: (e.currentTarget as HTMLInputElement).value }),
@@ -305,7 +307,7 @@ function SceneCard(props: {
     return id;
   };
 
-  const moreSummary = [f.voice !== undefined ? `voice ${f.voice}` : null, f.padMs !== undefined ? `pause ${f.padMs} ms` : null, f.ai !== undefined ? 'AI hint' : null]
+  const moreSummary = [f.voice !== undefined ? `voice ${f.voice}` : null, f.padMs !== undefined ? `pause ${f.padMs} ms` : null, f.ai !== undefined ? 'AI hint' : null, f.zoom === false ? 'no zoom' : null]
     .filter((x) => x !== null)
     .join(' · ');
 
@@ -380,6 +382,15 @@ function SceneCard(props: {
           <label class="field wide">
             Hint for the AI
             <input placeholder="what this scene should get across" {...field('ai')} />
+          </label>
+          <label class="check field wide">
+            <input
+              type="checkbox"
+              checked={draft.zoom}
+              disabled={locked || saving}
+              onChange={(e) => setDraft({ ...draft, zoom: e.currentTarget.checked })}
+            />{' '}
+            Zoom in on the actions of this scene <span class="hint">when camera.auto is on in the settings</span>
           </label>
         </div>
       )}
