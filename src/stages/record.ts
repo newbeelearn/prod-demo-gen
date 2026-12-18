@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { buildDir, readJson } from '../io';
 import { loadConfig } from '../config-loader';
 import { specFile } from '../project';
-import { playwrightFailure, runPlaywright, writeRunFile } from '../runner';
+import { playwrightFailure, runPlaywright, writeRunFile, type TakeInfo } from '../runner';
 import { TAKE_TIMELINE, TAKE_VIDEO } from '../runtime/record-demo';
 import { TimelineFileSchema, type Config, type TimelineFile } from '../schemas/index';
 
@@ -19,6 +19,7 @@ export function runRecording(
   root: string,
   headed: boolean,
   requireDurations: boolean,
+  take?: TakeInfo,
 ): TimelineFile {
   const spec = specFile(demo, root);
   if (!fs.existsSync(spec)) throw new Error(`spec not found: ${spec}`);
@@ -28,18 +29,23 @@ export function runRecording(
     throw new Error(`${durationsPath} not found; run "pdg collect ${demo}" and "pdg synthesize ${demo}" first`);
   }
 
-  const runFile = writeRunFile('record', demo, config, root);
-  // the new take is recorded next to the last good one (video.webm, timeline.json) and replaces it only when it is complete
-  const takeVideo = path.join(dir, TAKE_VIDEO);
-  const takeTimeline = path.join(dir, TAKE_TIMELINE);
+  const runFile = writeRunFile('record', demo, config, root, take);
+  // the new take is recorded next to the last good one (video.webm, timeline.json) and replaces it only when it is complete;
+  // a format recorded on its own (take) keeps its recording in its own folder
+  const into = take?.dir ?? dir;
+  fs.mkdirSync(into, { recursive: true });
+  const takeVideo = path.join(into, TAKE_VIDEO);
+  const takeTimeline = path.join(into, TAKE_TIMELINE);
   const discard = (): void => {
     fs.rmSync(takeVideo, { force: true });
     fs.rmSync(takeTimeline, { force: true });
   };
   discard();
 
-  const status = runPlaywright(path.relative(root, spec), runFile, root, headed ? ['--headed'] : []);
-  const kept = fs.existsSync(path.join(dir, 'video.webm')) ? '; the previous recording is kept' : '';
+  // the spec can tell which format it records from PDG_OUTPUT (empty for the main video)
+  const env = { PDG_OUTPUT: take?.name ?? '' };
+  const status = runPlaywright(path.relative(root, spec), runFile, root, headed ? ['--headed'] : [], env);
+  const kept = fs.existsSync(path.join(into, 'video.webm')) ? '; the previous recording is kept' : '';
   if (status !== 0) {
     discard();
     throw playwrightFailure(status, `no timeline written${kept}`, runFile, root);
@@ -51,8 +57,8 @@ export function runRecording(
     }
     const file = readJson(takeTimeline, TimelineFileSchema);
     if (file.scenes.length === 0) throw new Error('no demo.scene() calls found in the test');
-    fs.renameSync(takeVideo, path.join(dir, 'video.webm'));
-    fs.renameSync(takeTimeline, path.join(dir, 'timeline.json'));
+    fs.renameSync(takeVideo, path.join(into, 'video.webm'));
+    fs.renameSync(takeTimeline, path.join(into, 'timeline.json'));
     return file;
   } catch (e) {
     discard();

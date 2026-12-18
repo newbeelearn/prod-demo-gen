@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import { combineHashes } from './hash';
 import { readManifest, writeManifest } from './manifest';
 
-export const STAGE_NAMES = ['collect', 'synthesize', 'record', 'captions', 'audio', 'render'] as const;
+export const STAGE_NAMES = ['collect', 'synthesize', 'record', 'captions', 'audio', 'render', 'outputs'] as const;
 export type StageName = (typeof STAGE_NAMES)[number];
 
 export interface StageDef {
@@ -82,6 +82,7 @@ export const CHANGE_REASONS: Record<StageName, string> = {
   captions: 'the timing or the caption settings changed',
   audio: 'the timing or the audio changed',
   render: 'the video, the audio or the captions changed',
+  outputs: 'the video or the output settings changed',
 };
 
 // Whether each stage is up to date, without running anything. A stage is done when its inputs match

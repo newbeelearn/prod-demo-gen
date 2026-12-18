@@ -7,6 +7,7 @@ import { demoConfigFile, loadConfig, readConfigFile, writeConfigFile } from '../
 import { STAGE_NAMES } from '../pipeline/orchestrator';
 import { specFile } from '../project';
 import type { Config } from '../schemas/index';
+import { readOutputs } from '../stages/outputs';
 import { formatStatus, statusStage } from '../stages/status';
 import { jobRequest, sceneArgv } from './commands';
 import { BusyError, runCli, type CliOptions, type JobInfo, type JobRunner } from './jobs';
@@ -105,6 +106,14 @@ export function chatSystemPrompt(root: string, demo: string, config: Config): st
     lines.push(`Pipeline: ${stages.map((s) => `${s.stage} ${s.state === 'done' ? 'up to date' : s.state === 'stale' ? 'out of date' : 'not run'}`).join(', ')}.`);
   } catch {
     // no status line when the build files cannot be read
+  }
+  // what the vision check of the review sheet found: the scene may need other narration or other steps
+  const misfits = (readOutputs(demo, root)?.review ?? []).filter((r) => r.verdict !== null && !r.verdict.fits);
+  if (misfits.length > 0) {
+    lines.push(
+      'The review of the last render found pictures that may not fit their narration (a guess of the vision model; the user decides):',
+      ...misfits.map((r) => `- ${r.scene}: ${r.verdict?.problem}`),
+    );
   }
   return lines.join('\n');
 }

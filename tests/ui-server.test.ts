@@ -160,8 +160,22 @@ describe('GET /api/demos/<demo>/status', () => {
       'captions:not-run',
       'audio:not-run',
       'render:not-run',
+      'outputs:not-run',
     ]);
     expect((await request('GET', '/api/demos/nope/status')).status).toBe(404);
+  });
+});
+
+describe('GET /api/demos/<demo>/outputs', () => {
+  it('answers null before the outputs stage ran, then the list it wrote', async () => {
+    expect((await request('GET', '/api/demos/demo-a/outputs')).json()).toEqual({ outputs: null });
+    const out = path.join(root, '.build', 'demo-a', 'outputs');
+    fs.mkdirSync(out, { recursive: true });
+    const listed = { version: 1, from: 'demo.mp4', items: [{ kind: 'poster', name: 'poster', file: 'outputs/poster.png', key: 'k' }], review: null, warnings: [] };
+    fs.writeFileSync(path.join(out, 'outputs.json'), JSON.stringify(listed));
+    expect((await request('GET', '/api/demos/demo-a/outputs')).json()).toEqual({ outputs: listed });
+    fs.rmSync(out, { recursive: true, force: true });
+    expect((await request('GET', '/api/demos/nope/outputs')).status).toBe(404);
   });
 });
 

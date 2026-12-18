@@ -8,6 +8,16 @@ export function buildDir(demo: string, root: string = process.cwd()): string {
   return path.join(root, BUILD_ROOT, demo);
 }
 
+// The videos in other shapes, the GIF, the poster and the review sheet of a demo.
+export function outputsDir(demo: string, root: string = process.cwd()): string {
+  return path.join(buildDir(demo, root), 'outputs');
+}
+
+// The recording (video, timeline, captions, narration track) of a format recorded on its own.
+export function takeDir(demo: string, format: string, root: string = process.cwd()): string {
+  return path.join(buildDir(demo, root), 'takes', format);
+}
+
 function formatIssues(error: z.ZodError): string {
   return error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
 }

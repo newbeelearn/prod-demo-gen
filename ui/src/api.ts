@@ -49,6 +49,30 @@ export interface DemoDetail {
   parseError: string | null;
 }
 
+// outputs/outputs.json of a demo (src/stages/outputs.ts): the other shapes, the GIF, the poster, the review sheet
+export interface OutputItem {
+  kind: 'format' | 'gif' | 'poster' | 'review';
+  name: string;
+  file: string;
+  aspect?: string;
+  mode?: 'reframe' | 'record';
+}
+
+export interface ReviewScene {
+  scene: string;
+  atMs: number;
+  image: string;
+  narration: string | null;
+  verdict: { fits: boolean; problem: string } | null;
+}
+
+export interface OutputsData {
+  from: string;
+  items: OutputItem[];
+  review: ReviewScene[] | null;
+  warnings: string[];
+}
+
 export interface ConfigData {
   global: Record<string, unknown> | null;
   demo: Record<string, unknown> | null;
@@ -160,6 +184,7 @@ export const api = {
     call<{ result: unknown; detail: DemoDetail }>('POST', `/api/demos/${enc(demo)}/scenes/${enc(id)}`, change),
   preview: (demo: string) => call<{ preview: PreviewData | null }>('GET', `/api/demos/${enc(demo)}/preview`),
   status: (demo: string) => call<{ stages: StageStatus[] }>('GET', `/api/demos/${enc(demo)}/status`),
+  outputs: (demo: string) => call<{ outputs: OutputsData | null }>('GET', `/api/demos/${enc(demo)}/outputs`),
   voices: (demo: string | null) => call<{ voices: string[]; error: string | null }>('GET', demo === null ? '/api/voices' : `/api/voices?demo=${enc(demo)}`),
   fileUrl: (demo: string, file: string) => `/api/demos/${enc(demo)}/files/${file.split('/').map(enc).join('/')}`,
   schema: () => call<Record<string, unknown>>('GET', '/api/schema'),

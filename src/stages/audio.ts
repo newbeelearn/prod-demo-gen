@@ -11,6 +11,8 @@ const SAMPLE_RATE = 24000;
 export interface AudioOptions {
   root?: string;
   config?: Config;
+  // the folder of a format recorded on its own (its timeline.json and narration.wav); the clips stay the demo's
+  takeDir?: string;
 }
 
 export interface AudioResult {
@@ -22,7 +24,8 @@ export interface AudioResult {
 export function audioStage(demo: string, opts: AudioOptions = {}): AudioResult {
   const root = opts.root ?? process.cwd();
   const dir = buildDir(demo, root);
-  const timelinePath = path.join(dir, 'timeline.json');
+  const take = opts.takeDir ?? dir;
+  const timelinePath = path.join(take, 'timeline.json');
   const durationsPath = path.join(dir, 'durations.json');
   if (!fs.existsSync(timelinePath)) throw new Error(`${timelinePath} not found; run "pdg record ${demo}" first`);
   if (!fs.existsSync(durationsPath)) throw new Error(`${durationsPath} not found; run "pdg synthesize ${demo}" first`);
@@ -56,7 +59,7 @@ export function audioStage(demo: string, opts: AudioOptions = {}): AudioResult {
   }
 
   totalMs = Math.round(totalMs);
-  const file = path.join(dir, 'narration.wav');
+  const file = path.join(take, 'narration.wav');
   fs.writeFileSync(file, encodeWav(mixTrack(clips, totalMs, SAMPLE_RATE), SAMPLE_RATE));
   return { file, totalMs, clips: clips.length };
 }

@@ -1,11 +1,12 @@
 import * as path from 'node:path';
-import { buildDir } from '../io';
+import { buildDir, outputsDir } from '../io';
 import { specFile } from '../project';
 import { audioStage } from '../stages/audio';
 import { captionsStage } from '../stages/captions';
 import { collectStage, formatCollectSummary } from '../stages/collect';
 import { formatLint, lintDemo, specIssues } from '../stages/lint';
 import { findOverruns, formatRecordSummary, recordStage } from '../stages/record';
+import { OUTPUTS_FILE, outputsStage } from '../stages/outputs';
 import { renderStage } from '../stages/render';
 import { formatSynthesizeTable, synthesizeStage } from '../stages/synthesize';
 import { MockProvider } from '../tts/mock-provider';
@@ -131,6 +132,19 @@ export function buildStages(demo: string, o: PipelineOptions): StageDef[] {
         const result = renderStage(demo, { root: o.root, config: c, draft: o.draft });
         for (const warning of result.warnings) log(`warning: ${warning}`);
         log(`${demo}: rendered ${result.file}`);
+      },
+    },
+    {
+      name: 'outputs',
+      // each output is made again only when its own inputs changed (see stages/outputs.ts)
+      inputs: () => [
+        hashFile(file(o.draft ? 'demo.draft.mp4' : 'demo.mp4')),
+        hashJson({ outputs: c.outputs, review: c.review, vision: c.review.vision ? [c.ai.vision.baseURL, c.ai.vision.model] : null, draft: o.draft === true }),
+      ],
+      outputs: () => [path.join(outputsDir(demo, o.root), OUTPUTS_FILE)],
+      run: async () => {
+        const result = await outputsStage(demo, { root: o.root, config: c, draft: o.draft, headed: o.headed, log });
+        for (const warning of result.warnings) log(`warning: ${warning}`);
       },
     },
   ];

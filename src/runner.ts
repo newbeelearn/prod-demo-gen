@@ -6,15 +6,22 @@ import { RunSchema, type Config } from './schemas/index';
 import { DIAGNOSTICS_DIR, formatFailure, readFailure, type FailureInfo } from './runtime/failure';
 import { RUN_ENV } from './runtime/run-file';
 
+export interface TakeInfo {
+  name: string;
+  dir: string;
+  mobile: boolean;
+}
+
 export function writeRunFile(
   mode: 'collect' | 'record' | 'observe',
   demo: string,
   config: Config,
   root: string = process.cwd(),
+  take?: TakeInfo,
 ): string {
   const outDir = buildDir(demo, root);
   const file = path.join(outDir, 'run.json');
-  writeJson(file, RunSchema, { version: 1, mode, demo, outDir, config });
+  writeJson(file, RunSchema, { version: 1, mode, demo, outDir, config, ...(take !== undefined ? { take } : {}) });
   return file;
 }
 
@@ -23,13 +30,14 @@ export function runPlaywright(
   runFile: string,
   root: string = process.cwd(),
   extraArgs: string[] = [],
+  env: Record<string, string> = {},
 ): number {
   // the failure report of an earlier run must not be mistaken for one of this run
   fs.rmSync(path.join(path.dirname(runFile), DIAGNOSTICS_DIR), { recursive: true, force: true });
   const result = spawnSync('npx', ['playwright', 'test', specRelPath, ...extraArgs], {
     cwd: root,
     stdio: 'inherit',
-    env: { ...process.env, [RUN_ENV]: runFile },
+    env: { ...process.env, ...env, [RUN_ENV]: runFile },
   });
   return result.status ?? 1;
 }

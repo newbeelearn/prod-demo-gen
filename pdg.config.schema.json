@@ -231,6 +231,159 @@
         }
       }
     },
+    "outputs": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "formats": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              "aspect": {
+                "default": "9:16",
+                "type": "string",
+                "pattern": "^[1-9][0-9]?:[1-9][0-9]?$"
+              },
+              "mode": {
+                "default": "reframe",
+                "type": "string",
+                "enum": [
+                  "reframe",
+                  "record"
+                ]
+              },
+              "fit": {
+                "default": "crop",
+                "type": "string",
+                "enum": [
+                  "crop",
+                  "pad"
+                ]
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 160,
+                "maximum": 3840
+              },
+              "viewport": {
+                "type": "object",
+                "properties": {
+                  "width": {
+                    "type": "integer",
+                    "minimum": 200,
+                    "maximum": 3840
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 200,
+                    "maximum": 3840
+                  }
+                },
+                "required": [
+                  "width",
+                  "height"
+                ]
+              },
+              "mobile": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          },
+          "description": "more videos of the demo in other shapes, each { name, aspect, mode, fit, width, viewport, mobile }: aspect like 9:16, 1:1 or 4:5; mode reframe (cut from the recording, the default) or record (the spec is recorded again in a window of that shape, for the page's own layout); see docs/outputs.md"
+        },
+        "gif": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": false,
+              "type": "boolean",
+              "description": "also make demo.gif, a short silent loop of the video (for a README or a chat)"
+            },
+            "width": {
+              "default": 640,
+              "type": "integer",
+              "minimum": 120,
+              "maximum": 1920,
+              "description": "width of the GIF in px"
+            },
+            "fps": {
+              "default": 12,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30,
+              "description": "frames per second of the GIF"
+            },
+            "maxSeconds": {
+              "default": 20,
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "the GIF stops after this many seconds"
+            },
+            "scene": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+              "description": "make the GIF of this scene only (from its start)"
+            }
+          }
+        },
+        "poster": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": false,
+              "type": "boolean",
+              "description": "also make poster.png, one picture of the video (for a thumbnail or a link preview)"
+            },
+            "scene": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+              "description": "take the poster from the end of this scene; without it, from the end of the last scene with an action"
+            },
+            "atMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "description": "take the poster at this time of the video, in ms (wins over scene)"
+            }
+          }
+        }
+      }
+    },
+    "review": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "sheet": {
+          "default": false,
+          "type": "boolean",
+          "description": "make a review sheet: one picture per scene next to its narration, to check them all at a glance"
+        },
+        "vision": {
+          "default": false,
+          "type": "boolean",
+          "description": "ask the vision model (ai.vision) whether each picture fits its narration; a mismatch is a warning, never an error"
+        },
+        "imageWidth": {
+          "default": 640,
+          "type": "integer",
+          "minimum": 160,
+          "maximum": 1920,
+          "description": "width in px of the pictures of the review sheet (and of the ones sent to the vision model)"
+        }
+      }
+    },
     "syncOffsetMs": {
       "default": 0,
       "type": "integer",

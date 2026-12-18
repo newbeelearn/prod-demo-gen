@@ -64,6 +64,7 @@ describe('runPipeline', () => {
       'captions:skipped',
       'audio:skipped',
       'render:skipped',
+      'outputs:skipped',
     ]);
     expect(rows[1].reason).toBe('inputs changed');
   });
@@ -81,7 +82,7 @@ describe('runPipeline', () => {
     const t = setup();
     await runPipeline(t.stages, t.dir);
     const rows = await runPipeline(t.stages, t.dir, { from: 'record' });
-    expect(statuses(rows)).toEqual(['record:ran', 'captions:skipped', 'audio:skipped', 'render:skipped']);
+    expect(statuses(rows)).toEqual(['record:ran', 'captions:skipped', 'audio:skipped', 'render:skipped', 'outputs:skipped']);
     expect(rows[0].reason).toBe('forced');
   });
 
@@ -125,6 +126,7 @@ describe('runPipeline', () => {
       'captions:ran',
       'audio:ran',
       'render:ran',
+      'outputs:ran',
     ]);
   });
 
@@ -132,9 +134,9 @@ describe('runPipeline', () => {
     const t = setup();
     await runPipeline(t.stages, t.dir);
     const beforeCount = t.log.filter((l) => l.startsWith('before:')).length;
-    expect(beforeCount).toBe(6);
+    expect(beforeCount).toBe(7);
     await runPipeline(t.stages, t.dir);
-    expect(t.log.filter((l) => l.startsWith('before:')).length).toBe(6);
+    expect(t.log.filter((l) => l.startsWith('before:')).length).toBe(7);
   });
 });
 
@@ -167,7 +169,7 @@ describe('pipelineStatus', () => {
     await runPipeline(t.stages, t.dir);
     t.inputs.synthesize = ['other voice'];
     const rows = pipelineStatus([{ note: null, stages: t.stages }], t.dir);
-    expect(states(rows)).toEqual(['collect:done', 'synthesize:stale', 'record:stale', 'captions:stale', 'audio:stale', 'render:stale']);
+    expect(states(rows)).toEqual(['collect:done', 'synthesize:stale', 'record:stale', 'captions:stale', 'audio:stale', 'render:stale', 'outputs:stale']);
     expect(rows[1].reason).toBe(CHANGE_REASONS.synthesize);
     expect(rows[2].reason).toBe('waits for synthesize');
   });

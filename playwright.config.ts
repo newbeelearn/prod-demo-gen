@@ -20,6 +20,8 @@ export default defineConfig({
     viewport: run
       ? { width: run.config.video.width, height: run.config.video.height }
       : { width: 1280, height: 800 },
+    // a format recorded on its own may ask for a phone: touch events and the page's mobile viewport rules
+    ...(run?.take?.mobile === true ? { isMobile: true, hasTouch: true } : {}),
     ...(browser.channel !== undefined ? { channel: browser.channel } : {}),
     launchOptions: { slowMo: recording && run ? run.config.slowMo : 0 },
     trace: recording && run !== null && run.config.trace ? 'on' : 'off',
