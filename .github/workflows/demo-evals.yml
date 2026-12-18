@@ -1,0 +1,79 @@
+# Records the demos of evals/demos.txt against the live sites with mock speech, and uploads the videos
+# and the failure reports. Run it by hand (Actions > Demo evals > Run workflow) or let it run every Monday;
+# a failed demo fails the run and its error code is in the summary.
+name: Demo evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      demos:
+        description: Demos to record, separated by spaces (empty = evals/demos.txt)
+        required: false
+        default: ''
+      draft:
+        description: Quick draft renders
+        type: boolean
+        default: false
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-evals
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Install Chromium
+        run: node bin/pdg.js setup --with-deps
+
+      - name: Check the machine
+        run: node bin/pdg.js doctor --json
+
+      - name: Record the demos
+        env:
+          DEMOS: ${{ inputs.demos }}
+          DRAFT: ${{ inputs.draft && '--draft' || '' }}
+          PDG_RESULT: ${{ runner.temp }}/result.json
+        run: |
+          # DEMOS is split into names on purpose; pdg skips a name that is not kebab-case
+          node bin/pdg.js eval demos $DEMOS $DRAFT --report "$RUNNER_TEMP/report.md"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/report.md" ]; then cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f "$RUNNER_TEMP/result.json" ]; then cp "$RUNNER_TEMP/result.json" .build/eval-result.json 2>/dev/null || true; fi
+
+      - name: Upload videos and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-evals-${{ github.run_number }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            .build/*/demo.mp4
+            .build/*/demo.draft.mp4
+            .build/*/outputs/
+            .build/*/diagnostics/
+            .build/*/pipeline.log
+            .build/eval-result.json

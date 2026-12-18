@@ -30,7 +30,27 @@ describe('PDG_RESULT', () => {
     const file = path.join(tmp(), 'result.json');
     expect(pdg(['outline', 'no-such-demo'], file)).toBe(1);
     const outcome = JSON.parse(fs.readFileSync(file, 'utf8'));
-    expect(outcome).toEqual({ ok: false, error: expect.stringMatching(/^spec not found: /) });
+    expect(outcome).toEqual({ ok: false, error: expect.stringMatching(/^spec not found: /), code: 'failed', next: null });
+  });
+
+  it('gives a stage that has not run its code and the command to run next', () => {
+    const file = path.join(tmp(), 'result.json');
+    expect(pdg(['render', 'no-such-demo'], file)).toBe(1);
+    const outcome = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect([outcome.code, outcome.next]).toEqual(['missing-input', 'pdg record no-such-demo']);
+  });
+
+  it('a wrong command line ends with the code usage', () => {
+    const file = path.join(tmp(), 'result.json');
+    expect(pdg(['render', 'x', '--no-such-option'], file)).toBe(1);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
+      ok: false,
+      error: "error: unknown option '--no-such-option'",
+      code: 'usage',
+      next: 'pdg help',
+    });
+    expect(pdg(['--version'], file)).toBe(0);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ok: true, result: null });
   });
 
   it('writeResultFile writes only when PDG_RESULT is set', () => {
@@ -48,6 +68,8 @@ describe('PDG_RESULT', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
       ok: false,
       error: 'playwright exited with status 1',
+      code: 'test-failed',
+      next: null,
       result: { diagnostics: { scene: 'dates' } },
     });
   });

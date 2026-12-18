@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Command } from 'commander';
 import { loadConfig } from './config-loader';
@@ -6,6 +7,7 @@ import { renderConfigReference, renderConfigSchema } from './config-docs';
 import { formatMigrate, migrateConfigs } from './config-migrate';
 import { setResult, writeResultFile } from './result-file';
 import { createUiServer } from './ui/server';
+import { capabilities, formatCapabilities } from './capabilities';
 import { runChecks, checkTts, formatChecks, doctorExitCode } from './doctor';
 import { buildDir } from './io';
 import { appendLog } from './pipeline/manifest';
@@ -50,6 +52,7 @@ import { authorProbe, formatProbe } from './stages/author-probe';
 import { authorDemo, formatAuthor, readGoals } from './stages/author';
 import { formatStitch, recordedFileOf, stitchDemo, stitchModeFromFlags } from './stages/stitch';
 import { evalNarration, listFixtures } from './stages/eval-narration';
+import { DEMO_LIST, evalDemos, listEvalDemos, renderDemoEvalReport } from './stages/eval-demos';
 
 const program = new Command();
 program
@@ -362,6 +365,26 @@ evalCommand
       }
     },
   );
+
+evalCommand
+  .command('demos [names...]')
+  .description('record whole demos (default: the ones in evals/demos.txt) with mock speech and report which pass; for CI')
+  .option('--real-speech', 'use the speech server of tts.baseURL instead of the mock')
+  .option('--draft', 'quick draft renders')
+  .option('--report <file>', 'also write the report (markdown) to this file')
+  .action((names: string[], options: { realSpeech?: boolean; draft?: boolean; report?: string }) => {
+    const root = process.cwd();
+    const list = names.length > 0 ? names : listEvalDemos(root);
+    if (list.length === 0) throw new Error(`no demos given and none listed in ${DEMO_LIST}`);
+    const mock = options.realSpeech !== true;
+    const rows = evalDemos(list, { root, mock, draft: options.draft, log: (line) => console.error(`  ${line}`) });
+    const report = renderDemoEvalReport(rows, { date: new Date().toISOString(), mock, draft: options.draft === true });
+    if (options.report !== undefined) fs.writeFileSync(options.report, report);
+    setResult({ demos: rows });
+    console.log(report);
+    const failed = rows.filter((r) => r.state === 'failed');
+    if (failed.length > 0) throw new Error(`${failed.length} of ${rows.length} demos failed: ${failed.map((r) => r.demo).join(', ')}`);
+  });
 
 program
   .command('brief <demo>')
@@ -697,19 +720,32 @@ program
   });
 
 program
+  .command('capabilities')
+  .description('list what pdg can do: commands, options, stages and error codes (--json for an agent)')
+  .option('--json', 'print it as JSON')
+  .action((opts: { json?: boolean }) => {
+    const info = capabilities(program);
+    setResult(info);
+    console.log(opts.json === true ? JSON.stringify(info, null, 2) : formatCapabilities(info));
+  });
+
+program
   .command('doctor')
   .description('check the environment')
-  .action(async () => {
+  .option('--json', 'print the checks as JSON ({ ok, checks: [{ id, name, ok, required, detail }] })')
+  .action(async (opts: { json?: boolean }) => {
     // the settings of pdg.config.json, so that the checks use your browser and speech server
     let config;
     try {
       config = loadConfig();
     } catch (e) {
-      console.log(`! pdg.config.json: ${(e as Error).message.split('\n')[0]} (checking with the defaults)`);
+      if (opts.json !== true) console.log(`! pdg.config.json: ${(e as Error).message.split('\n')[0]} (checking with the defaults)`);
       config = resolveConfig({});
     }
     const checks = [...runChecks(config.browser.channel), await checkTts(config.tts.baseURL)];
-    console.log(formatChecks(checks));
+    const ok = doctorExitCode(checks) === 0;
+    setResult({ ok, checks });
+    console.log(opts.json === true ? JSON.stringify({ ok, checks }, null, 2) : formatChecks(checks));
     process.exitCode = doctorExitCode(checks);
   });
 
@@ -789,10 +825,26 @@ program
     console.log(formatObserveSummary(observeStage(demo)));
   });
 
+// commander throws instead of exiting, so that a wrong command line also reaches PDG_RESULT (code usage)
+const overrideExit = (cmd: Command): void => {
+  cmd.exitOverride();
+  cmd.commands.forEach(overrideExit);
+};
+overrideExit(program);
+
 program
   .parseAsync(process.argv)
   .then(() => writeResultFile(null))
-  .catch((e: Error) => {
+  .catch((e: Error & { code?: string; exitCode?: number }) => {
+    if (typeof e.code === 'string' && e.code.startsWith('commander.')) {
+      // commander has printed the help or the error already
+      if (e.exitCode === 0) {
+        writeResultFile(null);
+        process.exit(0);
+      }
+      writeResultFile(e);
+      process.exit(e.exitCode ?? 1);
+    }
     writeResultFile(e);
     console.error(e.message);
     process.exit(1);

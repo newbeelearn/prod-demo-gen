@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { classifyError } from './error-codes';
 
 export const RESULT_ENV = 'PDG_RESULT';
 
@@ -13,11 +14,13 @@ export function writeResultFile(error: Error | null, env: NodeJS.ProcessEnv = pr
   if (file === undefined || file === '') return;
   // a failed test carries the failure report of the fixture (see PlaywrightFailure)
   const diagnostics = error === null ? undefined : (error as { diagnostics?: unknown }).diagnostics;
+  // a failure carries a stable code and, when there is one, the command to run next (see error-codes.ts)
+  const failed = error === null ? null : { ok: false, error: error.message, ...classifyError(error) };
   const outcome =
-    error === null
+    failed === null
       ? { ok: true, result: current }
       : diagnostics !== undefined && diagnostics !== null
-        ? { ok: false, error: error.message, result: { diagnostics } }
-        : { ok: false, error: error.message };
+        ? { ...failed, result: { diagnostics } }
+        : failed;
   fs.writeFileSync(file, JSON.stringify(outcome, null, 2) + '\n');
 }
