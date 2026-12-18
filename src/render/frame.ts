@@ -39,13 +39,21 @@ const BARS = {
 
 const even = (v: number): number => 2 * Math.round(v / 2);
 
-export function frameLayout(frame: FrameSettings, width: number, height: number): FrameLayout {
-  const bar = frame.style === 'browser' ? Math.min(48, Math.max(28, Math.round(height * 0.045))) : 0;
+// `page` is the size of the recorded page when it differs from the picture (another shape); the window keeps its shape.
+export function frameLayout(
+  frame: FrameSettings,
+  width: number,
+  height: number,
+  page: { width: number; height: number } = { width, height },
+): FrameLayout {
+  const bar = frame.style === 'browser' ? Math.min(48, Math.max(28, Math.round(Math.min(width, height) * 0.045))) : 0;
   const p = frame.padding;
-  const s = Math.min((width - 2 * p) / width, (height - 2 * p - bar) / height);
-  if (!(s > 0.2)) throw new Error(`frame.padding ${p} leaves no room for the page in a ${width}x${height} video`);
-  const cw = even(width * s);
-  const ch = even(height * s);
+  const s = Math.min((width - 2 * p) / page.width, (height - 2 * p - bar) / page.height);
+  if (!(s * Math.max(page.width / width, page.height / height) > 0.2)) {
+    throw new Error(`frame.padding ${p} leaves no room for the page in a ${width}x${height} video`);
+  }
+  const cw = even(page.width * s);
+  const ch = even(page.height * s);
   const x = Math.round((width - cw) / 2);
   const y = Math.round((height - ch - bar) / 2);
   return { width, height, window: { x, y, width: cw, height: ch + bar }, bar, content: { x, y: y + bar, width: cw, height: ch } };

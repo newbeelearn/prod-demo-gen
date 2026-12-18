@@ -8,6 +8,8 @@ import { TimelineFileSchema, type Config } from '../schemas/index';
 export interface CaptionsOptions {
   root?: string;
   config?: Config;
+  // the folder of a format recorded on its own (its timeline.json); the demo's build folder by default
+  takeDir?: string;
 }
 
 export interface CaptionsResult {
@@ -17,7 +19,7 @@ export interface CaptionsResult {
 
 export function captionsStage(demo: string, opts: CaptionsOptions = {}): CaptionsResult {
   const root = opts.root ?? process.cwd();
-  const dir = buildDir(demo, root);
+  const dir = opts.takeDir ?? buildDir(demo, root);
   const timelinePath = path.join(dir, 'timeline.json');
   if (!fs.existsSync(timelinePath)) {
     throw new Error(`${timelinePath} not found; run "pdg record ${demo}" first`);

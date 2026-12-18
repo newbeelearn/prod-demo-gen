@@ -4,7 +4,7 @@ import type { ToolDefinition } from './llm';
 // so the chat (phase 2, step 3) uses exactly these names and parameters.
 
 const scene = { type: 'string', description: 'the scene id, as listed in the demo (kebab-case)' };
-const STAGES = ['collect', 'synthesize', 'record', 'captions', 'audio', 'render'];
+const STAGES = ['collect', 'synthesize', 'record', 'captions', 'audio', 'render', 'outputs'];
 
 function tool(name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolDefinition {
   return { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } };

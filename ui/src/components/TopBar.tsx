@@ -5,7 +5,7 @@ import { selectDemo, setUiOption, setView, showError, startJob, toggleLog, useAp
 import { ChevronDownIcon, GearIcon, MoonIcon, PlayIcon, SunIcon } from './Icons';
 import { useDismiss } from './useDismiss';
 
-const STAGES = ['collect', 'synthesize', 'record', 'captions', 'audio', 'render'];
+const STAGES = ['collect', 'synthesize', 'record', 'captions', 'audio', 'render', 'outputs'];
 const STATE_LABEL = { done: 'up to date', stale: 'out of date', 'not-run': 'not run' } as const;
 
 // The stages of `pdg run` and whether each is up to date; a stage that is not runs the pipeline up to it.

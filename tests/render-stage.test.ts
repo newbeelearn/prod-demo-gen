@@ -98,3 +98,29 @@ describe('renderStage', () => {
     expect(fs.existsSync(path.join(dir, 'demo.draft.partial.mp4'))).toBe(false);
   });
 });
+
+describe('renderStage of another shape', () => {
+  const format = (over: Record<string, unknown>) => resolveConfig({ outputs: { formats: [{ name: 'vertical', ...over }] } }).outputs.formats[0];
+
+  it('crops the shape out of the recording, scales it and keeps the captions to its width', () => {
+    const result = renderStage('demo-a', { root: makeRoot(6000, SRT), config, dryRun: true, format: format({}) });
+    expect(path.relative(path.dirname(path.dirname(result.file)), result.file)).toBe(path.join('outputs', 'vertical.mp4'));
+    expect(result.command).toContain('-i ../video.webm -i ../narration.wav');
+    expect(result.command).toContain('crop=450:800,scale=720:1280:flags=lanczos,subtitles=../captions.srt:original_size=720x1280');
+    expect(result.command).toContain('FontSize=8,');
+    expect(result.command).toContain('vertical.partial.mp4');
+  });
+
+  it('puts the whole page on black for fit pad without a frame', () => {
+    const result = renderStage('demo-a', { root: makeRoot(6000, SRT), config, dryRun: true, format: format({ name: 'square', aspect: '1:1', fit: 'pad' }) });
+    expect(result.command).toContain('color=c=black:s=1280x1280');
+    expect(result.command).toContain('[canvas][page]overlay=x=0:y=240:shortest=1,subtitles=');
+    expect(result.command).not.toContain('-loop');
+  });
+
+  it('asks for the outputs stage when a format recorded again has no recording yet', () => {
+    expect(() => renderStage('demo-a', { root: makeRoot(6000, SRT), config, dryRun: true, format: format({ mode: 'record' }) })).toThrow(
+      /takes\/vertical\/video\.webm not found; run "pdg outputs demo-a"/,
+    );
+  });
+});

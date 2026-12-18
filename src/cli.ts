@@ -20,6 +20,7 @@ import { collectStage, formatCollectSummary } from './stages/collect';
 import { formatLint, lintDemo } from './stages/lint';
 import { previewStage } from './stages/preview';
 import { findOverruns, formatRecordSummary, recordStage } from './stages/record';
+import { outputsStage } from './stages/outputs';
 import { renderStage } from './stages/render';
 import { formatSynthesizeTable, synthesizeStage } from './stages/synthesize';
 import { formatStatus, statusStage } from './stages/status';
@@ -225,6 +226,19 @@ program
     for (const warning of result.warnings) console.warn(`warning: ${warning}`);
     if (result.ran) console.log(`${demo}: rendered ${result.file} (${result.totalMs} ms)`);
     else console.log(result.command);
+  });
+
+program
+  .command('outputs <demo>')
+  .description('make the other shapes, the GIF, the poster and the review sheet that the outputs and review settings ask for')
+  .option('--draft', 'make them from demo.draft.mp4 (the shapes as quick drafts too)')
+  .option('--headed', 'show the browser while a format is recorded again')
+  .action(async (demo: string, options: { draft?: boolean; headed?: boolean }) => {
+    const result = await outputsStage(demo, { draft: options.draft, headed: options.headed, log: (line) => console.log(line) });
+    setResult({ outputs: result });
+    for (const warning of result.warnings) console.warn(`warning: ${warning}`);
+    if (result.items.length === 0) console.log(`${demo}: no outputs asked for (see outputs and review in the settings)`);
+    for (const item of result.items) console.log(`  ${item.kind.padEnd(7)} ${path.join(buildDir(demo), item.file)}`);
   });
 
 program

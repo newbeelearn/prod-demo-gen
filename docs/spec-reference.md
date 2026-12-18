@@ -50,6 +50,8 @@ await demo.scene('options-only', null, { padMs: 300 });                  // sile
 | `demo.end()` | Ends the last scene. Optional: the last scene also ends when the test ends. |
 | `demo.focus(locator, { pause?, zoom? })` | While recording: scrolls the element into view, and the camera moves to it and stays for `pause` ms (default 1500; the recording waits that long). The zoom is as large as `camera.focusZoom` allows while the whole element fits, or `zoom`. Works whether `camera.auto` is on or off. Does nothing in normal and collect runs. Example: `await demo.focus(page.getByText('3 results'), { pause: 2000 });` |
 
+While a format of `outputs.formats` with `mode: "record"` is recorded, `process.env.PDG_OUTPUT` holds its name (empty for the main video), so the spec can take another step for a phone layout (see `docs/outputs.md`).
+
 While recording, a small script in the page notes every click, typing and select (and draws a ring where a click lands, `camera.ripple`). It starts with every page that is opened with `page.goto` or by the app; a page filled with `page.setContent` is not seen.
 
 ## How pacing works

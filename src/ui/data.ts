@@ -16,6 +16,7 @@ import { SCENE_ID_PATTERN } from '../schemas/index';
 import { maskSecrets } from '../stages/config-show';
 import { previewData } from '../stages/preview';
 import { statusStage } from '../stages/status';
+import { readOutputs, type OutputsFile } from '../stages/outputs';
 import type { StageStatus } from '../pipeline/orchestrator';
 import { specFile } from '../project';
 import { HttpError } from './http';
@@ -147,4 +148,9 @@ export function previewOf(root: string, demo: string): PreviewData | null {
   assertDemo(root, demo);
   if (!fs.existsSync(path.join(buildDir(demo, root), 'narration.json'))) return null;
   return previewData(demo, { root });
+}
+
+export function outputsOf(root: string, demo: string): OutputsFile | null {
+  assertDemo(root, demo);
+  return readOutputs(demo, root);
 }

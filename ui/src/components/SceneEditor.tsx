@@ -3,6 +3,7 @@ import { api, type DemoDetail, type OutlineItem, type PreviewData, type SceneEnt
 import { pickScene, sceneChange, seconds, stepKind, stepsByScene } from '../lib/format';
 import { openAddScenes, selectScene, setDetail, setView, showError, showInfo, startJob, useApp } from '../store';
 import { ChevronRightIcon, PlayIcon, SparkleIcon } from './Icons';
+import { OutputsCard } from './OutputsCard';
 
 interface Draft {
   id: string;
@@ -471,6 +472,7 @@ export function SceneEditor() {
           before={index === 0 ? before : []}
         />
       )}
+      <OutputsCard demo={detail.name} locked={locked} />
     </main>
   );
 }

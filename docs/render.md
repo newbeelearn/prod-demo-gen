@@ -11,6 +11,7 @@ node bin/pdg.js audio <demo>
 node bin/pdg.js render <demo>            # final: .build/<demo>/demo.mp4
 node bin/pdg.js render <demo> --draft    # quick 640 px preview: demo.draft.mp4
 node bin/pdg.js render <demo> --dry-run  # print the ffmpeg command only
+node bin/pdg.js outputs <demo>           # other shapes, GIF, poster, review sheet (docs/outputs.md)
 ```
 
 - `audio` builds `narration.wav` (24 kHz mono): silence plus each clip at `narrationStartMs + syncOffsetMs`, sample-exact. If you re-synthesize after recording it stops and asks you to record again.

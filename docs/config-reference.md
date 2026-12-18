@@ -35,6 +35,18 @@ Editors check and complete both files with `pdg.config.schema.json` (generated b
 | `frame.background` | (none) | background instead of the preset's: one CSS colour, or two separated by a comma for a gradient |
 | `frame.bar` | (none) | light or dark address bar instead of the preset's |
 | `frame.url` | (none) | address shown in the bar; empty hides it; without it the address of the recorded page is shown |
+| `outputs.formats` | `[]` | more videos of the demo in other shapes, each { name, aspect, mode, fit, width, viewport, mobile }: aspect like 9:16, 1:1 or 4:5; mode reframe (cut from the recording, the default) or record (the spec is recorded again in a window of that shape, for the page's own layout); see docs/outputs.md |
+| `outputs.gif.enabled` | `false` | also make demo.gif, a short silent loop of the video (for a README or a chat) |
+| `outputs.gif.width` | `640` | width of the GIF in px |
+| `outputs.gif.fps` | `12` | frames per second of the GIF |
+| `outputs.gif.maxSeconds` | `20` | the GIF stops after this many seconds |
+| `outputs.gif.scene` | (none) | make the GIF of this scene only (from its start) |
+| `outputs.poster.enabled` | `false` | also make poster.png, one picture of the video (for a thumbnail or a link preview) |
+| `outputs.poster.scene` | (none) | take the poster from the end of this scene; without it, from the end of the last scene with an action |
+| `outputs.poster.atMs` | (none) | take the poster at this time of the video, in ms (wins over scene) |
+| `review.sheet` | `false` | make a review sheet: one picture per scene next to its narration, to check them all at a glance |
+| `review.vision` | `false` | ask the vision model (ai.vision) whether each picture fits its narration; a mismatch is a warning, never an error |
+| `review.imageWidth` | `640` | width in px of the pictures of the review sheet (and of the ones sent to the vision model) |
 | `syncOffsetMs` | `0` | how far the video lags the timeline, in ms; measure it with "pdg calibrate" |
 | `captions.fontName` | `'Arial'` | font of the burned-in captions |
 | `captions.fontSize` | `24` | caption font size in px at the video size |

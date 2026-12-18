@@ -119,6 +119,15 @@ describe('chat tools on the server', () => {
     expect((await run('pipeline_status', {})).split('\n')[0]).toBe('collect    not run  never run');
     expect(chatSystemPrompt(root, 'demo-a', resolveConfig({}))).toContain('Pipeline: collect not run, synthesize not run');
     expect(chatSystemPrompt(root, 'demo-a', resolveConfig({}))).toContain('offer reauthor_scene for that scene');
+    expect(chatSystemPrompt(root, 'demo-a', resolveConfig({}))).not.toContain('may not fit');
+    const out = path.join(root, '.build', 'demo-a', 'outputs');
+    fs.mkdirSync(out, { recursive: true });
+    const review = [
+      { scene: 'intro', atMs: 1000, image: 'outputs/review/intro.jpg', narration: 'Open the app.', verdict: { fits: false, problem: 'the app is not open' }, key: 'k' },
+    ];
+    fs.writeFileSync(path.join(out, 'outputs.json'), JSON.stringify({ version: 1, from: 'demo.mp4', items: [], review, warnings: [] }));
+    expect(chatSystemPrompt(root, 'demo-a', resolveConfig({}))).toContain('may not fit their narration (a guess of the vision model; the user decides):\n- intro: the app is not open');
+    fs.rmSync(out, { recursive: true, force: true });
   });
 
   it('checks the arguments of a call', () => {

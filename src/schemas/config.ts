@@ -53,6 +53,54 @@ const FrameSchema = z.object({
   url: z.string().optional(),
 });
 
+const ASPECT_PATTERN = /^[1-9][0-9]?:[1-9][0-9]?$/;
+const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+// One more video of the demo in another shape: the recording cut to the shape (reframe) or the spec
+// recorded again in a window of that shape (record), which shows the page's own layout for that size.
+const FormatSchema = z
+  .object({
+    name: z.string().regex(NAME_PATTERN, 'a format name is kebab-case, like vertical or square-feed'),
+    aspect: z.string().regex(ASPECT_PATTERN, 'aspect is width:height, like 9:16').default('9:16'),
+    mode: z.enum(['reframe', 'record']).default('reframe'),
+    fit: z.enum(['crop', 'pad']).default('crop'),
+    width: z.number().int().min(160).max(3840).optional(),
+    viewport: z
+      .object({ width: z.number().int().min(200).max(3840), height: z.number().int().min(200).max(3840) })
+      .optional(),
+    mobile: z.boolean().default(false),
+  })
+  .refine((f) => f.name !== 'demo', { message: 'a format cannot be called "demo"', path: ['name'] });
+
+const OutputsSchema = z.object({
+  formats: z
+    .array(FormatSchema)
+    .default([])
+    .refine((list) => new Set(list.map((f) => f.name)).size === list.length, 'two formats have the same name'),
+  gif: z
+    .object({
+      enabled: z.boolean().default(false),
+      width: z.number().int().min(120).max(1920).default(640),
+      fps: z.number().int().min(1).max(30).default(12),
+      maxSeconds: z.number().positive().default(20),
+      scene: z.string().regex(NAME_PATTERN).optional(),
+    })
+    .prefault({}),
+  poster: z
+    .object({
+      enabled: z.boolean().default(false),
+      scene: z.string().regex(NAME_PATTERN).optional(),
+      atMs: z.number().int().min(0).optional(),
+    })
+    .prefault({}),
+});
+
+const ReviewSchema = z.object({
+  sheet: z.boolean().default(false),
+  vision: z.boolean().default(false),
+  imageWidth: z.number().int().min(160).max(1920).default(640),
+});
+
 const CaptionsSchema = z.object({
   fontName: z.string().default('Arial'),
   fontSize: z.number().int().positive().default(24),
@@ -168,6 +216,8 @@ export const ConfigSchema = z.object({
   browser: BrowserSchema.prefault({}),
   camera: CameraSchema.prefault({}),
   frame: FrameSchema.prefault({}),
+  outputs: OutputsSchema.prefault({}),
+  review: ReviewSchema.prefault({}),
   syncOffsetMs: z.number().int().default(0),
   captions: CaptionsSchema.prefault({}),
   audio: AudioSchema.prefault({}),
@@ -177,6 +227,7 @@ export const ConfigSchema = z.object({
 });
 
 export type Config = z.output<typeof ConfigSchema>;
+export type OutputFormat = z.output<typeof FormatSchema>;
 export type ConfigInput = z.input<typeof ConfigSchema>;
 
 export function defineConfig(config: ConfigInput): ConfigInput {

@@ -311,3 +311,15 @@ input[type='checkbox'] { width: auto; margin: 0; }
 .toast.info { border-color: var(--ok-line); color: var(--ok); }
 .toast span { flex: 1; overflow-wrap: anywhere; }
 .drawer-open .toast, .drawer-open .save-bar { bottom: 320px; }
+
+/* outputs: other shapes, GIF, poster, review sheet */
+.outputs { display: flex; flex-direction: column; gap: 12px; }
+.outputs-editor { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.format-row { align-items: flex-end; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.output-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.review-sheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.review-sheet figure { margin: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.review-sheet img { display: block; width: 100%; }
+.review-sheet figcaption { padding: 8px 10px; font-size: 12px; color: var(--text-2); }
+.review-sheet figcaption p { margin: 6px 0 0; }
+.review-sheet .problem { color: var(--warn); }

@@ -34,7 +34,9 @@ interface CurrentScene {
 export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock): DemoHandle {
   const collector = new SceneCollector(run.demo);
   const builder = new TimelineBuilder();
-  const videoFile = path.join(run.outDir, TAKE_VIDEO);
+  // the narration and its audio are the demo's; a format recorded on its own writes its take to its folder
+  const takeDir = run.take?.dir ?? run.outDir;
+  const videoFile = path.join(takeDir, TAKE_VIDEO);
   const size = { width: run.config.video.width, height: run.config.video.height };
   let durations: DurationsFile | null = null;
   let t0 = 0;
@@ -70,7 +72,7 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
             'the video would show gray margins. Remove test.use({ viewport: ... }) from the spec and set video.width and video.height in the config instead',
         );
       }
-      fs.mkdirSync(run.outDir, { recursive: true });
+      fs.mkdirSync(takeDir, { recursive: true });
       const durationsPath = path.join(run.outDir, 'durations.json');
       durations = fs.existsSync(durationsPath) ? readJson(durationsPath, DurationsFileSchema) : null;
       fs.rmSync(videoFile, { force: true });
@@ -191,7 +193,7 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
             'the video would show gray margins (a Playwright trace in record mode is a known cause: keep trace: false)',
         );
       }
-      writeJson(path.join(run.outDir, TAKE_TIMELINE), TimelineFileSchema, builder.toFile(run.demo, 'video.webm', size, { actions, pageUrl }));
+      writeJson(path.join(takeDir, TAKE_TIMELINE), TimelineFileSchema, builder.toFile(run.demo, 'video.webm', size, { actions, pageUrl }));
     },
   };
 }

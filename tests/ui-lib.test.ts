@@ -13,6 +13,7 @@ import {
   type SchemaNode,
   type SettingField,
 } from '../ui/src/lib/settings';
+import { choiceProblems, choicesOf, newFormat, outputLabel, withChoices } from '../ui/src/lib/outputs';
 
 const fields = settingFields(JSON.parse(renderConfigSchema()) as SchemaNode);
 const field = (path: string): SettingField => fields.find((f) => f.path === path) as SettingField;
@@ -142,5 +143,66 @@ describe('chat helpers', () => {
     expect(() => parseChatExport('{')).toThrow('the file is not JSON');
     expect(() => parseChatExport('{"format":"other"}')).toThrow('not a pdg chat export');
     expect(() => parseChatExport(JSON.stringify({ ...file, messages: [{ role: 'system', content: 'x' }] }))).toThrow('damaged');
+  });
+});
+
+describe('outputs editor', () => {
+  const effective = {
+    outputs: {
+      formats: [
+        { name: 'vertical', aspect: '9:16', mode: 'reframe', fit: 'crop', mobile: false },
+        { name: 'phone', aspect: '9:16', mode: 'record', fit: 'crop', viewport: { width: 390, height: 844 }, mobile: true },
+      ],
+      gif: { enabled: true, width: 640 },
+      poster: { enabled: false },
+    },
+    review: { sheet: true, vision: false },
+  };
+
+  it('reads the choices from the effective settings', () => {
+    const c = choicesOf(effective);
+    expect(c.formats[1]).toEqual({ name: 'phone', aspect: '9:16', mode: 'record', fit: 'crop', viewportWidth: '390', viewportHeight: '844', mobile: true });
+    expect([c.gif, c.poster, c.sheet, c.vision]).toEqual([true, false, true, false]);
+    expect(choicesOf({})).toEqual({ formats: [], gif: false, poster: false, sheet: false, vision: false });
+  });
+
+  it('names a new shape after the free name', () => {
+    const c = choicesOf(effective);
+    expect(newFormat(c.formats).name).toBe('vertical-2');
+    expect(newFormat(c.formats, '1:1').name).toBe('square');
+  });
+
+  it('finds the problems before saving', () => {
+    const c = choicesOf(effective);
+    expect(choiceProblems(c)).toEqual([]);
+    const bad = { ...c, vision: true, sheet: false, formats: [...c.formats, { ...c.formats[0] }, { ...c.formats[1], name: 'Demo', viewportWidth: '100' }] };
+    expect(choiceProblems(bad)).toEqual([
+      'format "vertical": two formats have this name',
+      'format "Demo": the name must be kebab-case, like vertical or square-feed',
+      'format "Demo": the window needs a width and a height from 200 to 3840 px (or neither)',
+      'the vision check needs the review sheet',
+    ]);
+  });
+
+  it('writes the choices into the demo settings and keeps the others', () => {
+    const c = choicesOf(effective);
+    const out = withChoices({ padMs: 650, outputs: { gif: { width: 480 } }, review: { imageWidth: 320 } }, { ...c, poster: true, vision: true });
+    expect(out).toEqual({
+      padMs: 650,
+      outputs: {
+        formats: [
+          { name: 'vertical', aspect: '9:16', mode: 'reframe', fit: 'crop' },
+          { name: 'phone', aspect: '9:16', mode: 'record', viewport: { width: 390, height: 844 }, mobile: true },
+        ],
+        gif: { width: 480, enabled: true },
+        poster: { enabled: true },
+      },
+      review: { imageWidth: 320, sheet: true, vision: true },
+    });
+  });
+
+  it('labels the made outputs', () => {
+    expect(outputLabel({ kind: 'format', name: 'phone', aspect: '9:16', mode: 'record' })).toBe('phone (9:16, recorded in this shape)');
+    expect(outputLabel({ kind: 'poster', name: 'poster' })).toBe('Poster');
   });
 });

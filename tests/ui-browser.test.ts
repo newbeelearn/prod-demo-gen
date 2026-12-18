@@ -111,7 +111,7 @@ describe.skipIf(!built)('the web interface', () => {
 
   it('shows which pipeline stages are out of date', async () => {
     const pipeline = page.getByRole('list', { name: 'Pipeline' });
-    await expect.poll(() => pipeline.locator('li').count(), { timeout: 10000 }).toBe(6);
+    await expect.poll(() => pipeline.locator('li').count(), { timeout: 10000 }).toBe(7);
     expect(await pipeline.getByRole('button', { name: 'Run up to collect' }).getAttribute('title')).toContain('collect: not run (never run)');
     expect(await page.getByRole('button', { name: 'Run up to synthesize' }).count()).toBe(1);
   });
@@ -235,6 +235,50 @@ describe.skipIf(!built)('the web interface', () => {
     await expect
       .poll(() => fs.readFileSync(path.join(root, 'demos', 'demo-a', 'demo-a.spec.ts'), 'utf8'), { timeout: 10000 })
       .toMatch(/await demo\.scene\('intro', .*zoom: false \}\);/);
+  }, 60000);
+
+  it('lists the outputs with the review sheet, and saves the choice of outputs into the demo config', async () => {
+    const out = path.join(root, '.build', 'demo-a', 'outputs');
+    fs.mkdirSync(path.join(out, 'review'), { recursive: true });
+    fs.copyFileSync(path.join(process.cwd(), 'fixtures', 'media', 'sample-20s.webm'), path.join(out, 'vertical.mp4'));
+    fs.writeFileSync(path.join(out, 'review', 'intro.jpg'), '');
+    fs.writeFileSync(
+      path.join(out, 'outputs.json'),
+      JSON.stringify({
+        version: 1,
+        from: 'demo.mp4',
+        items: [
+          { kind: 'format', name: 'vertical', file: 'outputs/vertical.mp4', key: 'k', aspect: '9:16', mode: 'reframe' },
+          { kind: 'review', name: 'review', file: 'outputs/review.html', key: 'k' },
+        ],
+        review: [{ scene: 'intro', atMs: 1200, image: 'outputs/review/intro.jpg', narration: 'Open the app.', verdict: { fits: false, problem: 'the app is not open' }, key: 'k' }],
+        warnings: ['review: scene "intro": the app is not open'],
+      }),
+    );
+    await page.reload();
+    const card = page.getByRole('region', { name: 'Outputs' });
+    await expect.poll(() => card.getByRole('list', { name: 'Made outputs' }).textContent(), { timeout: 10000 }).toContain('vertical (9:16, cut from the recording)');
+    expect(await card.getByRole('link', { name: /vertical/ }).getAttribute('href')).toBe('/api/demos/demo-a/files/outputs/vertical.mp4');
+    expect(await card.getByRole('group', { name: 'Review sheet' }).textContent()).toContain('the app is not open');
+    expect(await card.getByRole('list', { name: 'Output warnings' }).textContent()).toContain('scene "intro"');
+
+    await card.getByRole('button', { name: 'Choose outputs' }).click();
+    const editor = card.getByRole('group', { name: 'Choose outputs' });
+    await editor.getByRole('button', { name: 'Add a shape' }).click();
+    const row = editor.locator('.format-row').first();
+    await row.getByLabel('Shape', { exact: true }).selectOption('1:1');
+    await row.getByLabel('Name', { exact: true }).fill('demo');
+    expect(await editor.getByRole('list', { name: 'Problems' }).textContent()).toContain('taken by the main video');
+    await row.getByLabel('Name', { exact: true }).fill('square');
+    await row.getByLabel('How', { exact: true }).selectOption('record');
+    await editor.getByLabel('Phone (touch, mobile layout)').check();
+    await editor.getByLabel('GIF').check();
+    await editor.getByRole('button', { name: 'Save' }).click();
+    const file = path.join(root, 'demos', 'demo-a', 'demo.config.json');
+    await expect
+      .poll(() => JSON.parse(fs.readFileSync(file, 'utf8')).outputs, { timeout: 10000 })
+      .toEqual({ formats: [{ name: 'square', aspect: '1:1', mode: 'record', mobile: true }], gif: { enabled: true }, poster: { enabled: false } });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).padMs).toBe(650);
   }, 60000);
 });
 
