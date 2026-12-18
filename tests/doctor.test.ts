@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { formatChecks, doctorExitCode, type Check } from '../src/doctor';
 
-const good: Check = { name: 'a', ok: true, detail: 'x', required: true };
-const badRequired: Check = { name: 'b', ok: false, detail: 'x', required: true };
-const badOptional: Check = { name: 'c', ok: false, detail: 'x', required: false };
+const good: Check = { id: 'a', name: 'a', ok: true, detail: 'x', required: true };
+const badRequired: Check = { id: 'b', name: 'b', ok: false, detail: 'x', required: true };
+const badOptional: Check = { id: 'c', name: 'c', ok: false, detail: 'x', required: false };
 
 describe('doctor helpers', () => {
   it('formats ok, failed-required and failed-optional checks', () => {

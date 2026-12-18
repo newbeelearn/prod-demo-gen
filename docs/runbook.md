@@ -27,6 +27,8 @@ node bin/pdg.js doctor         # all required lines must show a check mark; the 
 | Check the language model | `node bin/pdg.js llm-check [--role narration\|implementer]` (latency, tokens per second, JSON mode, thinking) |
 | Change one scene marker | `node bin/pdg.js scene <demo> <id> --narration "..."` (see `docs/spec-tools.md`) |
 | Convert old `.ts` config files | `node bin/pdg.js config-migrate` |
+| Check the machine as JSON, list every command | `node bin/pdg.js doctor --json`, `node bin/pdg.js capabilities --json` |
+| Record the eval demos (as CI does) | `node bin/pdg.js eval demos` (the demos of `evals/demos.txt`; see `docs/agents.md`) |
 | Vertical or square video, GIF, poster, review sheet | `outputs` and `review` in `demos/<demo>/demo.config.json` (or **Choose outputs** in `pdg ui`), then `pdg run <demo>`; `pdg outputs <demo>` makes only them (see `docs/outputs.md`) |
 | Zoom in on the actions, put the page in a browser window | `{ "camera": { "auto": true }, "frame": { "style": "browser" } }` in `demos/<demo>/demo.config.json`, then `pdg run <demo>` (see `docs/render.md`) |
 | Install the browser | `node bin/pdg.js setup` (`--with-deps` on Linux also installs the system libraries); not needed when Google Chrome or Microsoft Edge is installed |
@@ -39,7 +41,7 @@ Everything in `.build/` can be deleted; `run` recreates it.
 
 ## Results for other programs
 
-When the environment variable `PDG_RESULT` holds a file path, a command writes its result to that file as JSON when it ends: `{ "ok": true, "result": ... }`, or `{ "ok": false, "error": "<message>" }` when it failed. When the test of a demo failed, the failure report comes too: `{ "ok": false, "error": ..., "result": { "diagnostics": { "mode", "scene", "line", "statement", "reason", "locator", "blockedBy", "url", "title", "screenshot", "snapshot" } } }` (the two files are relative to `.build/<demo>/`). The text output does not change. The result is the data that the command prints: for example the scene rows of `narrate`, the stage rows of `run` and the issues of `lint`. Commands that do not set a result write `"result": null`.
+When the environment variable `PDG_RESULT` holds a file path, a command writes its result to that file as JSON when it ends: `{ "ok": true, "result": ... }`, or `{ "ok": false, "error": "<message>", "code": "<code>", "next": "<command>" or null }` when it failed (the codes are in `docs/agents.md`). When the test of a demo failed, the failure report comes too: `{ "ok": false, "error": ..., "result": { "diagnostics": { "mode", "scene", "line", "statement", "reason", "locator", "blockedBy", "url", "title", "screenshot", "snapshot" } } }` (the two files are relative to `.build/<demo>/`). The text output does not change. The result is the data that the command prints: for example the scene rows of `narrate`, the stage rows of `run` and the issues of `lint`. Commands that do not set a result write `"result": null`.
 
 ```
 PDG_RESULT=/tmp/result.json node bin/pdg.js lint my-demo

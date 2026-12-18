@@ -34,6 +34,7 @@ node bin/pdg.js run my-demo
 - `docs/writing-demos.md`: turning a codegen test into a demo
 - `docs/kokoro-setup.md` (one speech server you can run yourself), `docs/sync.md`, `docs/captions.md`, `docs/render.md` (also the camera that zooms in on actions, and the browser frame)
 - `docs/outputs.md`: vertical and square videos (cut from the recording or recorded again), GIF, poster, and the review sheet with its vision check
+- `docs/agents.md`: the skill for coding agents (`.claude/skills/pdg-demo/SKILL.md`), error codes, `doctor --json`, `capabilities`, and the demo evals with their workflow
 - `docs/runbook.md`: commands, files, troubleshooting, pre-publish checklist
 - `docs/security.md`: secrets and personal data
 - `docs/ui.md`: the local web interface (`pdg ui`) and its API
