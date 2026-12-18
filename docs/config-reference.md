@@ -20,6 +20,21 @@ Editors check and complete both files with `pdg.config.schema.json` (generated b
 | `video.height` | `800` | video height and browser viewport height, in px |
 | `video.fps` | `30` | frames per second of the recording and of the final video |
 | `browser.channel` | `'auto'` | browser for recording, authoring and codegen: auto (Playwright Chromium, else installed Google Chrome, else Microsoft Edge), chromium, chrome or msedge |
+| `camera.auto` | `false` | zoom in on every click, typing and select of the recording; off by default, turn it on in demo.config.json (or pdg.config.json); a scene opts out with { zoom: false }; demo.focus() zooms either way |
+| `camera.zoom` | `1.5` | how far the automatic zoom goes in (1 = no zoom) |
+| `camera.focusZoom` | `2.2` | the largest zoom of a demo.focus() shot; the element always fits on screen |
+| `camera.transitionMs` | `500` | how long the camera takes to move, in ms; it starts before the action so that it arrives with it |
+| `camera.holdMs` | `1500` | how long the camera stays after the last action before it goes back to the whole page, in ms |
+| `camera.ripple` | `true` | draw a ring where each click lands while recording |
+| `camera.rippleColor` | `'#3b82f6'` | colour of the click ring (CSS colour) |
+| `frame.style` | `'none'` | none (the page fills the video), browser (a window with an address bar) or plain (a window without a bar), on a background |
+| `frame.preset` | `'snow'` | colours of the background and the bar: snow, ink, ocean or sunset |
+| `frame.padding` | `48` | space around the window, in px at the video size |
+| `frame.radius` | `14` | corner radius of the window, in px |
+| `frame.shadow` | `true` | a soft shadow under the window |
+| `frame.background` | (none) | background instead of the preset's: one CSS colour, or two separated by a comma for a gradient |
+| `frame.bar` | (none) | light or dark address bar instead of the preset's |
+| `frame.url` | (none) | address shown in the bar; empty hides it; without it the address of the recorded page is shown |
 | `syncOffsetMs` | `0` | how far the video lags the timeline, in ms; measure it with "pdg calibrate" |
 | `captions.fontName` | `'Arial'` | font of the burned-in captions |
 | `captions.fontSize` | `24` | caption font size in px at the video size |

@@ -27,6 +27,7 @@ node bin/pdg.js doctor         # all required lines must show a check mark; the 
 | Check the language model | `node bin/pdg.js llm-check [--role narration\|implementer]` (latency, tokens per second, JSON mode, thinking) |
 | Change one scene marker | `node bin/pdg.js scene <demo> <id> --narration "..."` (see `docs/spec-tools.md`) |
 | Convert old `.ts` config files | `node bin/pdg.js config-migrate` |
+| Zoom in on the actions, put the page in a browser window | `{ "camera": { "auto": true }, "frame": { "style": "browser" } }` in `demos/<demo>/demo.config.json`, then `pdg run <demo>` (see `docs/render.md`) |
 | Install the browser | `node bin/pdg.js setup` (`--with-deps` on Linux also installs the system libraries); not needed when Google Chrome or Microsoft Edge is installed |
 | Local web interface | `node bin/pdg.js ui`, open `http://127.0.0.1:4321/` (see `docs/ui.md`) |
 

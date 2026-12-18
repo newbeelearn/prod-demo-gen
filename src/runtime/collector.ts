@@ -49,6 +49,9 @@ export class SceneCollector {
         throw new Error(`demo.scene "${id}": ${key} must be a non-negative integer`);
       }
     }
+    if (opts.zoom !== undefined && typeof opts.zoom !== 'boolean') {
+      throw new Error(`demo.scene "${id}": zoom must be true or false`);
+    }
     normalizeAi(id, opts.ai);
     this.scenes.push({
       id,

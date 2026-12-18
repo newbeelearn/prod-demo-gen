@@ -12,6 +12,7 @@ export interface SceneFields {
   padMs?: number;
   offsetMs?: number;
   ai?: string;
+  zoom?: boolean;
 }
 
 export interface SceneChange {
@@ -23,6 +24,8 @@ export interface SceneChange {
   padMs?: number | null;
   offsetMs?: number | null;
   ai?: string | null;
+  // false: no automatic zoom in this scene; null: remove the option (zoom as the settings say)
+  zoom?: boolean | null;
 }
 
 export interface SceneEditResult {
@@ -62,6 +65,9 @@ export function sceneFields(statement: AstNode, id: string): SceneFields {
       const value = plainString(prop.value);
       if (value === null) throw byHand(`option ${key} is not a plain string`);
       fields[key as (typeof STRING_OPTIONS)[number]] = value;
+    } else if (key === 'zoom') {
+      if (prop.value.type !== 'BooleanLiteral') throw byHand('option zoom is not true or false');
+      fields.zoom = prop.value.value as boolean;
     } else if ((NUMBER_OPTIONS as readonly string[]).includes(key ?? '')) {
       if (prop.value.type !== 'NumericLiteral') throw byHand(`option ${key} is not a plain number`);
       fields[key as (typeof NUMBER_OPTIONS)[number]] = prop.value.value as number;
@@ -113,6 +119,11 @@ export function updateScene(file: string, id: string, change: SceneChange, opts:
     if (value === null) delete next[key];
     else if (!Number.isInteger(value) || value < 0) throw new Error(`scene "${id}": ${key} must be a whole number of 0 or more`);
     else next[key] = value;
+  }
+
+  if (change.zoom !== undefined) {
+    if (change.zoom === null) delete next.zoom;
+    else next.zoom = change.zoom;
   }
 
   const text = markerStatement({ ...next, insertBefore: 0 } as Edit);

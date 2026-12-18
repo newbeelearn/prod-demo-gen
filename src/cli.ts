@@ -614,7 +614,7 @@ program
 
 program
   .command('scene <demo> <id>')
-  .description('change or remove one scene marker in the spec (narration, caption, spoken text, voice, pauses, ai hint, id)')
+  .description('change or remove one scene marker in the spec (narration, caption, spoken text, voice, pauses, ai hint, zoom, id)')
   .option('--narration <text>', 'new narration (also the caption unless --caption is set)')
   .option('--silent', 'remove the narration (a silent scene)')
   .option('--caption <text>', 'on-screen text when it should differ from the narration')
@@ -623,7 +623,8 @@ program
   .option('--pad-ms <n>', 'pause after the narration ends, in ms')
   .option('--offset-ms <n>', 'delay before the narration starts, in ms')
   .option('--ai <text>', 'hint for the AI steps')
-  .option('--clear <options>', 'remove these options, comma separated: caption, tts, voice, padMs, offsetMs, ai')
+  .option('--zoom <on|off>', 'off: the camera does not zoom in on the actions of this scene; on: removes that option')
+  .option('--clear <options>', 'remove these options, comma separated: caption, tts, voice, padMs, offsetMs, ai, zoom')
   .option('--rename <id>', 'new scene id')
   .option('--remove', 'remove the marker (its statements join the scene before it)')
   .option('--dry-run', 'print the resulting spec and write nothing')
@@ -640,6 +641,7 @@ program
         padMs?: string;
         offsetMs?: string;
         ai?: string;
+        zoom?: string;
         clear?: string;
         rename?: string;
         remove?: boolean;

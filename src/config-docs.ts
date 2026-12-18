@@ -17,6 +17,22 @@ export const CONFIG_DOCS: Record<string, string> = {
   'video.fps': 'frames per second of the recording and of the final video',
   'browser.channel':
     'browser for recording, authoring and codegen: auto (Playwright Chromium, else installed Google Chrome, else Microsoft Edge), chromium, chrome or msedge',
+  'camera.auto':
+    'zoom in on every click, typing and select of the recording; off by default, turn it on in demo.config.json (or pdg.config.json); a scene opts out with { zoom: false }; demo.focus() zooms either way',
+  'camera.zoom': 'how far the automatic zoom goes in (1 = no zoom)',
+  'camera.focusZoom': 'the largest zoom of a demo.focus() shot; the element always fits on screen',
+  'camera.transitionMs': 'how long the camera takes to move, in ms; it starts before the action so that it arrives with it',
+  'camera.holdMs': 'how long the camera stays after the last action before it goes back to the whole page, in ms',
+  'camera.ripple': 'draw a ring where each click lands while recording',
+  'camera.rippleColor': 'colour of the click ring (CSS colour)',
+  'frame.style': 'none (the page fills the video), browser (a window with an address bar) or plain (a window without a bar), on a background',
+  'frame.preset': 'colours of the background and the bar: snow, ink, ocean or sunset',
+  'frame.background': "background instead of the preset's: one CSS colour, or two separated by a comma for a gradient",
+  'frame.bar': "light or dark address bar instead of the preset's",
+  'frame.padding': 'space around the window, in px at the video size',
+  'frame.radius': 'corner radius of the window, in px',
+  'frame.shadow': 'a soft shadow under the window',
+  'frame.url': 'address shown in the bar; empty hides it; without it the address of the recorded page is shown',
   syncOffsetMs: 'how far the video lags the timeline, in ms; measure it with "pdg calibrate"',
   'captions.fontName': 'font of the burned-in captions',
   'captions.fontSize': 'caption font size in px at the video size',
@@ -109,6 +125,9 @@ class Raw {
 
 export const EXTRA_SETTINGS: { path: string; example: string; value: string }[] = [
   { path: 'tts.apiKey', example: "'your-api-key'", value: 'your-api-key' },
+  { path: 'frame.background', example: "'#0f172a,#1e293b'", value: '#0f172a,#1e293b' },
+  { path: 'frame.bar', example: "'dark'", value: 'dark' },
+  { path: 'frame.url', example: "'shop.example.com'", value: 'shop.example.com' },
   { path: 'ai.narration.apiKey', example: "'your-api-key'", value: 'your-api-key' },
   { path: 'ai.implementer.apiKey', example: "'your-api-key'", value: 'your-api-key' },
   { path: 'ai.vision.apiKey', example: "'your-api-key'", value: 'your-api-key' },

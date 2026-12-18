@@ -103,4 +103,21 @@ describe('sceneChangeFromFlags', () => {
     expect(() => sceneChangeFromFlags({ caption: 'x', clear: 'caption' })).toThrow(/do not also set it/);
     expect(() => sceneChangeFromFlags({})).toThrow(/nothing to change/);
   });
+
+  it('turns the automatic zoom of a scene off and back on', () => {
+    const file = specFile();
+    updateScene(file, 'intro', { zoom: false });
+    expect(lineOf(file, 'intro')).toBe("  await demo.scene('intro', 'Open the app.', { zoom: false });");
+    updateScene(file, 'intro', { caption: 'Hi' });
+    expect(lineOf(file, 'intro')).toBe("  await demo.scene('intro', 'Open the app.', { caption: 'Hi', zoom: false });");
+    updateScene(file, 'intro', { zoom: null });
+    expect(lineOf(file, 'intro')).toBe("  await demo.scene('intro', 'Open the app.', { caption: 'Hi' });");
+  });
+
+  it('reads --zoom on and off', () => {
+    expect(sceneChangeFromFlags({ zoom: 'off' })).toEqual({ zoom: false });
+    expect(sceneChangeFromFlags({ zoom: 'on' })).toEqual({ zoom: null });
+    expect(sceneChangeFromFlags({ clear: 'zoom' })).toEqual({ zoom: null });
+    expect(() => sceneChangeFromFlags({ zoom: 'maybe' })).toThrow('--zoom must be on or off');
+  });
 });

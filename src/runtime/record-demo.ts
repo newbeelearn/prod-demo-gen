@@ -2,10 +2,18 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Page } from '@playwright/test';
 import { readJson, writeJson } from '../io';
-import { DurationsFileSchema, TimelineFileSchema, type DurationsFile, type Run } from '../schemas/index';
+import {
+  DurationsFileSchema,
+  TimelineFileSchema,
+  type DurationsFile,
+  type Run,
+  type TimelineAction,
+} from '../schemas/index';
 import { sceneHash, speechText } from '../tts/scene-hash';
+import { ACTION_BINDING, actionScript, isPageAction, offsetAction } from './actions';
 import { SceneCollector } from './collector';
 import { realClock, type Clock } from './clock';
+import { sanitizeUrl } from './failure';
 import { jpegSize } from './jpeg';
 import { computeHoldMs } from './pacing';
 import { TimelineBuilder } from './timeline-builder';
@@ -33,6 +41,9 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
   let current: CurrentScene | null = null;
   let ended = false;
   let firstFrame: [number, number] | null = null;
+  const actions: TimelineAction[] = [];
+  let sceneId: string | null = null;
+  let pageUrl: string | null = null;
 
   async function closeScene(): Promise<void> {
     if (current === null) return;
@@ -73,6 +84,21 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
       });
       t0 = clock.now();
       await page.screencast.showActions({ cursor: 'pointer', style: { title: 'display: none' } });
+      // the page reports its clicks, typing and selects (with their place) for the camera of the render
+      await page.exposeBinding(ACTION_BINDING, async (source, value: unknown) => {
+        const atMs = Math.max(0, Math.round(clock.now() - t0));
+        if (!isPageAction(value)) return;
+        let action = value;
+        if (source.frame !== page.mainFrame()) {
+          const box = await (await source.frame.frameElement().catch(() => null))?.boundingBox().catch(() => null);
+          if (box === null || box === undefined) return;
+          action = offsetAction(value, box.x, box.y);
+        }
+        actions.push({ atMs, kind: action.kind, scene: sceneId, x: action.x, y: action.y, box: action.box });
+      });
+      const script = actionScript({ ripple: run.config.camera.ripple, color: run.config.camera.rippleColor });
+      await page.addInitScript(script);
+      await page.evaluate(script).catch(() => undefined);
     },
 
     async scene(id, narration, opts) {
@@ -98,6 +124,8 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
       }
 
       await closeScene();
+      sceneId = id;
+      if (pageUrl === null) pageUrl = sanitizeUrl(page.url());
       const startAbs = clock.now();
       const startMs = startAbs - t0;
       const offsetMs = opts?.offsetMs ?? 0;
@@ -108,6 +136,7 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
         audioMs,
         caption,
         text,
+        ...(opts?.zoom === false ? { zoom: false } : {}),
       });
       current = {
         startAbs,
@@ -127,6 +156,26 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
       ended = true;
     },
 
+    async focus(target, opts) {
+      const pauseMs = opts?.pause ?? 1500;
+      if (!Number.isInteger(pauseMs) || pauseMs < 0) throw new Error('demo.focus: pause must be a whole number of ms, 0 or more');
+      if (opts?.zoom !== undefined && !(opts.zoom >= 1)) throw new Error('demo.focus: zoom must be 1 or more');
+      await target.scrollIntoViewIfNeeded();
+      const box = await target.boundingBox();
+      if (box === null) throw new Error('demo.focus: the element is not visible');
+      actions.push({
+        atMs: Math.max(0, Math.round(clock.now() - t0)),
+        kind: 'focus',
+        scene: sceneId,
+        x: box.x + box.width / 2,
+        y: box.y + box.height / 2,
+        box,
+        pauseMs,
+        ...(opts?.zoom !== undefined ? { zoom: opts.zoom } : {}),
+      });
+      await clock.sleep(pauseMs);
+    },
+
     elapsedMs() {
       return clock.now() - t0;
     },
@@ -142,7 +191,7 @@ export function createRecordDemo(run: Run, page: Page, clock: Clock = realClock)
             'the video would show gray margins (a Playwright trace in record mode is a known cause: keep trace: false)',
         );
       }
-      writeJson(path.join(run.outDir, TAKE_TIMELINE), TimelineFileSchema, builder.toFile(run.demo, 'video.webm', size));
+      writeJson(path.join(run.outDir, TAKE_TIMELINE), TimelineFileSchema, builder.toFile(run.demo, 'video.webm', size, { actions, pageUrl }));
     },
   };
 }

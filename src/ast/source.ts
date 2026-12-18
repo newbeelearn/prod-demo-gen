@@ -98,7 +98,7 @@ export function unawaitedDemoCall(statement: AstNode): string | null {
     return null;
   }
   const name = callee.property.name;
-  return name === 'scene' || name === 'wait' || name === 'end' ? `demo.${name}` : null;
+  return name === 'scene' || name === 'wait' || name === 'end' || name === 'focus' ? `demo.${name}` : null;
 }
 
 export function parseSpec(source: string, label: string): ParsedSpec {

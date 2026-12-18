@@ -32,9 +32,19 @@ function writeDurations(run: Run, entries: Record<string, { text: string; ms: nu
 }
 
 function fakePage(viewport: { width: number; height: number } | null = { width: 1280, height: 800 }) {
-  const calls = { start: undefined as any, stopped: 0, actions: 0 };
+  const calls = { start: undefined as any, stopped: 0, actions: 0, scripts: 0, binding: undefined as any };
+  const mainFrame = {};
   const page = {
     viewportSize: () => viewport,
+    url: () => 'https://shop.test/start?token=1',
+    mainFrame: () => mainFrame,
+    exposeBinding: async (_name: string, fn: unknown) => {
+      calls.binding = fn;
+    },
+    addInitScript: async () => {
+      calls.scripts += 1;
+    },
+    evaluate: async () => undefined,
     screencast: {
       start: async (options: unknown) => {
         calls.start = options;
@@ -226,5 +236,44 @@ describe('record demo size guards', () => {
     await demo.scene('one');
     await demo.finish(true);
     expect(timelineOf(run).scenes).toHaveLength(1);
+  });
+
+  it('keeps the actions of the page with their scene, a focus shot and the page address', async () => {
+    const run = makeRun();
+    const { page, calls } = fakePage();
+    const clock = fakeClock(1000);
+    const demo = createRecordDemo(run, page, clock);
+    await demo.start();
+    expect(calls.scripts).toBe(1);
+    clock.t += 200;
+    await demo.scene('one', null, { zoom: false });
+    clock.t += 300;
+    await calls.binding({ frame: (page as any).mainFrame() }, { kind: 'click', x: 10, y: 20, box: { x: 5, y: 15, width: 10, height: 10 } });
+    await calls.binding({ frame: (page as any).mainFrame() }, { kind: 'nonsense' });
+    await demo.scene('two');
+    const target = {
+      scrollIntoViewIfNeeded: async () => {},
+      boundingBox: async () => ({ x: 100, y: 50, width: 200, height: 40 }),
+    };
+    await demo.focus(target, { pause: 700 });
+    await demo.end();
+    await demo.finish(true);
+    const tl = timelineOf(run);
+    expect(tl.pageUrl).toBe('https://shop.test/start');
+    expect(tl.scenes.map((s) => s.zoom)).toEqual([false, undefined]);
+    expect(tl.actions).toEqual([
+      { atMs: 500, kind: 'click', scene: 'one', x: 10, y: 20, box: { x: 5, y: 15, width: 10, height: 10 } },
+      { atMs: 500, kind: 'focus', scene: 'two', x: 200, y: 70, box: { x: 100, y: 50, width: 200, height: 40 }, pauseMs: 700 },
+    ]);
+    expect(tl.scenes[1].endMs).toBe(1200);
+  });
+
+  it('demo.focus fails for an element that is not visible', async () => {
+    const run = makeRun();
+    const { page } = fakePage();
+    const demo = createRecordDemo(run, page, fakeClock());
+    await demo.start();
+    const hidden = { scrollIntoViewIfNeeded: async () => {}, boundingBox: async () => null };
+    await expect(demo.focus(hidden)).rejects.toThrow('demo.focus: the element is not visible');
   });
 });

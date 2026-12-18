@@ -32,6 +32,11 @@ describe('SceneCollector', () => {
     expect(() => new SceneCollector('d').add('Load_Data', 'x')).toThrow(/invalid id/);
   });
 
+  it('accepts zoom false and rejects a zoom that is not true or false', () => {
+    expect(() => new SceneCollector('d').add('one', 'x', { zoom: false })).not.toThrow();
+    expect(() => new SceneCollector('d').add('one', 'x', { zoom: 'no' as never })).toThrow(/zoom must be true or false/);
+  });
+
   it('rejects a duplicate id', () => {
     const c = new SceneCollector('d');
     c.add('one', 'x');

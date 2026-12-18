@@ -50,7 +50,8 @@ Inserts silent markers `step-1`, `step-2`, ... before every 5th statement (exist
 node bin/pdg.js scene <demo> <id> --narration "New text."       # change the narration
 node bin/pdg.js scene <demo> <id> --silent                       # no narration
 node bin/pdg.js scene <demo> <id> --caption "Shown" --tts "Spoken" --pad-ms 600 --offset-ms 200 --ai "hint"
-node bin/pdg.js scene <demo> <id> --clear caption,tts            # remove options (caption, tts, padMs, offsetMs, ai)
+node bin/pdg.js scene <demo> <id> --clear caption,tts            # remove options (caption, tts, padMs, offsetMs, ai, zoom)
+node bin/pdg.js scene <demo> <id> --zoom off                     # no automatic zoom in this scene (--zoom on removes the option)
 node bin/pdg.js scene <demo> <id> --rename new-id
 node bin/pdg.js scene <demo> <id> --remove                       # delete the marker; its statements join the scene before it
 ```

@@ -32,6 +32,27 @@ const BrowserSchema = z.object({
   channel: z.enum(['auto', 'chromium', 'chrome', 'msedge']).default('auto'),
 });
 
+const CameraSchema = z.object({
+  auto: z.boolean().default(false),
+  zoom: z.number().min(1).max(4).default(1.5),
+  focusZoom: z.number().min(1).max(4).default(2.2),
+  transitionMs: z.number().int().min(0).default(500),
+  holdMs: z.number().int().min(0).default(1500),
+  ripple: z.boolean().default(true),
+  rippleColor: z.string().min(1).default('#3b82f6'),
+});
+
+const FrameSchema = z.object({
+  style: z.enum(['none', 'browser', 'plain']).default('none'),
+  preset: z.enum(['snow', 'ink', 'ocean', 'sunset']).default('snow'),
+  background: z.string().min(1).optional(),
+  bar: z.enum(['light', 'dark']).optional(),
+  padding: z.number().int().min(0).default(48),
+  radius: z.number().int().min(0).default(14),
+  shadow: z.boolean().default(true),
+  url: z.string().optional(),
+});
+
 const CaptionsSchema = z.object({
   fontName: z.string().default('Arial'),
   fontSize: z.number().int().positive().default(24),
@@ -145,6 +166,8 @@ export const ConfigSchema = z.object({
   slowMo: z.number().int().min(0).default(1000),
   video: VideoSchema.prefault({}),
   browser: BrowserSchema.prefault({}),
+  camera: CameraSchema.prefault({}),
+  frame: FrameSchema.prefault({}),
   syncOffsetMs: z.number().int().default(0),
   captions: CaptionsSchema.prefault({}),
   audio: AudioSchema.prefault({}),

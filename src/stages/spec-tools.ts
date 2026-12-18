@@ -62,11 +62,19 @@ export interface SceneFlags {
   padMs?: string;
   offsetMs?: string;
   ai?: string;
+  zoom?: string;
   clear?: string;
   rename?: string;
 }
 
-const CLEARABLE = ['caption', 'tts', 'voice', 'padMs', 'offsetMs', 'ai'] as const;
+const CLEARABLE = ['caption', 'tts', 'voice', 'padMs', 'offsetMs', 'ai', 'zoom'] as const;
+
+function zoomFlag(value: string | undefined): boolean | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'off') return false;
+  if (value === 'on') return null;
+  throw new Error('--zoom must be on or off');
+}
 
 function wholeNumber(value: string | undefined, flag: string): number | undefined {
   if (value === undefined) return undefined;
@@ -86,6 +94,7 @@ export function sceneChangeFromFlags(flags: SceneFlags): SceneChange {
     padMs: wholeNumber(flags.padMs, '--pad-ms'),
     offsetMs: wholeNumber(flags.offsetMs, '--offset-ms'),
     ai: flags.ai,
+    zoom: zoomFlag(flags.zoom),
   };
   const names = (flags.clear ?? '').split(',').map((s) => s.trim()).filter((s) => s !== '');
   for (const name of names) {

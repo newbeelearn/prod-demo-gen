@@ -28,6 +28,7 @@ export interface SceneFields {
   padMs?: number;
   offsetMs?: number;
   ai?: string;
+  zoom?: boolean;
 }
 
 export interface SceneEntry {

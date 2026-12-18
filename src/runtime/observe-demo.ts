@@ -148,6 +148,8 @@ export function createObserveDemo(run: Run, page: Page): DemoHandle {
       ended = true;
     },
 
+    focus: async () => {},
+
     elapsedMs: () => 0,
 
     async finish(passed) {

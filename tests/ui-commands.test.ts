@@ -59,3 +59,11 @@ describe('sceneArgv', () => {
     expect(() => sceneArgv('d', 'intro', { clear: ['speed'] })).toThrow(/clear\.0/);
   });
 });
+
+describe('sceneArgv zoom', () => {
+  it('passes --zoom and lets zoom be cleared', () => {
+    expect(sceneArgv('d', 'intro', { zoom: 'off' })).toEqual(['scene', 'd', 'intro', '--zoom=off']);
+    expect(sceneArgv('d', 'intro', { clear: ['zoom'] })).toEqual(['scene', 'd', 'intro', '--clear=zoom']);
+    expect(() => sceneArgv('d', 'intro', { zoom: 'maybe' })).toThrow(/scene: zoom/);
+  });
+});

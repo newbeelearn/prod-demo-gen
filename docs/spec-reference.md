@@ -27,6 +27,7 @@ Starts a scene. A scene lasts until the next `demo.scene()` or `demo.end()`. Eve
 | `options.voice` | A speech voice for this scene only, for example `'bf_emma'`. Without it the scene uses `tts.voice` from the config. Changing it makes only this scene's audio again. |
 | `options.padMs` | Pause after the narration ends (default: `padMs` from the config). |
 | `options.offsetMs` | Delay before the narration starts, inside the scene (default 0). |
+| `options.zoom` | `false`: the camera does not zoom in on the actions of this scene, and a zoom from the scene before ends when it starts. Only matters when `camera.auto` is on (see `docs/render.md`). |
 | `options.ai` | Input for the AI steps, ignored when recording: a string (the hint) or `{ hint, context, instructions }`. A scene that has `ai` and no narration is filled in by `pdg narrate`. |
 
 Forms:
@@ -47,6 +48,9 @@ await demo.scene('options-only', null, { padMs: 300 });                  // sile
 |---|---|
 | `demo.wait(ms)` | A deliberate pause while recording (ignored in normal and collect runs). |
 | `demo.end()` | Ends the last scene. Optional: the last scene also ends when the test ends. |
+| `demo.focus(locator, { pause?, zoom? })` | While recording: scrolls the element into view, and the camera moves to it and stays for `pause` ms (default 1500; the recording waits that long). The zoom is as large as `camera.focusZoom` allows while the whole element fits, or `zoom`. Works whether `camera.auto` is on or off. Does nothing in normal and collect runs. Example: `await demo.focus(page.getByText('3 results'), { pause: 2000 });` |
+
+While recording, a small script in the page notes every click, typing and select (and draws a ring where a click lands, `camera.ripple`). It starts with every page that is opened with `page.goto` or by the app; a page filled with `page.setContent` is not seen.
 
 ## How pacing works
 
